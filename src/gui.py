@@ -245,6 +245,13 @@ from beatsync_fork import raw_cutter_activity as fork_activity
 # defining a second elapsed formatter, and it starts nothing: `_RENDER_LOCK` is still the only
 # authority on whether Verify or Sample may run.
 from beatsync_fork import prep_activity as fork_prep_activity
+# [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the Render tab's live activity read-out. Pure and
+# clock-free for the same reasons as the two above, and it deliberately reuses both of their
+# contracts rather than inventing a third: the same four tones, the same imported `format_elapsed`,
+# and -- crucially -- the same browser-timer attribute contract, so `CUT_ACTIVITY_JS` ticks the
+# render panel too after a one-token broadening of its selector. No new installer, timer,
+# coordinator, worker or endpoint, and nothing in it is ever an authorization boundary.
+from beatsync_fork import render_activity as fork_render_activity
 # [FORK] Digital-Union (Raw Cutter R11): the finished job's handoff record. Pure, and the gate on
 # whether review is offered at all lives in it -- a record exists only when clips really reached
 # disk, so "do not offer an empty folder" is a property of the record rather than a check a
@@ -436,6 +443,21 @@ AUDIO_LAYERS_REPORT_KEY = 'audio_layers_report'
 #: the generator projects it onto the widget. Pure diagnostics: nothing downstream reads it.
 SMART_MIX_REPORT_KEY = 'smart_mix_report'
 
+#: [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the rendered Render Activity panel, on exactly the
+#: same bookkeeping seam as the two report keys above — and for the same reason, which is worth
+#: stating because it looks like an indirection that could be removed.
+#:
+#: `ProgressView` lives inside `process_video`, so that generator is the ONE place that holds both
+#: the folded measurement and the view it came from. But `process_video`'s 3-value yield contract
+#: (`video, status, state`) is pinned by the progress seam suite and must not widen — the worker
+#: thread still carries nothing but `session_state`. So the panel is rendered where the view is,
+#: parked on `session_state`, and projected onto the widget by
+#: `_process_video_guarded_unlocked`, exactly as the Audio Layers and Smart Mix reports are.
+#:
+#: It holds a plain `str` of already-escaped HTML. Pure presentation: nothing downstream reads it,
+#: nothing branches on it, and it reaches no cache, identity, stage or creative value.
+RENDER_ACTIVITY_KEY = 'render_activity_panel'
+
 # [FORK] Digital-Union (AI Director V2): the Director's runtime assets.
 #
 # A SEPARATE text-only GGUF from Stage 5's — see `DIRECTOR_MODEL` below for why the shared 2B model
@@ -520,6 +542,11 @@ StatusResult : TypeAlias = Tuple[str, str, Dict]
 # `process_video_guarded` yields to Gradio — the three values `process_video` streams, plus the
 # Audio Layers placement read-out and the Smart Mix read-out. The inner
 # 3-value contract is deliberately unchanged; only the outermost handler projects onto the widgets.
+# [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): one further element, the rendered activity panel,
+# appended LAST so every pre-existing position keeps its meaning. The inner 3-value contract is
+# still unchanged — the projection happens in `_process_video_guarded_unlocked`, which already did
+# the 3-to-6 projection, so the panel rides out through `process_video_guarded`'s `yield from`
+# without that wrapper needing a loop of its own.
 GuardedResult : TypeAlias = Tuple[str, str, Dict, str, str]
 
 STATUS_BOX_CSS = """
@@ -911,6 +938,193 @@ PREP_ACTIVITY_CSS = """
        across the whole track still distinguishes a running panel from a terminal one, which has
        no track at all. */
     .bs-prep-sweep {
+        background-image: repeating-linear-gradient(135deg,
+            rgba(255, 255, 255, 0.30) 0 7px, rgba(255, 255, 255, 0) 7px 14px);
+        background-size: auto;
+        background-repeat: repeat;
+    }
+}
+"""
+
+# [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the Render Activity panel's stylesheet.
+#
+# Where the MOTION lives, and it is deliberately CSS rather than a timer. Two reasons, both
+# measured rather than assumed. The server emits one frame per `ProgressEvent`, so an animation
+# driven by frames would stutter -- or stop entirely through a silent Stage 5 stretch, which is the
+# exact case this item exists for. And a browser-side animation timer would mean per-element state
+# that a Gradio re-render destroys. A `@keyframes` declared once on the Blocks keeps moving with no
+# frames, no script and no network traffic at all; UX-PREP-VISUAL-PROGRESS measured 17 distinct
+# computed sweep positions while a single server frame sat on screen for 680 ms.
+#
+# Shapes and tones are the Prepare & Verify panel's, intentionally, so the application does not
+# teach an operator two visual languages for "this is running". No absolute positioning outside the
+# track, no negative margins, no pinned heights -- the same restraint `BUILD_ID_CSS` records.
+RENDER_ACTIVITY_CSS = """
+#render-activity-panel {
+    margin: 0 0 8px 0 !important;
+    padding: 0 !important;
+}
+
+.bs-render-activity {
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    display: grid;
+    gap: 6px;
+    font-size: 0.92em;
+}
+
+.bs-render-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+}
+
+.bs-render-chip {
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    font-size: 0.82em;
+    white-space: nowrap;
+}
+
+.bs-render-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 6px;
+    vertical-align: middle;
+}
+
+/* Only the states in which a worker may still be alive pulse. A terminal panel is still.
+   [FORK] R2/F1: a fourth selector used to sit here, for the waiting state V1 could reach. A
+   competing render is now refused outright, so that state cannot occur and nothing paints it.
+   (The word itself is absent deliberately: a sibling suite asserts this module can no longer
+   name it anywhere, and a CSS comment is a string constant that survives into the unparsed
+   source.) */
+.bs-render-running .bs-render-dot,
+.bs-render-starting .bs-render-dot,
+.bs-render-cancelling .bs-render-dot {
+    animation: bs-render-pulse 1.3s ease-in-out infinite;
+}
+
+.bs-render-candidate {
+    font-weight: 600;
+}
+
+.bs-render-clocks {
+    margin-left: auto;
+    display: flex;
+    align-items: baseline;
+    gap: 4px 8px;
+    white-space: nowrap;
+}
+
+.bs-render-clock-label {
+    opacity: 0.5;
+    font-size: 0.82em;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.bs-render-clock {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+}
+
+.bs-render-track {
+    position: relative;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.10);
+    overflow: hidden;
+}
+
+.bs-render-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: #2f81f7;
+}
+
+/* A SIBLING of the fill, spanning the whole track -- never nested inside it. On the fill, a
+   determinate 0 / 3620 renders a zero-width element and the animation meant to say "alive" has
+   nowhere to travel. */
+.bs-render-sweep {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%,
+        rgba(255, 255, 255, 0.55) 50%, rgba(255, 255, 255, 0) 100%);
+    background-size: 40% 100%;
+    background-repeat: no-repeat;
+    animation: bs-render-sweep 1.4s linear infinite;
+}
+
+.bs-render-detail {
+    opacity: 0.9;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.bs-render-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.bs-render-pill {
+    font-size: 0.78em;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    white-space: nowrap;
+}
+
+/* Three visually distinct states, and never by colour alone: done is filled, active is outlined
+   and brighter, pending is dimmed. */
+.bs-render-pill-done {
+    background: rgba(46, 160, 67, 0.22);
+    border-color: rgba(46, 160, 67, 0.55);
+}
+
+.bs-render-pill-active {
+    background: rgba(47, 129, 247, 0.22);
+    border-color: rgba(47, 129, 247, 0.75);
+    font-weight: 700;
+}
+
+.bs-render-pill-pending {
+    opacity: 0.42;
+}
+
+.bs-render-foot {
+    opacity: 0.55;
+    font-size: 0.88em;
+    font-variant-numeric: tabular-nums;
+}
+
+@keyframes bs-render-sweep {
+    0%   { background-position: -40% 0; }
+    100% { background-position: 140% 0; }
+}
+
+@keyframes bs-render-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50%      { opacity: 0.35; transform: scale(0.72); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bs-render-activity .bs-render-dot,
+    .bs-render-sweep {
+        animation: none !important;
+    }
+
+    /* The motion stops; the RUNNING state does not become ambiguous. A static diagonal stripe
+       across the whole track still separates an active panel from a terminal one, which carries no
+       track at all. */
+    .bs-render-sweep {
         background-image: repeating-linear-gradient(135deg,
             rgba(255, 255, 255, 0.30) 0 7px, rgba(255, 255, 255, 0) 7px 14px);
         background-size: auto;
@@ -1316,11 +1530,30 @@ CUT_ACTIVITY_JS = r"""
   };
   const FIELDS = [
     ["data-job-token", "data-job-ms", ".bs-cut-job-elapsed"],
-    ["data-phase-token", "data-phase-ms", ".bs-cut-phase-elapsed"]
+    ["data-phase-token", "data-phase-ms", ".bs-cut-phase-elapsed"],
+    // [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): a THIRD field on the identical contract --
+    // the measured age of the last progress update, which the render panel reports separately
+    // from elapsed time because elapsed time is not evidence of progress. It needs no new logic
+    // at all: the token changes whenever a new measurement arrives, so the anchor below is
+    // re-created and the age restarts from the figure the server sent, rather than advancing a
+    // stale one. A panel that does not carry this child (the Raw Cutter one) is skipped by the
+    // `!out || !token` guard below, so cutter behaviour is byte-for-byte unchanged.
+    //
+    // NOTE, and a test enforces it: there may be no apostrophe anywhere in this script. It is a
+    // Python string handed to Gradio as JS, and one stray apostrophe in the wrong quoting context
+    // takes the whole script with it (measured, R5-P3).
+    ["data-update-token", "data-update-ms", ".bs-cut-update-elapsed"]
   ];
   const tick = () => {
     const live = {};
-    document.querySelectorAll(".bs-cut-activity").forEach((panel) => {
+    // [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the selector gained one token so the Render
+    // tab activity panel is ticked by this SAME already-authorised installer. No second
+    // installer, no second interval, no second anchor map and no network request -- the count of
+    // authorised JavaScript load registrations is unchanged at four, pinned by identity.
+    //
+    // (Deliberately NOT spelling the registration call out here: two suites count that literal in
+    // this file as raw text, so writing it inside a comment makes the count read six.)
+    document.querySelectorAll(".bs-cut-activity, .bs-render-activity").forEach((panel) => {
       const running = panel.getAttribute("data-running") === "1";
       FIELDS.forEach((field) => {
         const token = panel.getAttribute(field[0]) || "";
@@ -3823,6 +4056,245 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
             music_playlist_builder.discard_playlist_master(playlist_master_path)
 
 
+# =============================================================================================
+# [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the render's activity reporter.
+#
+# This is the impure half of the read-out. `beatsync_fork.render_activity` holds every formatting
+# and honesty rule and reads no clock; this class supplies the readings and the facts, exactly as
+# `_cut_activity` does for the Raw Cutter and `_activity_frames` for Prepare & Verify.
+#
+# ONE reporter per top-level render event, constructed by the mutex-owning wrapper alongside the
+# `RenderLifecycle` and threaded down the same way. That is not a stylistic echo of the lifecycle —
+# it is the requirement: *"Total elapsed time spans the complete batch; current phase timing belongs
+# to the active candidate."* A reporter per `process_video()` call would restart the total clock on
+# candidate 2.
+#
+# It owns NOTHING that runs: no thread, no process, no queue, no lock, no Gradio object. It cannot
+# admit, refuse, cancel or release anything, and nothing branches on it — it can word a panel and
+# nothing else.
+# =============================================================================================
+
+
+class _RenderActivityReporter:
+    """The two clocks, the batch position, and the measurement age — for one render event.
+
+    The timers are `raw_cutter_activity.ActivityClock`, reused rather than reimplemented. That
+    class already owns exactly the rules wanted here — a job clock from a caller-supplied start, a
+    phase clock that resets only on a *real* phase change, and tokens derived from the start
+    reading so the browser can anchor on them — and it takes a `prefix`, so `'render'` is all this
+    needed. Only its four measured numbers are read off the snapshot it returns; its
+    cutter-specific fields are ignored. A third copy of a two-timer clock in this codebase would be
+    a third place for the freeze and reset rules to drift.
+    """
+
+    def __init__(self, now: float) -> None:
+        self._clock = fork_activity.ActivityClock(now, prefix='render')
+        self._candidate: "tuple[int, int] | None" = None
+        # The measurement age, reported separately from elapsed time because elapsed time is not
+        # evidence of progress. `_update_seq` is what makes the browser RE-ANCHOR rather than keep
+        # advancing a stale reading: a new sequence number is a new token, and the shared timer
+        # drops an anchor whose token is no longer on screen.
+        self._update_seq = 0
+        self._update_at: "float | None" = None
+        self._last_signature: "tuple | None" = None
+        # The last completed-stage set this render actually reported, so a TERMINAL frame can still
+        # say which stages finished. Found by the browser smoke: without it, `simple()` rendered
+        # `completed_stages=()` and a successful render's panel came to rest with all seven stage
+        # pills grey -- reading as "nothing completed" for a render that had just completed
+        # everything. It is a remembered MEASUREMENT, not an inference: these are stages that
+        # really reported END, and on a failure "6 / 7 stages completed" is exactly the useful
+        # thing to still be able to see.
+        self._completed: tuple = ()
+
+    # -- facts the wrapper supplies ------------------------------------------------------------
+
+    def set_candidate(self, position: "int | None", total: "int | None") -> None:
+        """Declare the Variant Lab batch position, or clear it for a single render.
+
+        `None` is **not** `1 / 1`: a single render has no candidate context, and rendering one
+        would be inventing it.
+        """
+        self._candidate = None if position is None or total is None else (
+            int(position), int(total))
+
+    def enter_phase(self, label: str, now: float, key) -> None:
+        """Reset the phase clock, but only on a genuinely different stretch of work.
+
+        `key` carries the candidate position as well as the stage and phase, for the reason the
+        cutter's batch does the same: the same stage label recurs on candidate 2, and keying on the
+        label alone would let the phase clock run across the whole batch.
+        """
+        self._clock.enter(label, now, key=key)
+
+    # -- readings ------------------------------------------------------------------------------
+
+    def _numbers(self, now: float):
+        """The four measured figures, read off the reused clock's own snapshot."""
+        snap = self._clock.snapshot(now)
+        return snap.job_ms, snap.phase_ms, snap.job_token, snap.phase_token
+
+    def frame(self, now: float, view: "ProgressView", *, status: str) -> str:
+        """A panel rendered from THIS render's own `ProgressView`, and from nothing else.
+
+        The measurement comes from `ProgressView.active_measurement()` — the read-only projection
+        that exists so the figures can be had without reaching into `_stages` or parsing them back
+        out of `render()`'s text. So the bar can only ever show what the pipeline counted, an
+        uncounted phase reports `None` rather than zero, and nothing is carried across a phase
+        boundary because one `_PhaseView` is reported at a time.
+        """
+        measurement = view.active_measurement()
+        job_ms, phase_ms, job_token, phase_token = (0, 0, self._clock.token, '')
+        stage = stage_name = detail = unit = None
+        done = total = None
+        if measurement is not None:
+            stage = measurement.stage
+            # The pipeline's OWN title for the stage, straight off the measurement. Not a lookup
+            # in a second table here: `ActiveMeasurement.stage_title` already carries
+            # `progress.STAGE_TITLES`' word for it.
+            stage_name = measurement.stage_title
+            # The phase's own words when the pipeline named one, else the stage's. Never a
+            # prettified version of an internal phase key.
+            phase_words = fork_render_activity.phase_label(measurement.phase)
+            detail = measurement.message or phase_words
+            if phase_words and measurement.message:
+                detail = '%s — %s' % (phase_words, measurement.message)
+            unit = measurement.unit
+            done, total = measurement.current, measurement.total
+            # A real phase change is what resets the phase clock. The signature includes the
+            # candidate, so candidate 2's Stage 5 is a different stretch of work from candidate
+            # 1's — and excludes the counts, so an advancing counter does not restart the clock.
+            signature = (self._candidate, measurement.stage, measurement.phase)
+            if signature != self._last_signature:
+                self._last_signature = signature
+                self.enter_phase(str(stage_name or ''), now, key=signature)
+            # The measurement age re-anchors on a NEW measurement only. `current`/`total` are part
+            # of this signature deliberately: an advancing Stage 5 counter IS a progress update,
+            # and that is exactly what the operator wants the age of.
+            self._update_seq += 1
+            self._update_at = now
+        job_ms, phase_ms, job_token, phase_token = self._numbers(now)
+        update_ms = None if self._update_at is None else max(
+            0.0, (now - self._update_at) * 1000.0)
+        candidate, candidate_total = (None, None) if self._candidate is None else self._candidate
+        self._completed = view.completed_stages()
+        return fork_render_activity.activity_html(fork_render_activity.RenderActivityState(
+            status=status,
+            job_ms=job_ms,
+            phase_ms=phase_ms,
+            job_token=job_token,
+            phase_token=phase_token,
+            stage=stage,
+            stage_name=stage_name or '',
+            detail=detail or '',
+            done=done,
+            total=total,
+            unit=unit or '',
+            candidate=candidate,
+            candidate_total=candidate_total,
+            completed_stages=self._completed,
+            update_ms=update_ms,
+            update_token='%s-u%d' % (self._clock.token, self._update_seq),
+        ))
+
+    def simple(self, now: float, *, status: str, detail: str = '') -> str:
+        """A panel for a state that has no pipeline measurement of its own.
+
+        Used for the wrapper's own frames: the pre-gate `Starting`, and each terminal state. It
+        carries the measured total elapsed and no bar at all, because there is nothing to count --
+        but it DOES carry the completed-stage set this render reported, so a finished render's panel
+        does not come to rest claiming that no stage ever completed. Before any stage has reported
+        (the `Starting` frame) that set is legitimately empty.
+        """
+        job_ms, phase_ms, job_token, phase_token = self._numbers(now)
+        candidate, candidate_total = (None, None) if self._candidate is None else self._candidate
+        return fork_render_activity.activity_html(fork_render_activity.RenderActivityState(
+            status=status,
+            job_ms=job_ms,
+            phase_ms=phase_ms,
+            job_token=job_token,
+            phase_token=phase_token,
+            detail=detail,
+            candidate=candidate,
+            candidate_total=candidate_total,
+            completed_stages=self._completed,
+        ))
+
+
+def _render_activity_status(lifecycle) -> str:
+    """`Cancelling` once a Stop has landed, otherwise `Running`.
+
+    The lifecycle's own cancellation flag is the authority, read by attribute. Nothing here parses
+    a status string.
+
+    [FORK] R2/F2: this is no longer the only route by which `Cancelling` reaches the panel.
+    V1 confined it to the pipeline's own frames, which left the chip reading `Running` between a
+    Stop landing and the next progress event -- short during Stage 5 or extraction, which emit a
+    frame per item, but minutes during a genuinely silent stretch, which is exactly the scenario
+    this feature exists for. The Cancel event now publishes a `Cancelling` panel of its own from
+    the live reporter (`_cancelling_activity_panel`), so the two agree by construction: both read
+    the SAME `lifecycle.cancel_requested()` fact, so whichever frame lands last, the panel
+    converges on `Cancelling` and only a terminal frame moves it on.
+    """
+    try:
+        return (fork_render_activity.STATUS_CANCELLING if lifecycle is not None
+                and lifecycle.cancel_requested() else fork_render_activity.STATUS_RUNNING)
+    except Exception:
+        # A status line must never be the thing that breaks a render.
+        return fork_render_activity.STATUS_RUNNING
+
+
+def _render_activity_idle() -> str:
+    """The panel's construction-time value: permanently visible, and claiming nothing."""
+    return fork_render_activity.activity_html(fork_render_activity.RenderActivityState())
+
+
+def _new_render_activity() -> "_RenderActivityReporter":
+    """One reporter for one top-level render event. The mutex-owning wrappers' only constructor.
+
+    A factory rather than an inline construction for a measured reason: both render wrappers are
+    AST-extracted and executed against synthesised namespaces by a dozen suites, and every module
+    name their bodies mention has to exist in each of those namespaces. Funnelling this through one
+    helper means each body mentions one name instead of two.
+    """
+    return _RenderActivityReporter(time.perf_counter())
+
+
+def _render_activity_panel(activity, status: str, detail: str = ''):
+    """A terminal or pre-pipeline panel for a wrapper's own frame, or `gr.skip()`.
+
+    `gr.skip()` — never `''` — is the answer when there is no reporter, because an empty string
+    would BLANK a `gr.HTML` and a missing reporter is not a reason to erase whatever the panel
+    legitimately shows. Guarded for the same reason `_publish_render_activity` is: a status panel
+    must never be the thing that breaks a render's terminal path.
+    """
+    if activity is None:
+        return gr.skip()
+    try:
+        return activity.simple(time.perf_counter(), status=status, detail=detail)
+    except Exception:
+        return gr.skip()
+
+
+def _publish_render_activity(session_state, activity, view, lifecycle) -> None:
+    """Park a freshly rendered panel on `session_state`, and never raise doing it.
+
+    The guard is the same rule `progress.emit()` is built on and for the same reason: a broken
+    status widget must not be able to lose hours of analysis. So every failure here — a reporter
+    that is `None`, a `session_state` that is not a dict, a formatting error — leaves the previous
+    panel on screen and the render completely untouched. `KeyboardInterrupt` still propagates
+    because it is a `BaseException`.
+
+    It writes exactly one key and reads nothing back. Nothing branches on the result.
+    """
+    if activity is None or not isinstance(session_state, dict):
+        return
+    try:
+        session_state[RENDER_ACTIVITY_KEY] = activity.frame(
+            time.perf_counter(), view, status=_render_activity_status(lifecycle))
+    except Exception:
+        pass
+
+
 def process_video(audio_file: str, video_files: VideoFilesInput,
                  output_filename: str, processing_mode: str,
                  output_profile: str, session_state: dict,
@@ -3849,6 +4321,16 @@ def process_video(audio_file: str, video_files: VideoFilesInput,
                  # file by the time the pipeline sees it, not a different lifecycle. Placed before
                  # `lifecycle`, which the cancellation seam requires to stay last.
                  playlist: tuple = (),
+                 # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the render event's ONE activity
+                 # reporter, threaded in rather than constructed here — because this generator is
+                 # called once per candidate and a reporter made here would restart the batch's
+                 # total-elapsed clock on candidate 2. Placed before `lifecycle`, which the
+                 # cancellation seam requires to stay last.
+                 #
+                 # `None` preserves today's exact behaviour: no panel is rendered, nothing is
+                 # written to `session_state`, and the headless CLI and `video_processor.main` are
+                 # unaffected. It is diagnostics only — it cannot admit, refuse or cancel anything.
+                 activity: "_RenderActivityReporter | None" = None,
                  # [FORK] Digital-Union (C3-R1A): appended last with a default, same reasoning.
                  # `None` preserves today's exact behaviour.
                  lifecycle: "RenderLifecycle | None" = None
@@ -3983,6 +4465,16 @@ def process_video(audio_file: str, video_files: VideoFilesInput,
                 view.apply(item)
                 console_logger.apply_event(item)
                 rendered = view.render()
+                # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): refresh the panel from the view
+                # this event has just been folded into. Deliberately NOT a change to the yield
+                # condition below: the cadence of this stream is pinned by the progress seam
+                # suite, and it does not need changing, because the panel's clocks are advanced
+                # BY THE BROWSER between frames (`CUT_ACTIVITY_JS` anchors on `data-job-token`)
+                # and its animation is a CSS keyframe that needs no frames at all. So a silent
+                # Stage 5 stretch stays visibly alive without this generator emitting anything —
+                # which is why `status_queue.get()` is still an unbounded wait and no poll, timer,
+                # coordinator or endpoint was added anywhere.
+                _publish_render_activity(session_state, activity, view, lifecycle)
             else:
                 # Legacy string status: shown only when no structured event has arrived yet, so
                 # the old "Stage N is processing" sentences cannot overwrite richer structured
@@ -4313,12 +4805,32 @@ def _on_music_source_change(music_source, playlist_state, audio_file, repeat_val
 
 
 def _source_ui_updates(state) -> Tuple:
-    """Project the backend source state onto the four source widgets plus the Create button."""
+    """Project the backend source state onto the four source widgets plus the Create button.
+
+    [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): Create Music Video is enabled when the source set
+    is confirmed **and** no render is currently active. The second half is new, and it closes a real
+    interaction rather than adding a precaution.
+
+    This function is the ONE authority over that button's enabled state, and the render interlock
+    disables it for the duration of a render. But Scan and Confirm take no mutex, so they run
+    perfectly happily while a render does -- and every one of this function's six callers is one of
+    those source handlers. So an operator who re-scanned and re-confirmed mid-render used to get
+    `is_confirmed() == True` projected straight onto Create, re-enabling it underneath a running
+    job and undoing the interlock from a completely unrelated handler.
+
+    The authorization boundary has not moved and is not this: `_RENDER_LOCK` still decides whether a
+    render may start, and the duplicate click was measured to be DISCARDED by the queue anyway on
+    the pinned version. What was wrong was the *claim* -- a lit Create button during a render says
+    "you may start one", which is the kind of small lie this item exists to remove.
+
+    `_render_is_active()` is diagnostic, total and never raises; a slot that cannot be read answers
+    "not active", so the pre-existing behaviour is what a failure falls back to.
+    """
     return (
         state.report_text,
         gr.update(value=state.confirm_button_label(), interactive=state.can_confirm()),
         state.confirmation_status_text(),
-        gr.update(interactive=state.is_confirmed()),
+        gr.update(interactive=state.is_confirmed() and not _render_is_active()),
         state,
     )
 
@@ -5438,6 +5950,19 @@ def _process_video_guarded_unlocked(audio_file: str,
                                     # Tests pin both literals equal to the real constants.
                                     music_source: str = 'single',
                                     playlist_state=(),
+                                    # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the render
+                                    # event's ONE activity reporter, appended after R16's pair with
+                                    # a `None` default, for the identical reason — nothing is
+                                    # inserted, so no pre-existing positional index moves and a
+                                    # caller that omits it behaves exactly as it did before.
+                                    #
+                                    # This core only threads it down to `process_video` and reads
+                                    # nothing off it; the panel is rendered where `ProgressView`
+                                    # lives and arrives back on `session_state`. Placed BEFORE
+                                    # `lifecycle` because the C3-R1A cancellation seam requires
+                                    # `lifecycle` to remain the LAST parameter of every seam it
+                                    # threads through.
+                                    activity=None,
                                     lifecycle: "RenderLifecycle | None" = None
                                     ) -> Iterator[GuardedResult]:
     """Re-verify the confirmed source set against the LIVE controls, then delegate to the pipeline.
@@ -5518,7 +6043,14 @@ def _process_video_guarded_unlocked(audio_file: str,
         # three audio levels, none of which the gate reads, so a refusal cannot be rescued by a
         # different recipe. This is the first producer `SHARED_FATAL` ever had.
         session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.SHARED_FATAL
-        yield None, f"❌ {decision.message}", session_state, '', '', invocation_id
+        # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): `gr.skip()` for the activity panel, so a
+        # REFUSAL carries no activity frame of its own. That is the rule both existing activity
+        # surfaces already follow -- the Raw Cutter's `refuse(...)` renders no panel because it
+        # performed no work, and Prepare & Verify emits exactly one frame and no activity frame for
+        # a declined click. A timer here would be counting a job that never began. The wrapper's
+        # terminal yield is what freezes the panel into its terminal state, and it runs on this
+        # path too, so the pre-gate `Starting` frame cannot be left standing.
+        yield None, f"❌ {decision.message}", session_state, '', '', invocation_id, gr.skip()
         return
 
     # [FORK] Digital-Union (Creative Controls Core): the four raw widget values are collapsed into
@@ -5630,7 +6162,9 @@ def _process_video_guarded_unlocked(audio_file: str,
             # frozen and identical for every candidate of a C3 batch, and no candidate recipe can
             # put a track in an empty queue or repair a row that could not be read.
             session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.SHARED_FATAL
-            yield (None, f"❌ {refusal}", session_state, '', '', invocation_id)
+            # `gr.skip()` for the activity panel: a refusal carries no activity frame, exactly as
+            # the source-gate refusal above does not.
+            yield (None, f"❌ {refusal}", session_state, '', '', invocation_id, gr.skip())
             return
         playlist = frozen_queue.entries
 
@@ -5671,14 +6205,26 @@ def _process_video_guarded_unlocked(audio_file: str,
         music_repeat=music_repeat,
         # [FORK] R16: the frozen ordered soundtrack. `()` is a Single Track render.
         playlist=playlist,
+        # [FORK] UX-RENDER-ACTIVITY V1: the render event's one reporter, threaded down so the
+        # panel is rendered where `ProgressView` lives. `None` renders no panel at all.
+        activity=activity,
         lifecycle=lifecycle,
     )
     try:
         for video, status, state in render_stream:
+            # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the activity panel is projected onto
+            # its widget here, on exactly the seam the two report read-outs already use -- the
+            # worker thread must never touch a Gradio component, so the panel rides on
+            # `session_state` and this generator does the widget update.
+            #
+            # `gr.skip()` when nothing has published one yet, never `''`: an empty string would
+            # BLANK the `gr.HTML`, and "no panel has been rendered for this frame" is not a reason
+            # to erase the one already on screen.
             yield (video, status, state,
                    (state or {}).get(AUDIO_LAYERS_REPORT_KEY, ''),
                    (state or {}).get(SMART_MIX_REPORT_KEY, ''),
-                   invocation_id)
+                   invocation_id,
+                   (state or {}).get(RENDER_ACTIVITY_KEY) or gr.skip())
     finally:
         render_stream.close()
 
@@ -5690,31 +6236,37 @@ def _process_video_guarded_unlocked(audio_file: str,
 # delete each other's in-flight clips. Until C3-R0 there was exactly one render event, so the
 # hazard was latent; adding a second one creates it.
 #
-# Gradio's own `concurrency_id` is wired below as well, but it is cooperative: separate listeners
-# get separate queues unless grouped, and this repository cannot verify the installed library's
-# behaviour (the portable runtime is not present on every machine). A plain non-reentrant
-# `threading.Lock`, acquired non-blockingly, is provable by a unit test with no Gradio at all — so
-# that is what guarantees the invariant, and the concurrency group is the courtesy on top.
+# A plain non-reentrant `threading.Lock`, acquired non-blockingly, is provable by a unit test with
+# no Gradio at all — so that is what guarantees the invariant.
 #
 # Deliberately a `Lock`, never an `RLock`: re-entrancy is exactly the bug (a batch calling the
 # single-render wrapper) that the unlocked core exists to prevent, and a reentrant lock would hide
 # it instead of refusing.
+#
+# **[FORK] Digital-Union (R2/F1): the mutex is now the ONLY render admission mechanism, and the
+# shared Gradio concurrency group that used to sit alongside it has been REMOVED.** C3-R0 added a
+# `RENDER_CONCURRENCY_ID` group with `concurrency_limit=1` and described it as "the courtesy on
+# top". Measured in this app, over HTTP, on the pinned gradio==6.19.0, that courtesy was the
+# defect: a competing render click was neither refused nor dropped but held UNDELIVERED until the
+# lane freed, and then run in full -- so the lock below was never consulted while a render was
+# actually running, and every second click became a second render. Seven cases, 14 admissions, zero
+# refusals. The group is gone rather than renamed: a cooperative queue that silently converts a
+# refusal into a delayed start is not a courtesy, and leaving a named-but-empty group in place
+# would invite its re-use. See the two render registrations for the measurement and the correction.
 _RENDER_LOCK = threading.Lock()
 
-#: Both render events join one Gradio concurrency group. The string itself carries no meaning; one
-#: shared value is the whole contract.
-RENDER_CONCURRENCY_ID = 'beatsync-render'
-
 #: [FORK] Digital-Union (C3-R1A): the Cancel button's OWN concurrency lane -- deliberately never
-#: `RENDER_CONCURRENCY_ID`. Gradio's concurrency groups are cooperative queuing, not an execution
+#: shared with a render. Gradio's concurrency groups are cooperative queuing, not an execution
 #: guarantee, but queuing Cancel behind the very render it needs to signal would make it useless:
-#: it would only run after the render it was meant to interrupt had already finished.
+#: it would only run after the render it was meant to interrupt had already finished. R2/F1 removed
+#: the render group entirely; this one stays, because an unshared lane is exactly what keeps Cancel
+#: out of any render's way, and it is unaffected by what the render events do.
 CANCEL_CONCURRENCY_ID = 'beatsync-cancel'
 
-#: [FORK] Digital-Union (Raw Cutter V1): the cutter Cancel button's own lane, deliberately neither
-#: `RENDER_CONCURRENCY_ID` nor `CANCEL_CONCURRENCY_ID`. Same reasoning as the render Cancel -- a
-#: stop queued behind the job it is meant to stop would only run once that job had finished -- and
-#: its own id so a cutter stop and a render stop can never queue behind one another.
+#: [FORK] Digital-Union (Raw Cutter V1): the cutter Cancel button's own lane, deliberately not
+#: `CANCEL_CONCURRENCY_ID` and never a render's. Same reasoning as the render Cancel -- a stop
+#: queued behind the job it is meant to stop would only run once that job had finished -- and its
+#: own id so a cutter stop and a render stop can never queue behind one another.
 CUTTER_CANCEL_CONCURRENCY_ID = 'beatsync-cutter-cancel'
 
 RENDER_BUSY_MESSAGE = (
@@ -5747,7 +6299,8 @@ RENDER_BUSY_MESSAGE = (
 # acquisition in a single indivisible step.
 #
 # **R3: the LOCK is only half the story, and the Gradio queue was quietly the other half.** S2-A
-# put the Verify event in `RENDER_CONCURRENCY_ID` with `concurrency_limit=1`, so a Verify clicked
+# put the Verify event in the since-removed `RENDER_CONCURRENCY_ID` group (a historical name --
+# R2/F1 deleted it) with `concurrency_limit=1`, so a Verify clicked
 # during a render never reached the `acquire` above at all -- Gradio's `Queue.get_events()` skips a
 # concurrency group that is at its limit and leaves the event sitting in the queue. Measured on the
 # pinned gradio==6.19.0: the handler was entered only after the render finished, then ran
@@ -6185,17 +6738,46 @@ def _end_verify_session(session: str, revision: int) -> bool:
 _ACTIVE_RENDER_SLOT_LOCK = threading.Lock()
 _active_render_slot: "tuple[str, RenderLifecycle] | None" = None
 
+#: [FORK] Digital-Union (R2/F2): the live render's activity reporter, or `None`.
+#
+# A SECOND name rather than a third tuple element, and that is deliberate: `_active_render_slot`'s
+# 2-tuple shape is read positionally by `_request_cancel_if_matching` and pinned by sibling suites,
+# and widening a tuple that other code indexes is how an index comes to mean something else. This
+# is set and cleared on exactly the same two lines, under exactly the same lock, so the two can
+# never disagree about which render is live.
+#
+# It exists so the Cancel event can render a `Cancelling` panel carrying the render's REAL elapsed
+# figures. Without it the only panel Cancel could build would come from a fresh reporter, i.e. a
+# total-elapsed reading of zero and a new `data-job-token` -- which would reset the very clock
+# requirement 3 forbids resetting. V1 therefore left Cancel writing no panel at all and recorded
+# the resulting one-frame lag as an open limitation; this closes it instead.
+#
+# **Read-only from the Cancel thread.** `_RenderActivityReporter.simple()` and
+# `ActivityClock.snapshot()` mutate nothing, so a Cancel frame cannot corrupt the render thread's
+# reporter. The worst a concurrent read can see is two of the reporter's own integers taken a few
+# microseconds apart, which is a millisecond of elapsed-time skew on a panel the next pipeline
+# frame overwrites anyway. It is never an admission input and never a cancellation authority:
+# `_request_cancel_if_matching` alone decides whether a Stop lands.
+_active_render_activity = None
 
-def _install_active_render(lifecycle: "RenderLifecycle") -> None:
+
+def _install_active_render(lifecycle: "RenderLifecycle", activity=None) -> None:
     """Install the one lifecycle a Cancel click may reach. Overwrites any stale prior entry.
 
     Only ever called by a mutex-owning wrapper that already holds `_RENDER_LOCK`, so "install"
     never races another "install" -- but the slot's own lock is still what a concurrent Cancel
     read/clear synchronizes against.
+
+    [FORK] R2/F2: `activity` is the render's own reporter, so a Cancel click can publish a
+    `Cancelling` panel with this render's real elapsed figures instead of a zeroed one. It is
+    OPTIONAL and defaults to `None` -- every existing caller and every suite that installs a
+    lifecycle alone still works, and a missing reporter simply means Cancel writes no panel, which
+    is exactly V1's behaviour.
     """
-    global _active_render_slot
+    global _active_render_slot, _active_render_activity
     with _ACTIVE_RENDER_SLOT_LOCK:
         _active_render_slot = (lifecycle.invocation_id, lifecycle)
+        _active_render_activity = activity
 
 
 def _clear_active_render(invocation_id: str) -> None:
@@ -6203,11 +6785,14 @@ def _clear_active_render(invocation_id: str) -> None:
 
     This is what stops a stale finalizer (an abandoned render's delayed cleanup) from ever
     clearing a NEWER render's slot -- the check and the clear are one atomic step under the lock.
+    The reporter is released on the same guarded line, so it can never outlive the lifecycle it
+    belongs to or be read as a newer render's.
     """
-    global _active_render_slot
+    global _active_render_slot, _active_render_activity
     with _ACTIVE_RENDER_SLOT_LOCK:
         if _active_render_slot is not None and _active_render_slot[0] == invocation_id:
             _active_render_slot = None
+            _active_render_activity = None
 
 
 def _request_cancel_if_matching(invocation_id: str) -> bool:
@@ -6228,7 +6813,246 @@ def _request_cancel_if_matching(invocation_id: str) -> bool:
     return True
 
 
-def _on_cancel_render_click(invocation_id: str) -> str:
+# =============================================================================================
+# [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the render control interlocks.
+#
+# WHICH controls these are was decided by measurement, not by sweeping the UI. The question "does
+# this genuinely conflict with an active render" already has an authoritative answer in this file:
+# the set of non-blocking `_RENDER_LOCK.acquire()` callers. There are exactly six --
+# `process_video_guarded`, `render_selected_variants_guarded`, `_verify_sources_frames`,
+# `_sample_decode_frames`, `_on_cut_run` and `_on_cut_batch_run` -- and nothing else in the
+# application is mutually exclusive with a render by construction.
+#
+#     DISABLED here        process_btn, render_selected_variants_btn, prep_verify_btn, sample_btn
+#     NOT disabled here    cut_run_btn, cut_batch_start_btn      -- see below
+#     NOT a conflict       the Audio Cutter, source confirmation, Scan, Analyze, Cancel,
+#                          Open Output Folder, tab navigation, every read-only panel
+#
+# **The two Raw Cutter buttons are deliberately left alone, and that is a decision rather than an
+# omission.** Both already have their own server-managed interactive state -- `cut_run_btn` is
+# enabled by a successful Analyze and appears in three separate `outputs` lists -- so a render
+# event writing them would be a SECOND authority over one widget. Restoring them afterwards would
+# mean either guessing `interactive=True`, which offers Run with no plan and makes the UI lie, or
+# re-deriving the cutter's plan state inside a render handler, which couples two subsystems that
+# currently share nothing but a mutex. What they already have is the right answer: an instant,
+# accurate refusal naming the holder (`_cut_busy_message()`), costing nothing and losing no work.
+# The brief's own instruction is to restore from real readiness "rather than blindly enabling every
+# button", and for these two there is no readiness this module can honestly compute.
+#
+# **The Audio Cutter is not a `_RENDER_LOCK` holder at all** -- measured, not assumed: its handler
+# contains no acquire. Disabling it would be inventing a conflict the admission architecture does
+# not recognise, which is exactly the indiscriminate disabling the brief rules out.
+#
+# **Source confirmation is not a conflict either.** `_process_video_guarded_unlocked` re-verifies
+# the live source controls once, at the gate, and renders from the paths it froze there, so a
+# confirmation changed mid-render cannot reach the render in flight. Disabling Confirm would remove
+# a harmless action and suggest a hazard that does not exist.
+#
+# NONE of this is an authorization boundary, and the split above is only safe because of that.
+# `_RENDER_LOCK` remains the sole admission authority; every one of the six refuses correctly on
+# its own whether or not its button was ever greyed out. A disabled button is a courtesy to the
+# operator.
+#
+# **[FORK] R2/F1 corrects what V1 believed about that courtesy.** V1 recorded, from a standalone
+# Gradio probe, that a second same-session click on an event already running in a
+# `concurrency_limit=1` lane is DISCARDED -- and concluded that no server-side duplicate-render
+# gate was needed. Re-measured in THIS application, over HTTP, on the same pinned
+# gradio==6.19.0: it is not discarded. It is held undelivered until the lane frees and then run in
+# full, as a second render. The probe's result was a BROWSER-side `trigger_mode: "once"` effect and
+# never an admission property -- a different tab, a reloaded page or any client that does not
+# consider the first event pending reaches the queue exactly as this measurement did.
+#
+# So the greying really was all that stood between a double click and a double render, and a
+# courtesy is not an admission mechanism. Both render registrations now carry no shared
+# `concurrency_id` and `concurrency_limit=None`, which delivers the competing event to the mutex
+# and gets it refused. The greying stays, as what it always should have been: a hint that the
+# refusal would be immediate, never the thing preventing it.
+# =============================================================================================
+
+#: The four controls this feature disables, in the order both interlock handlers return them. A
+#: tuple so the two handlers cannot drift apart in length or order; the registrations below build
+#: their `outputs` lists from the same four widgets in the same order.
+_RENDER_INTERLOCK_WIDGET_COUNT = 4
+
+
+def _render_is_active() -> bool:
+    """Whether a render currently owns the capacity-one active-render slot.
+
+    The ONE diagnostic read of that slot this feature adds, shared by the two interlock handlers
+    and by `_source_ui_updates`, so there is a single answer to "is a render running" rather than
+    three. It reads the EXISTING slot -- the same evidence `_lock_holder_now` already treats as
+    proof of a render -- under that slot's own small lock.
+
+    **It is diagnostic only and is never an admission decision.** `_RENDER_LOCK.acquire()` remains
+    the sole authority on whether anything may start, this file still never asks the mutex whether
+    it happens to be held (the check-then-act form this module bans outright -- deliberately not
+    spelled out here, because sibling suites ban that literal as raw text and a docstring
+    explaining the rule would trip its own ban), and this function can word a panel or grey a
+    button and nothing else. Total: an unreadable slot answers `False`, which is the pre-existing
+    behaviour, because failing towards "no render" leaves every real guard exactly where it was.
+    """
+    try:
+        with _ACTIVE_RENDER_SLOT_LOCK:
+            return _active_render_slot is not None
+    except Exception:
+        return False
+
+
+def _render_interlock_lock() -> Tuple:
+    """Disable the four conflicting controls and put the activity panel live. No work, no state.
+
+    Registered as its own `.click` on each render button, declared BEFORE the render registration,
+    so the render event's own `fn`, `inputs`, `outputs` and emitted arity stay byte-identical and
+    every positional and arity contract guarding them is untouched. Measured on the pinned version:
+    this handler runs ~60 ms before the render handler is entered.
+
+    That ordering is measured rather than guaranteed by contract, and nothing rests on it: if this
+    ever landed after the render's first frame, the panel would briefly show `Starting` again and
+    self-correct on the next frame. No admission decision reads it.
+
+    **[FORK] R2/F1+F2: when a render is ALREADY running this writes nothing at all**, and both
+    halves of that are corrections to measured V1 defects rather than tidiness:
+
+    * *The panel.* V1 published `_render_activity_panel(_new_render_activity(), ...)`
+      unconditionally -- a brand-new reporter, so a brand-new `data-job-token` and a total-elapsed
+      reading of zero. In the session that owns the live render, a second click therefore reset the
+      visible clock to `00:00` and the browser re-anchored on the new token. A pipeline frame
+      corrects it, which hid the defect behind Stage 5's per-item events -- but during a genuinely
+      silent interval, which is the whole scenario this feature exists for, the clock would have
+      climbed from zero for minutes. Requirement 3 forbids exactly that.
+    * *The buttons.* V1 disabled them unconditionally, and after F1 a click made while a render is
+      running is REFUSED rather than queued. A refused event's own chained restore declines to act
+      while a render is live (see `_render_interlock_restore`), so a second session's page was
+      greyed by its own refused click and had nothing left to re-enable it. Writing nothing means a
+      refused page is never disabled in the first place, which is the requirement *"never leave a
+      completed or refused session permanently disabled"* satisfied structurally.
+
+    The slot read is diagnostic, exactly as everywhere else: a render that releases the mutex
+    between this read and the handler's own `acquire` simply renders without its ~60 ms of greying,
+    and its first pipeline frame still publishes the panel. Nothing here admits or refuses
+    anything.
+    """
+    if _render_is_active():
+        return (gr.update(),) * _RENDER_INTERLOCK_WIDGET_COUNT + (gr.skip(),)
+    return (gr.update(interactive=False),) * _RENDER_INTERLOCK_WIDGET_COUNT + (
+        _render_activity_panel(_new_render_activity(), 'starting'),)
+
+
+def _render_active_invocation() -> str:
+    """The live render's invocation id, or `''`. The second diagnostic read of the same slot.
+
+    [FORK] R2/F2. `_render_is_active` answers *"is some render running"*, which is what the panel
+    and the greying need. The restore needs a sharper question -- *"is the render this page is
+    showing still running"* -- because after F1 the two are no longer the same situation: a page
+    whose click was REFUSED has a live render to wait for that is not its own, and a page whose
+    older `.then()` arrives late has a live render that IS its own successor. Telling those apart
+    needs an identity, and the slot already holds exactly one.
+
+    Diagnostic only, on the same terms as `_render_is_active`: it reads the existing slot under the
+    slot's own lock, it decides nothing about admission, and an unreadable slot answers `''`, which
+    is the value that leads to the safer outcome below.
+    """
+    try:
+        with _ACTIVE_RENDER_SLOT_LOCK:
+            slot = _active_render_slot
+        return '' if slot is None else str(slot[0])
+    except Exception:
+        return ''
+
+
+def _render_interlock_restore(source_state, invocation_id='') -> Tuple:
+    """Re-enable the four conflicting controls once the render event has fully finished.
+
+    Chained with `.then()` after the render registration, and that placement is the whole reason
+    this is a separate event rather than a terminal yield. Measured on gradio==6.19.0: a `.then()`
+    link runs AFTER the generator's `finally` has completed -- 30 ms after the mutex release in the
+    probe. So `process_video`'s finalizer has already joined the render worker and the wrapper has
+    already released `_RENDER_LOCK` before anything here runs, which makes *"keep conflicting
+    operations disabled until the worker and owned subprocesses have actually stopped"* a
+    structural property instead of a hopeful one. A terminal yield could not promise it: it runs
+    inside the `try`, before the `finally` that does the joining.
+
+    Two rules it obeys:
+
+    * **Create Music Video is restored from the SOURCE GATE, never to `True`.** Its enabled state
+      belongs to the confirmation state machine (`_source_ui_updates` derives it from
+      `state.is_confirmed()`), so blindly enabling it would offer a render over an unconfirmed or
+      newly invalidated source set. The same `source_state` the render already takes as an input
+      is read here, and nothing is written back to it.
+    * **A newer render in THIS page keeps the controls locked.** If the live render's invocation id
+      is the id this page is currently holding, every widget gets `gr.update()` -- no change at all
+      -- so a delayed `.then()` from an older invocation can never unlock controls belonging to the
+      job that replaced it.
+
+    **[FORK] R2/F2: that test is now an IDENTITY comparison, where V1 asked only whether some
+    render was running anywhere.** The two were the same question until F1 made a competing click a
+    refusal instead of a queued job. Afterwards they are not: a second browser session whose click
+    was refused has a live render to observe that is not its own, and V1's global test left that
+    page's chained restore declining to act -- a page disabled by its own refused click with
+    nothing able to re-enable it. The brief's *"never leave a completed or refused session
+    permanently disabled"* is therefore closed twice over: the lock half no longer greys a page
+    whose click is certain to be refused, and this half no longer refuses to un-grey one.
+
+    `invocation_id` is `render_invocation_state` -- the plain string this page last received from a
+    render, nothing more. It is read, compared and discarded; it is never written, never an
+    admission input, and an empty or stale value only ever leads to RESTORING, which is the safe
+    direction: the cost of a spurious enable is one immediate, truthful busy refusal, and the cost
+    of a spurious disable is a dead page. It defaults to `''` so every suite that calls this with
+    one argument still does.
+
+    Abandonment is not covered and must not be: a `.then()` link does not run for an abandoned
+    event (measured -- the generator's `finally` ran, the `.then()` did not). That costs nothing,
+    because the only way to abandon a render from the UI is to leave or reload the page, and a
+    `gr.update(interactive=False)` is a transient update rather than a config change -- the
+    replacing page rebuilds these controls from the Blocks config, enabled. Measured immediately
+    after a mid-stream reload in the probe: every disabled control read back as enabled.
+    """
+    active = _render_active_invocation()
+    if active and invocation_id and active == str(invocation_id):
+        return (gr.update(),) * _RENDER_INTERLOCK_WIDGET_COUNT
+    try:
+        create_update = gr.update(interactive=bool(source_state.is_confirmed()))
+    except Exception:
+        # An unusable state is not evidence that a render may start, so fail CLOSED on the one
+        # control that starts one and leave the three diagnostics alone.
+        create_update = gr.update()
+    return (create_update,) + (gr.update(interactive=True),) * (
+        _RENDER_INTERLOCK_WIDGET_COUNT - 1)
+
+
+def _cancelling_activity_panel():
+    """A `Cancelling` panel carrying the LIVE render's own elapsed figures, or `gr.skip()`.
+
+    [FORK] Digital-Union (R2/F2). The requirement is that `Cancelling` becomes visible promptly
+    during a silent pipeline interval *"without resetting either clock"*, and those two halves pull
+    against each other: the only object that knows this render's elapsed time is its reporter, and
+    the Cancel event does not own one. So it borrows the live one out of the active-render slot --
+    which is the same object the next pipeline frame will use, with the same `data-job-token` and
+    the same `data-phase-token`, so the browser CORRECTS its display instead of re-anchoring it.
+
+    `simple()` is the right frame and not a compromise: a cancellation request is not a progress
+    measurement, so it publishes no bar, no count and no percentage, and the counts the operator
+    was last shown stay where they are until the pipeline reports again. The detail line states
+    that the cancellation has been REQUESTED rather than completed -- the distinction R2 asks for --
+    and the terminal `Cancelled` frame, published by the wrapper after the worker is joined, is
+    what says it is done.
+
+    Never raises, and `gr.skip()` whenever there is nothing honest to publish: no reporter
+    installed, or a formatting failure. A status panel must not be the thing that breaks Cancel.
+    """
+    with _ACTIVE_RENDER_SLOT_LOCK:
+        activity = _active_render_activity
+    if activity is None:
+        return gr.skip()
+    try:
+        return activity.simple(time.perf_counter(),
+                               status=fork_render_activity.STATUS_CANCELLING,
+                               detail=fork_render_activity.DETAIL_CANCELLING)
+    except Exception:
+        return gr.skip()
+
+
+def _on_cancel_render_click(invocation_id: str) -> Tuple:
     """The Cancel button's entire handler. Touches only the active-render slot, never a widget.
 
     [FORK] Digital-Union (C3-R1A): deliberately returns a plain status string rather than
@@ -6236,10 +7060,25 @@ def _on_cancel_render_click(invocation_id: str) -> str:
     since moved to its next candidate under a NEW invocation id) is reported truthfully as
     "nothing to cancel" rather than silently doing nothing with no feedback. This never raises and
     never touches `_RENDER_LOCK`, `session_state` or any report panel.
+
+    [FORK] Digital-Union (R2/F2): it now returns the status line AND an activity panel, so a Stop
+    pressed during a genuinely silent stretch shows `Cancelling` at once instead of on the next
+    pipeline frame -- V1's recorded one-frame lag, which during a long Stage 5 could be minutes.
+    Three properties keep that safe:
+
+    * **The panel is only published when the Stop actually LANDED.** A non-matching id changes
+      nothing, so it returns `gr.skip()` and cannot paint `Cancelling` over an unrelated render's
+      live panel or over a finished one.
+    * **It cannot contradict a later frame.** `_render_activity_status` already derives
+      `Cancelling` from `lifecycle.cancel_requested()`, so every pipeline frame after this one says
+      the same thing. Whichever of the two lands last, the panel converges on `Cancelling`, and
+      only the wrapper's terminal frame moves it on to `Cancelled`.
+    * **It writes no second authority.** The cancellation itself is still exactly
+      `_request_cancel_if_matching`; this adds a rendering of a state that already exists.
     """
     if _request_cancel_if_matching(invocation_id):
-        return STATUS_CANCEL_REQUESTED
-    return STATUS_CANCEL_NOTHING_ACTIVE
+        return STATUS_CANCEL_REQUESTED, _cancelling_activity_panel()
+    return STATUS_CANCEL_NOTHING_ACTIVE, gr.skip()
 
 
 def _on_open_output_folder_click() -> None:
@@ -6965,19 +7804,45 @@ def process_video_guarded(audio_file: str,
         # [FORK] Digital-Union (MEDIA-VERIFY-S2-A): the refusal is unchanged -- only its wording is
         # now accurate about WHO holds the mutex, since read-only source verification can also hold
         # it. The gate itself is the same single non-blocking acquire.
-        yield gr.skip(), _busy_message(), session_state, gr.skip(), gr.skip(), ''
+        # [FORK] UX-RENDER-ACTIVITY V1: `gr.skip()` for the activity panel too. This refusal
+        # already "touches nothing", and a render that was declined because another operation holds
+        # the mutex did not begin, so it has no activity to report.
+        #
+        # [FORK] R2/F1: and `gr.skip()` for the CONTROL-PLANE INVOCATION ID, which V1 wrote as
+        # `''`. That was latent while the Gradio queue swallowed a competing click and became live
+        # the moment F1 started delivering it: a second click in the session that owns the running
+        # render would have overwritten `render_invocation_state` with `''`, and Cancel -- whose
+        # entire input is that string -- would have reported "nothing to cancel" for a render that
+        # was very much still going. A refusal that "touches nothing" must not touch this either.
+        yield (gr.skip(), _busy_message(), session_state, gr.skip(), gr.skip(),
+               gr.skip(), gr.skip())
         return
     # [FORK] Digital-Union (C3-R1A): ONE lifecycle for this whole render event, constructed and
     # installed here, before any expensive work -- the mutex-owning wrapper owns
     # installation/uninstallation, exactly as the frozen authorization requires.
     lifecycle = RenderLifecycle(invocation_id=str(uuid.uuid4()))
-    _install_active_render(lifecycle)
+    # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): ONE activity reporter for this whole render
+    # event, constructed here beside the lifecycle and for the same reason -- the mutex-owning
+    # wrapper is the only thing that knows where the event begins, and the total-elapsed clock
+    # starts at that moment rather than when the first stage reports.
+    #
+    # [FORK] R2/F2: constructed BEFORE the install, and handed to it, so a Cancel click can publish
+    # a `Cancelling` panel carrying this render's real elapsed figures. The order is the whole
+    # change: the slot must never name a lifecycle whose reporter is not there yet.
+    activity = _new_render_activity()
+    _install_active_render(lifecycle, activity)
     try:
         lifecycle.mark_running()
         # The user cannot meaningfully cancel a render before the browser/session has been told
         # which invocation is active, so this id-publishing yield happens BEFORE the gate or any
         # pipeline work -- it writes no execution widget and no report, only the control-plane id.
-        yield gr.skip(), 'Starting…', session_state, gr.skip(), gr.skip(), lifecycle.invocation_id
+        #
+        # [FORK] UX-RENDER-ACTIVITY V1: and the activity panel goes live HERE, which is the whole
+        # of requirement 3's "visibly active as soon as a render has been admitted" -- before the
+        # source gate, before any probe and before a single frame of expensive work.
+        yield (gr.skip(), 'Starting…', session_state, gr.skip(), gr.skip(),
+               lifecycle.invocation_id,
+               _render_activity_panel(activity, 'starting'))
         yield from _process_video_guarded_unlocked(
             audio_file, voice_files, voice_start_delay, voice_min_gap, voice_avoid_drops,
             music_under_voice, sfx_folder, sfx_roles, sfx_amount, sfx_level,
@@ -7005,6 +7870,9 @@ def process_video_guarded(audio_file: str,
             # same boundary — so this wrapper adds no second interpretation of either.
             music_source=music_source,
             playlist_state=playlist_state,
+            # [FORK] UX-RENDER-ACTIVITY V1: this event's one reporter. The core threads it to
+            # `process_video` and reads nothing off it.
+            activity=activity,
         )
         # [FORK] Digital-Union (C3-R1A): the ONE place this single render's lifecycle reaches a
         # terminal state -- derived from the typed outcome `_process_video_impl` recorded, not from
@@ -7029,7 +7897,30 @@ def process_video_guarded(audio_file: str,
         _notify_render(request, outcome_kind, session_state.get(RENDER_STARTED_KEY))
         # The terminal yield clears the invocation id from the session -- a render that finished
         # normally has nothing left for a Cancel click to signal.
-        yield gr.skip(), gr.skip(), session_state, gr.skip(), gr.skip(), ''
+        #
+        # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): it also FREEZES the activity panel, which
+        # is what stops the browser clock advancing (`data-running` becomes `0`) and what makes
+        # "do not report the job as completed while finalization is still running" structural: this
+        # statement is reached only after the whole core generator -- including the durable
+        # promotion, the delivery preview and the share publication -- has returned.
+        #
+        # The terminal state is read off the SAME typed outcome the lifecycle was just marked from,
+        # three lines above, so the chip and the lifecycle are two readings of one classification
+        # rather than two derivations. Nothing is parsed out of the status text.
+        #
+        # The status strings are LITERALS rather than `fork_render_activity.STATUS_*`, for the
+        # measured reason `repeat_music`'s integer literal records: this body is AST-extracted and
+        # executed against synthesised namespaces by a dozen suites, and a reference to a fork
+        # module that is a stub there would fail at exec time. Tests pin each literal equal to the
+        # real constant so they cannot drift.
+        if outcome_kind is RenderOutcomeKind.CANCELLED:
+            terminal_activity = 'cancelled'
+        elif outcome_kind is RenderOutcomeKind.SUCCESS:
+            terminal_activity = 'completed'
+        else:
+            terminal_activity = 'failed'
+        yield (gr.skip(), gr.skip(), session_state, gr.skip(), gr.skip(), '',
+               _render_activity_panel(activity, terminal_activity))
     finally:
         # [FORK] Digital-Union (C3-R1A): defensive terminal mark -- the normal path above already
         # reaches a terminal lifecycle state; this only catches an abandoned-generator or truly
@@ -7163,14 +8054,20 @@ def render_selected_variants_guarded(
         request_tag=_render_batch_request_tag(),
     )
     if batch_request is None:
-        yield summary_only[0], f"❌ {refusal}", session_state, refusal, ''
+        # [FORK] UX-RENDER-ACTIVITY V1: no activity frame for a refused batch -- it took no mutex,
+        # built no request and ran no candidate.
+        # [FORK] R2/F1: and `gr.skip()` for the control-plane invocation id, which V1 wrote as
+        # `''`. Both of this handler's refusals now leave it alone, for the reason the single
+        # render's does: after F1 a refusal is DELIVERED while another render may be live in the
+        # same session, and blanking that string would disarm Cancel for a render still running.
+        yield summary_only[0], f"❌ {refusal}", session_state, refusal, gr.skip(), gr.skip()
         return
 
     if not _RENDER_LOCK.acquire(blocking=False):
         # [FORK] Digital-Union (MEDIA-VERIFY-S2-A): same accurate wording as the single-render
         # wrapper; the gate is the unchanged single non-blocking acquire.
         _busy = _busy_message()
-        yield gr.skip(), _busy, session_state, _busy, ''
+        yield gr.skip(), _busy, session_state, _busy, gr.skip(), gr.skip()
         return
 
     # [FORK] Digital-Union (C3-R1A): ONE lifecycle for the WHOLE batch -- every selected candidate
@@ -7179,7 +8076,18 @@ def render_selected_variants_guarded(
     # has no cancellable top-level lifecycle"). Constructed and installed here, by the mutex-owning
     # wrapper, mirroring `process_video_guarded` exactly.
     lifecycle = RenderLifecycle(invocation_id=str(uuid.uuid4()))
-    _install_active_render(lifecycle)
+    # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): ONE reporter for the WHOLE batch, exactly as
+    # there is one lifecycle for the whole batch -- and this is the requirement rather than a
+    # symmetry: *"Total elapsed time spans the complete batch; current phase timing belongs to the
+    # active candidate."* The total clock starts here and is never restarted; the phase clock is
+    # keyed on the candidate position as well as the stage and phase, so candidate 2's Stage 5 is a
+    # different stretch of work from candidate 1's.
+    #
+    # [FORK] R2/F2: constructed BEFORE the install and handed to it, exactly as on the single
+    # render -- so a Stop pressed between two candidates, or inside one, shows `Cancelling` at once
+    # with the BATCH's own total elapsed rather than a zeroed clock.
+    activity = _new_render_activity()
+    _install_active_render(lifecycle, activity)
 
     outcomes: list = []
     stopped = False
@@ -7187,7 +8095,8 @@ def render_selected_variants_guarded(
         lifecycle.mark_running()
         # Publish the invocation id BEFORE any candidate work, same reasoning as the single-render
         # wrapper: a Cancel click needs the id on screen before there is anything to cancel.
-        yield gr.skip(), 'Starting…', session_state, gr.skip(), lifecycle.invocation_id
+        yield (gr.skip(), 'Starting…', session_state, gr.skip(), lifecycle.invocation_id,
+               _render_activity_panel(activity, 'starting'))
 
         # [FORK] Digital-Union (Freestyle V1): ONE declaration for the whole batch, frozen HERE —
         # outside the candidate loop, from this handler's own submitted arguments. Both candidates
@@ -7212,6 +8121,11 @@ def render_selected_variants_guarded(
                 break
 
             prefix = f"Rendering candidate {position} / {batch_request.count}"
+            # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the batch context the panel displays,
+            # declared from the loop's own counter and the request's own count -- the same two
+            # values `prefix` is built from, so the panel and the status line cannot disagree about
+            # which candidate is running. Nothing is parsed out of `prefix`.
+            activity.set_candidate(position, batch_request.count)
             recipe = candidate.creative_recipe
             audio = candidate.audio_recipe
             last_status, last_video = '', None
@@ -7249,19 +8163,29 @@ def render_selected_variants_guarded(
                         # creative settings differ.
                         music_source=music_source,
                         playlist_state=playlist_state,
+                        # [FORK] UX-RENDER-ACTIVITY V1: the batch's ONE reporter, shared by every
+                        # candidate -- which is what makes the total clock span the whole batch.
+                        activity=activity,
                         lifecycle=lifecycle)
             try:
-                for video, status, state, _a_report, _s_report, _invocation_id in candidate_stream:
+                for (video, status, state, _a_report, _s_report, _invocation_id,
+                     candidate_activity) in candidate_stream:
                     last_status = status or ''
                     if video is not None:
                         last_video = video
                     # Prefix only. The inner ProgressView text is passed through untouched — no new
                     # stage, no new phase, no second progress protocol, and nothing parsed out of it.
+                    #
+                    # [FORK] UX-RENDER-ACTIVITY V1: the candidate's panel is passed through
+                    # untouched for the same reason, and it already carries `Candidate N / M`
+                    # because the reporter was told the position above. The batch composes no
+                    # second panel of its own.
                     yield (gr.skip() if video is None else video,
                            f"{prefix}\n\n{last_status}",
                            state,
                            gr.skip(),
-                           lifecycle.invocation_id)
+                           lifecycle.invocation_id,
+                           candidate_activity)
             finally:
                 candidate_stream.close()
 
@@ -7445,11 +8369,49 @@ def render_selected_variants_guarded(
     # The newest successful preview wins, and a later failure never blanks an earlier success.
     preview = outcome.latest_successful_preview()
     # The batch is fully done -- nothing left for a Cancel click to signal.
+    #
+    # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): and only HERE does the panel reach a terminal
+    # state, which is requirement 6's "do not show a terminal Completed state until the entire
+    # batch has reached its actual terminal outcome". A candidate finishing mid-batch cannot freeze
+    # the panel, because every candidate frame carries the RUNNING panel the shared reporter built
+    # and the only terminal frame is this one.
+    #
+    # The chip is read off `batch_outcome_kind` -- the batch's OWN typed terminal cause, derived
+    # above -- and never from a candidate's outcome or from the headline text. The mapping follows
+    # the batch's three-way rule exactly: a cancellation wins; a batch that stopped early carries
+    # the stopping candidate's fatal class and is Failed; and a batch that attempted its whole
+    # selection has no terminal cause of its own and is Completed, however many CANDIDATE_LOCAL
+    # failures it carries -- the summary panel is what reports those, and `outcome.headline()`
+    # beside this panel still says `1 / 2 succeeded; 1 failed`.
+    #
+    # Literals rather than `fork_render_activity.STATUS_*`, for the same exec-time namespace reason
+    # the single-render wrapper's are; tests pin each equal to the real constant.
+    if batch_outcome_kind is RenderOutcomeKind.CANCELLED:
+        batch_activity_status = 'cancelled'
+    elif batch_outcome_kind is None:
+        batch_activity_status = 'completed'
+    else:
+        batch_activity_status = 'failed'
+    # [FORK] Digital-Union (R2/F3): the terminal panel carries the batch's OWN recorded counts as
+    # its detail line.
+    #
+    # Driven by what the browser actually showed. A batch of two in which candidate 2 failed
+    # locally came to rest on a bare `Completed` chip -- correct about the EVENT, which really did
+    # attempt its whole selection, and thin enough that an operator glancing at the panel could
+    # read it as "both worked". The counts were already on screen, in the status box below; the
+    # panel just was not saying them.
+    #
+    # `outcome.headline()` is the batch's own recorded figure (`1 / 2 succeeded; 1 failed`) -- the
+    # same string the status line is built from, so the two surfaces cannot disagree, and nothing
+    # is inferred, recounted or derived from prose here. It is the only place a terminal panel in
+    # this feature carries a detail, and it is a COUNT rather than a verdict.
     yield (preview if preview else gr.skip(),
            outcome.headline(),
            session_state,
            outcome.summary_text(),
-           '')
+           '',
+           _render_activity_panel(activity, batch_activity_status,
+                                  detail=outcome.headline()))
 
 
 # [FORK] Digital-Union (P V1 / P2): media library preparation.
@@ -15185,7 +16147,7 @@ def create_ui() -> gr.Blocks:
     app = gr.Blocks(title=UI_BROWSER_TITLE.format(version=FORK_VERSION, build=build_label),
                     theme='ocean',
                     css=STATUS_BOX_CSS + CUT_CANCEL_CSS + CLIPS_GALLERY_CSS + BUILD_ID_CSS
-                        + BROWSE_ROW_CSS + PREP_ACTIVITY_CSS)
+                        + BROWSE_ROW_CSS + PREP_ACTIVITY_CSS + RENDER_ACTIVITY_CSS)
     with app:
         session_state = gr.State({})
         # [FORK] Digital-Union: source-input confirmation state, kept separate from the processing
@@ -15580,6 +16542,30 @@ def create_ui() -> gr.Blocks:
                                     elem_id='open-creative-settings-button')
                     with gr.Column(scale=2):
                         gr.Markdown('### 📺 Output')
+                        # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the Render Activity panel,
+                        # immediately ABOVE the Status textbox -- the same placement decision
+                        # UX-PREP-VISUAL-PROGRESS made for `prep_status`, and for the same measured
+                        # reason: a sign of life below a four-line report is not within sight of
+                        # the thing the operator pressed.
+                        #
+                        # `gr.HTML` and NOT `gr.Markdown`, and that is load-bearing rather than a
+                        # preference. Measured against the served `gradio==6.19.0`, `gr.Markdown`'s
+                        # sanitizer strips every `data-*`, `role` and `aria-*` attribute and keeps
+                        # only `class` and `style`. This panel's elapsed clocks are advanced BY THE
+                        # BROWSER, and `CUT_ACTIVITY_JS` finds them through `data-job-token` /
+                        # `data-phase-token` -- through a Markdown component there would be no
+                        # tokens in the DOM and therefore no clock at all between server frames,
+                        # which is the entire complaint this item exists to answer.
+                        #
+                        # The detailed `Status` report below is KEPT exactly as it was: same
+                        # widget, same label, same `lines`/`max_lines`, same `elem_id`, same
+                        # writers. This panel answers "is it alive and how far has it got"; that
+                        # box still answers "what exactly is happening", and neither replaces the
+                        # other.
+                        render_activity = gr.HTML(
+                            value=_render_activity_idle(),
+                            elem_id='render-activity-panel',
+                        )
                         status_output = gr.Textbox(label='Status', interactive=False, value=get_ready_status(python_status, cuda_status, MAX_THREADS, CPU_COUNT, ffmpeg_status, GPU_AVAILABLE, gpu_info, NVENC_AVAILABLE), lines=4, max_lines=4, elem_id='status-output-box')
                         video_output = gr.Video(label='Generated Music Video', interactive=False, elem_id='generated-video-output')
                         # [FORK] Digital-Union (Deliverable Export V1-B-S2): directly below the preview,
@@ -18068,7 +19054,7 @@ def create_ui() -> gr.Blocks:
         # or any render state -- so no Raw Cutter action can clear a source confirmation, enable
         # or disable Create Music Video, move the preparation state machine or alter a render.
         #
-        # Neither Analyze nor Cut joins `RENDER_CONCURRENCY_ID`, and both keep
+        # Neither Analyze nor Cut declares any shared `concurrency_id`, and both keep
         # `concurrency_limit=None`. That is the measured S2-A R3 rule rather than a preference: on
         # the pinned gradio 6.19.0 a full concurrency group leaves the event QUEUED instead of
         # delivering it, so the handler is never entered and the mutex that was supposed to refuse
@@ -18225,6 +19211,23 @@ def create_ui() -> gr.Blocks:
         )
 
         source_outputs = [source_report, confirm_btn, confirm_status, process_btn, source_state]
+
+        # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the four controls the render interlock
+        # disables, in the ONE order both interlock handlers return them.
+        #
+        # Declared once and reused by all four registrations (a lock and a restore on each render
+        # button), because the order of a Gradio `outputs` list is the whole contract -- two copies
+        # of this list would be two chances to put Create Music Video anywhere but first, which is
+        # the position `_render_interlock_restore` special-cases to re-derive source-gate readiness.
+        #
+        # These are exactly the non-render `_RENDER_LOCK` holders this feature greys out, and the
+        # omissions are deliberate and reasoned in the `_render_interlock_lock` comment block:
+        # `cut_run_btn` and `cut_batch_start_btn` already have their own server-managed interactive
+        # state and keep their own accurate refusal instead, and the Audio Cutter holds no mutex at
+        # all. `cancel_render_btn` and `open_output_folder_btn` must stay live, and tab navigation
+        # is untouched.
+        _render_interlock_outputs = [process_btn, render_selected_variants_btn,
+                                     prep_verify_btn, sample_btn]
 
         # [FORK] R8 Commit C: `source_folder` is PREPENDED to the outputs so "Use Media Library"
         # can fill it in. Prepended rather than appended purely so the two group-visibility
@@ -18622,6 +19625,35 @@ def create_ui() -> gr.Blocks:
         # by the process-global `_RENDER_LOCK`, which is the authority — `create_music_video`
         # clears one process-global processing dir per render, so two renders may never
         # overlap.
+        # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the interlock's DISABLE half, as its own
+        # click registration. See `_render_interlock_lock` for why it is a separate event rather
+        # than part of the render's own `outputs`: the render registration below keeps its exact
+        # `fn`, `inputs`, `outputs` and emitted arity, so every positional and arity contract
+        # guarding it is untouched.
+        #
+        # **It MUST be declared FIRST, and that is measured rather than stylistic.** Declaring it
+        # after the render's chain was tried, because a dozen accepted suites locate the render
+        # registration with `next(... "<button>.click")` and would then have found it unchanged.
+        # Measured in the browser on gradio==6.19.0: with the lock declared SECOND the button was
+        # **never disabled at all** -- 121 samples at 50 ms over 6 s, `disabled` false in every
+        # one, while the render was plainly streaming (the panel reached `running` at 101 ms).
+        # Both dependencies are in the served config (`process_video_guarded` then
+        # `_render_interlock_lock_1`, both `trigger_mode: "once"`), so the second is registered and
+        # simply does not run while the first is still streaming. Declared first it lands ~60 ms
+        # before the render handler is entered. The suites were amended instead; a test that means
+        # "the render registration" should say which one it means.
+        #
+        # No `concurrency_id` and `concurrency_limit=None`: this must NEVER queue behind the render
+        # it is disabling controls for -- the measured S2-A R3 trap, where a shared lane leaves an
+        # event undelivered until the render finishes and then runs it against click-time values.
+        # It is pure presentation: no mutex, no lifecycle, no session state, no disk, no `cancels=`.
+        render_selected_variants_btn.click(
+            fn=_render_interlock_lock,
+            inputs=[],
+            outputs=_render_interlock_outputs + [render_activity],
+            show_progress='hidden',
+            concurrency_limit=None,
+        )
         render_selected_variants_btn.click(
             fn=render_selected_variants_guarded,
             inputs=[
@@ -18658,28 +19690,58 @@ def create_ui() -> gr.Blocks:
                 # an operator who reorders the queue mid-batch cannot reach candidate 3.
                 music_source, playlist_state,
             ],
+            # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): `render_activity` appended LAST, so
+            # every pre-existing position keeps its meaning. It is an output only -- never an
+            # input, never source or preparation state, and nothing in the pipeline reads it.
             outputs=[video_output, status_output, session_state, render_batch_summary,
-                     render_invocation_state],
+                     render_invocation_state, render_activity],
             show_progress='hidden',
-            concurrency_id=RENDER_CONCURRENCY_ID,
-            concurrency_limit=1,
+            # [FORK] Digital-Union (R2/F1): NO shared `concurrency_id` and `concurrency_limit=None`
+            # -- the same correction, for the same measured reason, that MEDIA-VERIFY-S2-A R3
+            # already applied to the Verify event. See the single-render registration below for the
+            # measurement; this event was queued by exactly the same lane and is corrected
+            # identically, because a batch admitted automatically after an unrelated render is the
+            # same accidental render the owner objected to.
+            concurrency_limit=None,
         # [FORK] R17-A: the batch's delivery half, on the same terms as the single render's. One
         # drain for the whole 2-4-candidate run, because the batch is one top-level render event --
         # exactly as it carries one shared `RenderLifecycle`.
         ).then(
             fn=_notify_drain, inputs=[], outputs=[notify_envelope],
             show_progress='hidden', concurrency_limit=None,
+        # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the interlock's RESTORE half. Chained so it
+        # cannot run until the batch generator has fully returned -- which, measured on the pinned
+        # version, is after its `finally` released the mutex and after `process_video`'s finalizer
+        # joined the last candidate's worker.
+        #
+        # [FORK] R2/F2: `render_invocation_state` is the SECOND input, so the restore compares the
+        # live render's identity against the one this page holds instead of asking whether any
+        # render is running anywhere. Read-only: it is never in this event's `outputs`.
+        ).then(
+            fn=_render_interlock_restore, inputs=[source_state, render_invocation_state],
+            outputs=_render_interlock_outputs,
+            show_progress='hidden', concurrency_limit=None,
         )
 
         # [FORK] Digital-Union (C3-R1A): the Cancel button. Its ENTIRE input is the plain string
         # invocation id, never `session_state` or any report widget, and its entire output is the
         # status line -- it writes no execution widget, no report panel and no state object. A
-        # dedicated concurrency lane (never `RENDER_CONCURRENCY_ID`) is what lets it actually run
-        # while a render is in progress instead of queuing uselessly behind it.
+        # dedicated concurrency lane, never one a render shares, is what lets it actually run while
+        # a render is in progress instead of queuing uselessly behind it. (R2/F1 removed the render
+        # group outright, so there is now no render lane at all for this to be confused with -- but
+        # Cancel keeping its OWN lane is unchanged and still deliberate.)
+        # [FORK] Digital-Union (R2/F2): `render_activity` is appended to `outputs` -- the ONE
+        # widget this button gained since C3-R1A, and the reason is a measured limitation V1
+        # recorded rather than a new feature. V1 left Cancel writing only the status line because
+        # the only panel it could have built would have come from a fresh reporter and reset the
+        # elapsed clock; with the live reporter reachable through the active-render slot
+        # (`_cancelling_activity_panel`) that objection is gone, and the chip no longer waits for
+        # the next pipeline frame. It still writes NO execution widget, NO report panel and NO
+        # state object, and `inputs` is still exactly the plain invocation id.
         cancel_render_btn.click(
             fn=_on_cancel_render_click,
             inputs=[render_invocation_state],
-            outputs=[status_output],
+            outputs=[status_output, render_activity],
             show_progress='hidden',
             concurrency_id=CANCEL_CONCURRENCY_ID,
         )
@@ -18780,7 +19842,8 @@ def create_ui() -> gr.Blocks:
         # [FORK] Digital-Union (MEDIA-VERIFY-S2-A R3): NO `concurrency_id`, and
         # `concurrency_limit=None`.
         #
-        # S2-A put this event in `RENDER_CONCURRENCY_ID` with `concurrency_limit=1` as "cooperative
+        # S2-A put this event in the since-removed `RENDER_CONCURRENCY_ID` group (historical name)
+        # with `concurrency_limit=1` as "cooperative
         # UX". Measured on the pinned gradio==6.19.0, that is what broke the contract: a Verify
         # clicked during a render was QUEUED rather than refused -- `Queue.get_events()` skips a
         # group at its limit and leaves the event queued -- then ran automatically once the render
@@ -19034,6 +20097,17 @@ def create_ui() -> gr.Blocks:
             concurrency_limit=None,
         )
 
+        # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the interlock's DISABLE half for the single
+        # render, on exactly the same terms as the batch's above -- including being declared FIRST,
+        # which is measured and not stylistic. See that comment block.
+        process_btn.click(
+            fn=_render_interlock_lock,
+            inputs=[],
+            outputs=_render_interlock_outputs + [render_activity],
+            show_progress='hidden',
+            concurrency_limit=None,
+        )
+
         # [FORK] Digital-Union: the live source controls are inputs to the render request, so the
         # gate validates what the widgets currently declare rather than possibly-stale gr.State.
         process_btn.click(
@@ -19092,14 +20166,35 @@ def create_ui() -> gr.Blocks:
             # [FORK] Digital-Union (Audio Layers V1 / D, R1-B; Smart Mix V1 / E): both read-outs are
             # written here and nowhere else. They are outputs only — never inputs, never source or
             # preparation state, and never consulted by the pipeline.
+            # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): `render_activity` appended LAST, after
+            # the control-plane invocation id, so the two report panels keep their indices and
+            # nothing that referred to a position now means something else. Output only.
             outputs=[video_output, status_output, session_state,
-                     audio_layers_report, smart_mix_report, render_invocation_state],
+                     audio_layers_report, smart_mix_report, render_invocation_state,
+                     render_activity],
             show_progress='hidden',
-            # [FORK] Digital-Union (C3-R0): the same concurrency group as the batch render event,
-            # so Gradio queues them together instead of giving each listener its own lane. The
-            # process-global `_RENDER_LOCK` remains the authority; this is cooperative UX.
-            concurrency_id=RENDER_CONCURRENCY_ID,
-            concurrency_limit=1,
+            # [FORK] Digital-Union (R2/F1): NO shared `concurrency_id`, and
+            # `concurrency_limit=None`. C3-R0 put both render events in one
+            # `concurrency_limit=1` lane and called it "cooperative UX" on top of the authoritative
+            # mutex. Measured in THIS app, over HTTP, on the pinned gradio==6.19.0, that is not
+            # what the lane does: a competing render click is not refused and not dropped -- it is
+            # held undelivered until the lane frees and then run in full. Seven cases, 14
+            # admissions, ZERO refusals; every second click became a second render, admitted
+            # between 69 ms and 9.2 s after the holder released. A duplicate click in the SAME
+            # session behaved identically, so the standalone probe's "a second same-session click
+            # is discarded" was a BROWSER-side `trigger_mode: "once"` effect and never an admission
+            # property.
+            #
+            # This is precisely the trap MEDIA-VERIFY-S2-A R3 recorded and corrected for the Verify
+            # event: Gradio's `Queue.get_events()` skips a concurrency group that is at its limit
+            # and leaves the event sitting there, so the handler -- and therefore the mutex, and
+            # therefore the refusal -- is never reached. The fix is the same one, applied to the
+            # same symptom: deliver the event immediately and let the authority answer.
+            #
+            # `_RENDER_LOCK.acquire(blocking=False)` is unchanged and remains the SOLE admission
+            # authority. What changed is that it is now actually consulted while a render is
+            # running, which is the only state in which its answer matters.
+            concurrency_limit=None,
         # [FORK] Digital-Union (R17-A Desktop Notifications): the delivery half, as a CHAINED
         # event rather than a wider `outputs` list.
         #
@@ -19118,6 +20213,25 @@ def create_ui() -> gr.Blocks:
         # job would be worse than none.
         ).then(
             fn=_notify_drain, inputs=[], outputs=[notify_envelope],
+            show_progress='hidden', concurrency_limit=None,
+        # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the interlock's RESTORE half. Chained, so
+        # it cannot run until this render event has fully returned -- after the wrapper's `finally`
+        # released `_RENDER_LOCK` and after `process_video`'s finalizer joined the render worker.
+        # That is what makes "stay disabled until the worker and its subprocesses have actually
+        # stopped" structural rather than hopeful, and it is why the restore is not a terminal
+        # yield: a terminal yield runs inside the `try`, before the join.
+        #
+        # `inputs` is exact and is the whole of what it reads: Create Music Video is restored from
+        # the source gate's own readiness, never to a blanket `True`. It writes no report panel, no
+        # state object and no activity panel -- the render's own terminal frame owns the terminal
+        # panel, and writing one here could overwrite it.
+        #
+        # [FORK] R2/F2: `render_invocation_state` is the SECOND input, so the restore can tell
+        # *"the render this page is showing is still running"* from *"some render is running and
+        # mine was refused"*. Read-only -- it is deliberately NOT in this event's `outputs`.
+        ).then(
+            fn=_render_interlock_restore, inputs=[source_state, render_invocation_state],
+            outputs=_render_interlock_outputs,
             show_progress='hidden', concurrency_limit=None,
         )
 

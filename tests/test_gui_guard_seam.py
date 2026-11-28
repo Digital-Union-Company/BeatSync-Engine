@@ -248,6 +248,8 @@ def test_gui_click_inputs_include_live_source_controls():
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "click"
+        # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's presentation-only one.
+        and "fn=_render_interlock_lock" not in ast.unparse(node)
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "process_btn"
     ]
@@ -297,6 +299,8 @@ def test_gui_guarded_signature_matches_the_click_inputs():
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "click"
+        # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's presentation-only one.
+        and "fn=_render_interlock_lock" not in ast.unparse(node)
         and isinstance(node.func.value, ast.Name)
         and node.func.value.id == "process_btn"
     )
@@ -572,7 +576,12 @@ def test_the_render_wrappers_do_not_mark_the_holder_token():
         body = _gui_body(name)
         assert "_mark_lock_holder" not in body, f"{name} marks the holder"
         assert "_lock_holder" not in body, f"{name} touches the holder token"
-        assert "_install_active_render(lifecycle)" in body, \
+        # [R2/F2] The install now also receives the render's activity reporter, so a Cancel click
+        # can publish a `Cancelling` panel with this render's REAL elapsed figures instead of a
+        # zeroed clock. Pinned as "installs THIS lifecycle" rather than on the exact argument list,
+        # which is what this test actually means -- and the reporter is asserted separately, in
+        # `test_render_activity.py`, where it belongs.
+        assert "_install_active_render(lifecycle" in body, \
             f"{name} must still install the lifecycle the attribution reads"
         assert "_clear_active_render(lifecycle.invocation_id)" in body
 
@@ -588,24 +597,53 @@ def test_the_busy_refusal_writes_no_state_and_no_report():
         assert forbidden not in rendered, f"the busy refusal touches {forbidden}"
 
 
-def test_both_render_events_share_one_concurrency_group():
-    """Separate Gradio listeners get separate lanes unless grouped — and two overlapping renders
-    would each wipe the other's process-global processing directory."""
+def test_neither_render_event_sits_in_a_shared_concurrency_lane():
+    """**R2/F1 reverses C3-R0's answer, and the property this suite guards is unchanged.**
+
+    C3-R0's concern was real: two overlapping renders would each wipe the other's process-global
+    processing directory. Its remedy was a shared `concurrency_id` with `concurrency_limit=1`,
+    described as cooperative queuing on top of the authoritative mutex.
+
+    Measured in the real application, over HTTP, on the pinned gradio==6.19.0, that lane does not
+    cooperate -- it SWALLOWS. A competing render click was neither refused nor dropped: it was held
+    undelivered until the lane freed and then run in full. Seven cases, 14 admissions, **zero**
+    refusals, with the second render admitted between 69 ms and 9.2 s after the first released. So
+    the lane did not prevent a second render; it postponed one, which is strictly worse than
+    refusing it, and `_RENDER_LOCK` was never even consulted while a render was running.
+
+    Both events therefore declare NO shared `concurrency_id` and `concurrency_limit=None` -- the
+    same correction MEDIA-VERIFY-S2-A R3 already applied to the Verify event for the same measured
+    reason. Overlap is still impossible, and for the stronger reason: the one non-blocking
+    `_RENDER_LOCK.acquire()` is now reached, and it refuses.
+
+    The retired constant is asserted GONE rather than merely unused, because a named-but-empty
+    concurrency group is an invitation to re-join it.
+    """
     tree = _gui_tree()
     found = {}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "click"):
             owner = getattr(node.func.value, "id", None)
-            if owner in ("process_btn", "render_selected_variants_btn"):
-                kwargs = {kw.arg: ast.unparse(kw.value) for kw in node.keywords}
+            if owner not in ("process_btn", "render_selected_variants_btn"):
+                continue
+            kwargs = {kw.arg: ast.unparse(kw.value) for kw in node.keywords}
+            # Each button carries two registrations since UX-RENDER-ACTIVITY V1; the render one is
+            # the one whose `fn` is the guarded wrapper, never the instant interlock half.
+            if kwargs.get("fn", "").endswith("_guarded"):
                 found[owner] = kwargs
-    assert set(found) == {"process_btn", "render_selected_variants_btn"}
+    assert set(found) == {"process_btn", "render_selected_variants_btn"}, sorted(found)
     for owner, kwargs in found.items():
-        assert kwargs.get("concurrency_id") == "RENDER_CONCURRENCY_ID", owner
-        assert kwargs.get("concurrency_limit") == "1", owner
-    # one shared constant, one value
-    assert _gui_source().count("RENDER_CONCURRENCY_ID = ") == 1
+        assert "concurrency_id" not in kwargs, (owner, kwargs.get("concurrency_id"))
+        assert kwargs.get("concurrency_limit") == "None", owner
+    # Asserted as an ASSIGNMENT rather than as raw text, so the comments that preserve the history
+    # of why the group existed and why it was removed do not trip their own ban.
+    assert "RENDER_CONCURRENCY_ID = " not in _gui_source()
+
+    # And the mutex is still exactly where it was: one non-blocking acquire per wrapper.
+    for name in ("process_video_guarded", "render_selected_variants_guarded"):
+        body = _gui_body(name)
+        assert body.count("_RENDER_LOCK.acquire(blocking=False)") == 1, name
 
 
 def test_the_ai_director_added_no_render_event():
@@ -696,7 +734,9 @@ def test_the_director_never_touches_the_render_mutex_or_the_processing_dir():
     source_state` pins that no preparation or source widget is in its `outputs`, so intent can never
     invalidate a confirmed source set or a recorded scan.
     """
-    base = ("_RENDER_LOCK", "RENDER_CONCURRENCY_ID", "RENDER_BUSY_MESSAGE",
+    # `RENDER_CONCURRENCY_ID` is deliberately absent from this list since R2/F1 retired the
+    # constant: banning a name that no longer exists asserts nothing.
+    base = ("_RENDER_LOCK", "RENDER_BUSY_MESSAGE",
             "get_processing_dir", "LAST_OUTPUT_PATH_KEY", "session_state", "source_state")
     for name in ("_on_generate_director_proposal", "_on_apply_director_proposal",
                  "_run_director_model", "_director_apply_outputs", "_director_apply_skips"):
@@ -1708,6 +1748,8 @@ def test_v2_generate_inputs_are_the_instruction_plus_the_live_prep_declaration()
     call = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "click"
+                # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's presentation-only one.
+                and "fn=_render_interlock_lock" not in ast.unparse(node)
                 and getattr(node.func.value, "id", None) == "generate_director_btn")
     kwargs = {kw.arg: kw.value for kw in call.keywords}
     inputs = [ast.unparse(item) for item in kwargs["inputs"].elts]
@@ -1722,6 +1764,8 @@ def test_v2_generate_outputs_are_unchanged_and_write_no_execution_widget():
     call = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "click"
+                # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's presentation-only one.
+                and "fn=_render_interlock_lock" not in ast.unparse(node)
                 and getattr(node.func.value, "id", None) == "generate_director_btn")
     kwargs = {kw.arg: kw.value for kw in call.keywords}
     outputs = [ast.unparse(item) for item in kwargs["outputs"].elts]
@@ -1733,6 +1777,8 @@ def test_v2_apply_input_and_outputs_are_unchanged():
     call = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "click"
+                # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's presentation-only one.
+                and "fn=_render_interlock_lock" not in ast.unparse(node)
                 and getattr(node.func.value, "id", None) == "apply_director_btn")
     kwargs = {kw.arg: kw.value for kw in call.keywords}
     assert [ast.unparse(item) for item in kwargs["inputs"].elts] == ["director_proposal_state"]
@@ -1748,6 +1794,8 @@ def test_v2_generate_does_not_write_prep_or_source_state():
     call = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "click"
+                # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's presentation-only one.
+                and "fn=_render_interlock_lock" not in ast.unparse(node)
                 and getattr(node.func.value, "id", None) == "generate_director_btn")
     outputs = ast.unparse(next(kw.value for kw in call.keywords if kw.arg == "outputs"))
     for forbidden in ("prep_state", "prep_outputs", "prep_report", "prep_status",

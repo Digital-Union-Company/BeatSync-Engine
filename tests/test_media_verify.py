@@ -2239,17 +2239,36 @@ def _click_keywords(tree, widget):
             continue
         if node.func.attr != "click" or not isinstance(node.func.value, ast.Name):
             continue
+        # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's presentation-only
+        # one. Both render buttons now carry a second, instant `.click` that disables the
+        # conflicting controls; it has to be declared first (measured: declared second it never
+        # fires while the render generator is streaming), so a bare "first match" finds it.
+        if "fn=_render_interlock_lock" in ast.unparse(node):
+            continue
         if node.func.value.id != widget:
             continue
         return {k.arg: ast.unparse(k.value) for k in node.keywords}
     raise AssertionError(f"{widget}.click(...) not found")
 
 
-def test_both_render_events_keep_the_shared_render_lane(gui_tree):
+def test_both_render_events_now_carry_the_same_wiring_r3_gave_verify(gui_tree):
+    """**R2/F1 applied S2-A R3's own correction to the two events that caused it.**
+
+    R3's finding was that a shared `concurrency_id` at its limit leaves an event QUEUED rather
+    than delivering it, so the handler -- and therefore `_RENDER_LOCK`, and therefore the refusal
+    -- is never reached. Verify was moved out of the render group for exactly that reason, and the
+    renders were left in it.
+
+    Re-measured in the real application over HTTP on the same pinned version: the renders had the
+    identical defect in the identical shape. A competing render click was held undelivered and
+    then run in full -- 14 admissions and zero refusals across seven overlap cases, the second
+    render starting between 69 ms and 9.2 s after the first released the mutex. Both render events
+    now carry the wiring this suite's own subject has carried since R3.
+    """
     for widget in ("process_btn", "render_selected_variants_btn"):
         keywords = _click_keywords(gui_tree, widget)
-        assert keywords.get("concurrency_id") == "RENDER_CONCURRENCY_ID", (widget, keywords)
-        assert keywords.get("concurrency_limit") == "1", (widget, keywords)
+        assert "concurrency_id" not in keywords, (widget, keywords)
+        assert keywords.get("concurrency_limit") == "None", (widget, keywords)
 
 
 def test_the_verify_event_shares_no_lane_with_the_renders(gui_tree):

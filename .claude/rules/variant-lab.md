@@ -625,11 +625,14 @@ render thread ───────────────────┴──
   in a **capacity-one active-render slot** holding `(invocation_id, lifecycle)` or `None` — never a
   `Popen`, a thread handle or a history of past invocations. `_clear_active_render` clears only if
   the slot still names that exact id, so a slow abandoned finalizer cannot unregister a newer render.
-- **Cancel has its own concurrency lane** (`CANCEL_CONCURRENCY_ID`, never `RENDER_CONCURRENCY_ID`)
-  and never Gradio's built-in `cancels=`. Queuing Cancel behind the render it must signal would make
+- **Cancel has its own concurrency lane** (`CANCEL_CONCURRENCY_ID`, never one a render shares) and
+  never Gradio's built-in `cancels=`. Queuing Cancel behind the render it must signal would make
   it useless, and `cancels=` would kill the event while leaving the daemon worker alive — the exact
   defect C3-R0 bounded itself to avoid. The handler **never acquires `_RENDER_LOCK`** and touches
-  nothing but the slot.
+  nothing but the slot. (UX-RENDER-ACTIVITY R2/F1 removed the shared render lane entirely, so there
+  is no render lane left to be confused with; Cancel keeping its own is unchanged and deliberate.
+  R2/F2 added `render_activity` to its `outputs` so the `Cancelling` chip does not wait for the
+  next pipeline frame — it reads the live reporter out of the same slot, so neither clock resets.)
 - **Abandonment is not an explicit Cancel.** `process_video`'s finalizer still joins its worker with
   no timeout and no kill; a dropped stream keeps waiting for the render in flight exactly as before.
   Cancel only makes the worker *reach* a terminal state sooner.

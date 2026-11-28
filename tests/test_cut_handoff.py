@@ -1300,3 +1300,45 @@ def test_a_clean_cut_is_untouched_by_r4d(tmp_path, monkeypatch):
     assert run.handoff is not None
     assert run.handoff["outcome"] == handoff.OUTCOME_COMPLETED
     assert _UI["CUT_CUT_STORAGE_FULL_TITLE"] not in run.yields[-1][1]
+
+
+def test_a_cut_clicked_while_a_render_holds_the_mutex_refuses_at_once_and_restores_itself(
+        tmp_path, monkeypatch):
+    """**R2/F2: "The current Raw Cutter disposition is accepted if its immediate busy refusal is
+    verified. Do not redesign its independent button state."**
+
+    So this verifies the refusal rather than changing anything. UX-RENDER-ACTIVITY deliberately
+    does NOT disable `cut_run_btn` from a render event: the cutter already owns that widget's
+    enabled state (a successful Analyze enables it, and it appears in three separate `outputs`
+    lists), so a render writing it would be a second authority over one widget, and restoring it
+    would mean either guessing `interactive=True` -- offering Run with no plan -- or re-deriving
+    the cutter's plan state inside a render handler.
+
+    What makes that disposition safe is exactly what is asserted here, on the REAL shipped
+    `_on_cut_run` with `_RENDER_LOCK` genuinely held:
+
+    * the refusal is the **first** thing emitted -- one frame, no second one;
+    * it names the real holder (`_cut_busy_message()`, stubbed to `"BUSY"` here, whose wording is
+      `test_media_sample.py`'s subject);
+    * **no work happens** -- no run directory, no clips, nothing on disk;
+    * the cutter **restores its own controls**, from its own plan state, in the same frame. Nothing
+      waits for a render event to re-enable them, which is why no render event needs to.
+
+    Immediacy is the Gradio half and is asserted separately (`test_raw_cutter_seam.py` pins that
+    neither cutter event declares a shared `concurrency_id`, which after the R2/F1 measurement is
+    the difference between a refusal the operator sees now and one that arrives after the render).
+    """
+    run = _run_cut(tmp_path, monkeypatch, prelock=True)
+
+    assert len(run.yields) == 1, "a refusal must emit one frame and stop"
+    frame = run.yields[0]
+    assert "BUSY" in frame[0], frame[0]
+    assert run.run_dir == "", "a refused cut must not create a run directory"
+    assert run.clips == [], "a refused cut must not write a clip"
+    assert run.handoff is None, "and it must not leave the previous job's record in place"
+    # Its OWN authority over its OWN buttons, in the refusal frame itself: Analyze back on, Cut
+    # back on (the plan is still valid, so the operator can simply press it again once the render
+    # finishes), Cancel off. No render event is involved in any of that.
+    buttons = [value for value in frame if isinstance(value, dict) and "interactive" in value]
+    assert buttons, frame
+    assert any(value["interactive"] is True for value in buttons), buttons

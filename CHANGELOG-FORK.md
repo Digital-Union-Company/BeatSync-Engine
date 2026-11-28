@@ -20,6 +20,155 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### Changed — 2026-11-28 (UX-RENDER-ACTIVITY R2: a competing render is REFUSED, not postponed)
+
+**Source implemented and tested. NOT merged, NOT installed, NOT owner accepted.**
+
+The owner rejected V1's disposition of the cross-session case: a render request made during an
+active render waited in the Gradio concurrency lane and then started automatically — unacceptable
+for the accidental-render prevention the feature exists to provide, even though simultaneous
+execution was prevented throughout.
+
+**Re-measured in the real application, over HTTP, on the same pinned `gradio==6.19.0`,** with
+`_RENDER_LOCK` wrapped in a logging proxy so a refusal and a non-delivery could be told apart (from
+a browser they look identical). V1 had measured a standalone Gradio probe; the real app was worse:
+
+```
+                                            BEFORE                 AFTER
+repeated Create, same session      2 admitted, 0 refused   1 admitted, 2 refused
+repeated Variant Lab render        3 admitted, 0 refused   1 admitted, 2 refused
+Create then Variant Lab            2 admitted, 0 refused   1 admitted, 1 refused
+Variant Lab then Create            2 admitted, 0 refused   1 admitted, 1 refused
+two browser sessions competing     2 admitted, 0 refused   1 admitted, 1 refused
+a fresh page during a render       2 admitted, 0 refused   1 admitted, 1 refused
+                                   -----------------------------------------
+                                   14 admissions, ZERO refusals in seven cases
+```
+
+Every second click became a second render, admitted between 69 ms and 9.2 s after the first
+released — the lane did not prevent a second render, it postponed one, and `_RENDER_LOCK` was never
+consulted while a render was running. **A duplicate click in the SAME session behaved identically**,
+so V1's recorded "a same-session duplicate is discarded" was a browser-side `trigger_mode: "once"`
+effect and never an admission property.
+
+**Both render registrations now declare no shared `concurrency_id` and `concurrency_limit=None`** —
+the identical correction MEDIA-VERIFY-S2-A R3 already applied to the Verify event, for the identical
+measured reason. The competing event is delivered, `_RENDER_LOCK.acquire(blocking=False)` refuses it
+(2.6 ms from join to refusal), and no request admitted later. `RENDER_CONCURRENCY_ID` is **deleted**
+rather than left empty, and with it `render_activity.STATUS_QUEUED` — a presentation vocabulary must
+not be able to render a state its producer can no longer reach.
+
+**Three further corrections, each driven by what delivering the event exposed:**
+
+* **A refusal no longer blanks `render_invocation_state`** (`gr.skip()`, not `''`). Latent while the
+  queue was swallowing the click; once delivered, a second click in the session that owns the
+  running render would have blanked the id, and Cancel — whose entire input is that string — would
+  have reported "nothing to cancel" for a render still in flight.
+* **The interlock's lock half writes nothing when a render is already running.** It used to publish
+  a fresh reporter (resetting the owning page's visible clock to `00:00`) and grey a page whose
+  click was certain to be refused (which then had nothing to re-enable it). Its restore half now
+  compares the live render's *identity* against the one the page holds, instead of asking whether
+  any render is running anywhere.
+* **`Cancelling` is prompt, and neither clock resets.** The active-render slot carries the live
+  reporter beside its lifecycle, so the Cancel event renders from the same object the next pipeline
+  frame will use. Measured in a browser during a silent interval: the chip arrived **84 ms** after
+  the press with `data-job-token` and `data-phase-token` unchanged and `data-job-ms` carrying the
+  real reading (39975 ms, not zero), then froze at the terminal `Cancelled`. V1 had rejected
+  widening Cancel's `outputs` precisely because the panel it could then build would have reset the
+  clock; making the live reporter reachable removed that objection rather than accepting it.
+* **The Variant Lab batch terminal states its own recorded counts.** A real two-candidate browser
+  batch whose second candidate failed locally came to rest on a bare `Completed` chip — correct
+  about the event, thin enough to read as "both worked". The terminal panel now carries
+  `outcome.headline()`, the batch's own figure and the same string the status line is built from.
+
+Measured across that batch at 100 ms: one job token with `data-job-ms` monotonic across both
+candidates, the phase clock resetting per phase and per candidate, `4 / 4 (100%)` → `0 / 4 (0.0%)`
+at the boundary with nothing inherited, the terminal chip appearing exactly once, and the
+interlocked controls unlocking only 103 ms after it. A mid-render page reload was measured not to
+cancel the render, not to release the mutex, and not to leave the replacing page disabled.
+
+### Added — 2026-11-28 (UX-RENDER-ACTIVITY V1: a long render looks active, and the render controls interlock)
+
+**Source implemented and tested. NOT merged, NOT installed, NOT owner accepted.**
+
+The owner reported that during a long render — above all Stage 5 against thousands of sources — the
+Render tab's only sign of life is a four-line `Status` textbox, and a textbox that has not changed
+for twenty minutes is indistinguishable from a frozen application. This is the third time this
+repository has answered that observation and deliberately the third time it has answered it the
+same way, splitting the two questions that conflating produces a lying panel:
+
+```
+"is this running?"     a state chip, a CSS @keyframes, and a BROWSER-anchored clock --
+                       all three true for as long as a worker lives, all three costing
+                       NO measurement at all
+"how far has it got?"  ONLY ProgressView.active_measurement(). Absent otherwise.
+```
+
+**New.** `src/beatsync_fork/render_activity.py` — pure, stdlib-only, clock-free: the eight-state
+lifecycle vocabulary, the determinate/indeterminate track, the stage pills, the batch position and
+every honesty rule. `ProgressView.completed_stages()` — a second read-only projection beside
+`active_measurement()`. In `gui.py`: `_RenderActivityReporter` (the two clocks and the measurement
+age, reusing `raw_cutter_activity.ActivityClock` rather than reimplementing a third two-timer
+clock), `_render_interlock_lock` / `_render_interlock_restore`, `_render_is_active`, the
+`render_activity` `gr.HTML` panel directly above the Status box, and `RENDER_ACTIVITY_CSS`.
+
+**Unchanged, and that is most of the point.** `process_video` keeps its 3-value yield contract and
+its **unbounded** `status_queue.get()`; `video_analysis.py`, `video_processor.py`, `auto_mode/*`,
+`ffmpeg_processing.py` and every creative, playlist and cache module are untouched; no stage,
+phase, event, cache key, identity or frame-lock behaviour moved. **No poll, timer, coordinator,
+background worker or endpoint was added anywhere** — the clocks are advanced by the browser, so a
+forty-minute silent Stage 5 stretch stays visibly alive while the server yields nothing.
+
+`CUT_ACTIVITY_JS` gained **one selector token and one uniform field triple** (the measurement age,
+which needed no new logic because its token changes when a new measurement arrives). Raw Cutter
+behaviour is byte-for-byte unchanged, and `app.load(fn=None, …)` is still four registrations.
+
+**Four pinned-Gradio measurements shaped the design** rather than assumptions about `concurrency_*`
+semantics — the trap this repository has already paid for once (S2-A R3):
+
+- a **same-session** duplicate click on an event already running in the `concurrency_limit=1` lane
+  is **DISCARDED**, measured with the client-side disable deliberately bypassed. So **no**
+  server-side duplicate-render gate was built: it would have been machinery for a defect that does
+  not exist on this version;
+- a separate instant `.click` registration runs **60 ms before** the slow handler is entered, which
+  is why the interlock's disable half is a second registration and the render event's own `fn`,
+  `inputs` and emitted shape are byte-identical;
+- a `.then()` link runs **after** the generator's `finally` — 30 ms after the mutex release — which
+  is what makes *"stay disabled until the worker and its subprocesses have actually stopped"*
+  structural rather than hopeful. A terminal yield could not promise it, because it runs inside the
+  `try`;
+- a **cross-session** render click is **queued, not refused**, and admitted **33 ms after** the
+  first render releases. `_RENDER_LOCK` held throughout and the two renders never overlapped, so
+  this is a **visibility** gap and not a safety one. Recorded rather than closed with a new
+  cross-session subsystem; the waiting session is told `Queued` instead of being shown nothing.
+
+**The interlock set is derived from the six non-blocking `_RENDER_LOCK.acquire()` callers**, not
+from sweeping the UI. Create Music Video, Render Selected Variants, Verify Sources and Sample Decode
+are disabled while a render runs. The two Raw Cutter buttons deliberately are **not**: both already
+have their own server-managed interactive state, so a render event writing them would be a second
+authority over one widget, and restoring them would mean guessing `interactive=True` — which offers
+Run with no plan. They keep their own accurate refusal instead. The Audio Cutter holds no mutex at
+all, and source confirmation cannot reach a render in flight.
+
+**Fixed on the way — a real hole.** Scan and Confirm take no mutex, so they run happily while a
+render does, and `_source_ui_updates` is the *other* authority over Create Music Video's enabled
+state. Re-confirming sources mid-render therefore re-enabled Create from a completely unrelated
+handler. Its one expression is now `state.is_confirmed() and not _render_is_active()`.
+
+**Nothing here is an authorization boundary.** `_RENDER_LOCK.acquire()` remains the sole admission
+authority, `RenderLifecycle` the sole cancellation authority, `_RENDER_LOCK.locked()` is still
+called nowhere, and `_render_is_active()` is a total diagnostic that answers `False` when it cannot
+read the slot.
+
+**Recorded rather than claimed closed:** the `Cancelling` chip lags the status line by one pipeline
+frame (Cancel's `outputs` stay exactly `[status_output]` — widening them would have reset the
+elapsed clock); an abandoned render leaves its panel reading `Running` in that browser page until
+the page is replaced; the cross-session queued render is reported, not refused; and reduced motion
+was verified by stylesheet inspection, not emulation.
+
+`tests/test_render_activity.py` adds 111 focused tests across the three tiers. Full contract:
+`.claude/rules/render-activity.md`.
+
 ### Released — 2026-11-28 (R16 Music Playlist Mode V1 merged and installed as `ff3a5ba9`)
 
 PR #116 (head `271f6b43`) merged into `main` as the ordinary two-parent merge commit

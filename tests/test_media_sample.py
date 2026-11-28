@@ -2611,6 +2611,12 @@ def _p2_click_keywords(tree, widget, attr="click"):
             continue
         if node.func.value.id != widget:
             continue
+        # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's presentation-only
+        # one. Both render buttons now carry a second, instant `.click` that disables the
+        # conflicting controls; it has to be declared first (measured: declared second it never
+        # fires while the render generator is streaming), so a bare "first match" finds it.
+        if "fn=_render_interlock_lock" in ast.unparse(node):
+            continue
         return {keyword.arg: ast.unparse(keyword.value) for keyword in node.keywords}
     raise AssertionError(f"{widget}.{attr}(...) not found")
 
@@ -2644,12 +2650,22 @@ def test_the_sample_event_joins_neither_the_render_nor_the_cancel_lane(p2_gui_tr
     assert "concurrency_id" not in wiring
 
 
-def test_both_render_events_keep_the_shared_render_lane(p2_gui_tree):
-    """The render lane is untouched by P2 -- asserted from the sample side as well."""
+def test_both_render_events_sit_in_no_shared_lane_either(p2_gui_tree):
+    """The render wiring is untouched by P2 -- asserted from the sample side as well.
+
+    [R2/F1] The property P2 cares about is unchanged: Sample Decode must share no lane with a
+    render. What changed is the renders' own wiring. They used to declare a shared
+    `concurrency_id` with `concurrency_limit=1`; measured in the real app on the pinned
+    gradio==6.19.0, that lane held a competing render click undelivered and then ran it in full
+    (14 admissions, zero refusals across seven cases), so the mutex was never consulted while a
+    render was running. Both now declare no shared `concurrency_id` and `concurrency_limit=None`,
+    which is exactly the wiring Sample Decode and Verify already carry for the same measured
+    reason -- so this assertion is now the SAME one on both sides of the exclusion.
+    """
     for widget in ("process_btn", "render_selected_variants_btn"):
         keywords = _p2_click_keywords(p2_gui_tree, widget)
-        assert keywords.get("concurrency_id") == "RENDER_CONCURRENCY_ID", (widget, keywords)
-        assert keywords.get("concurrency_limit") == "1", (widget, keywords)
+        assert "concurrency_id" not in keywords, (widget, keywords)
+        assert keywords.get("concurrency_limit") == "None", (widget, keywords)
 
 
 def test_the_verify_event_wiring_is_unchanged_by_p2(p2_gui_tree):
@@ -2945,9 +2961,26 @@ def test_the_unrelated_render_and_source_wiring_is_untouched(p2_gui_tree):
               if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
               and n.func.attr == "click" and isinstance(n.func.value, ast.Name)
               and n.func.value.id == "process_btn"]
-    assert len(clicks) == 1, "exactly one process_btn.click registration"
-    keywords = {keyword.arg for keyword in clicks[0].keywords}
-    assert "concurrency_id" in keywords and "inputs" in keywords and "outputs" in keywords
+    # [UX-RENDER-ACTIVITY V1] TWO registrations now, and the pair is pinned by `fn` rather than by
+    # a count, which says more than the count did. The second is the interlock's instant,
+    # presentation-only disable half: it greys out the four controls that genuinely conflict with
+    # a render and writes the activity panel. It must be declared FIRST -- measured on
+    # gradio==6.19.0, declared second it never fires at all while the render generator is
+    # streaming. It takes NO inputs, no mutex, no lifecycle and no concurrency lane, so it cannot
+    # reach the render request; this suite's subject (that Sample Decode leaked nothing into the
+    # render wiring) is checked against the RENDER registration below, exactly as before.
+    by_fn = [next(ast.unparse(k.value) for k in c.keywords if k.arg == "fn") for c in clicks]
+    assert by_fn == ["_render_interlock_lock", "process_video_guarded"], by_fn
+    render_click = clicks[1]
+    keywords = {keyword.arg for keyword in render_click.keywords}
+    # [R2/F1] `concurrency_limit` rather than `concurrency_id`: the render's shared lane is gone,
+    # because measurement showed it postponed a competing render instead of refusing one. What this
+    # assertion means -- "the render registration is the full one, not the instant interlock half"
+    # -- is unchanged, and `inputs`/`outputs` already say it.
+    assert "concurrency_limit" in keywords and "inputs" in keywords and "outputs" in keywords
+    assert "concurrency_id" not in keywords, keywords
+    # The interlock half reads nothing at all, which is why it cannot carry a sample widget.
+    assert next(ast.unparse(k.value) for k in clicks[0].keywords if k.arg == "inputs") == "[]"
     # Read the keywords from the AST: the render registration carries dozens of inputs, so a text
     # window around the call name is not a reliable way to find the end of it.
     render_wiring = " ".join(_p2_click_keywords(p2_gui_tree, "process_btn").values())
@@ -2965,8 +2998,13 @@ def test_the_render_holder_marks_do_not_disturb_the_generator_contracts(p2_gui_t
     The render wrappers stream fixed-width tuples to Gradio. A holder mark that became part of a
     yield -- or that shifted one -- would change the output contract, so the yield shapes are
     asserted directly.
+
+    [UX-RENDER-ACTIVITY V1] 7 and 6: the activity panel is appended LAST to both render
+    projections. The property this test exists for is untouched -- the holder marks are still
+    standalone statements that add, move or reshape no yield -- and a FIXED width is still what is
+    asserted, which is what keeps the Gradio output contract pinned.
     """
-    for name, width in (("process_video_guarded", 6), ("_render_selected_variants", 5)):
+    for name, width in (("process_video_guarded", 7), ("_render_selected_variants", 6)):
         try:
             func = _func(p2_gui_tree, name)
         except AssertionError:

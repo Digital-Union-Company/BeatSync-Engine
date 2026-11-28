@@ -163,7 +163,8 @@ indivisible step. A test asserts there are exactly three `_RENDER_LOCK.acquire(b
 sites and three matching releases, and that `_RENDER_LOCK.locked()` appears nowhere.
 
 **The mutex is necessary but was not sufficient, and R3 is why.** S2-A also put the Verify event in
-`concurrency_id=RENDER_CONCURRENCY_ID` with `concurrency_limit=1` as "cooperative UX". Measured on
+the render group (`RENDER_CONCURRENCY_ID`, a constant UX-RENDER-ACTIVITY R2/F1 has since deleted
+outright) with `concurrency_limit=1` as "cooperative UX". Measured on
 the pinned `gradio==6.19.0`, that is what defeated the contract above: `Queue.get_events()` skips a
 concurrency group already at its limit and leaves the event **in the queue**, so a Verify clicked
 during a render never reached the `acquire` at all. It was entered only once the render finished,
@@ -180,8 +181,12 @@ So:
   is what bounds the actual disk reads to one at a time. Tests pin the absent `concurrency_id` and
   the `None` limit, and the measured behaviour is reproduced in an isolated fixture outside the
   suite (Verify refused in 0.19 s against a 5 s render; never auto-ran afterwards).
-- **`CANCEL_CONCURRENCY_ID` is untouched.** Both render events keep
-  `concurrency_id=RENDER_CONCURRENCY_ID` with `concurrency_limit=1`.
+- **`CANCEL_CONCURRENCY_ID` is untouched.** The two render events now carry **exactly this
+  wiring too** — no shared `concurrency_id`, `concurrency_limit=None` — because
+  UX-RENDER-ACTIVITY R2/F1 re-measured them in the real application and found the identical
+  defect in the identical shape: 14 admissions and zero refusals across seven overlap cases, with
+  the competing render postponed rather than refused. R3's finding was not Verify-specific; it was
+  a property of the lane.
 - The release is in a `finally`, so an exception or an abandoned request cannot leave the app
   permanently refusing renders. Tests cover success, `Exception` and `BaseException`.
 - A running render is **never** signalled, throttled or terminated to make room for verification,

@@ -518,7 +518,11 @@ def test_no_render_or_conversion_can_begin_from_this_button():
 def _click(button: str) -> ast.Call:
     return next(n for n in ast.walk(_tree(_GUI))
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                and n.func.attr == "click" and getattr(n.func.value, "id", None) == button)
+                and n.func.attr == "click"
+                # [UX-RENDER-ACTIVITY V1] the RENDER registration, not the interlock's
+                # presentation-only one, which is declared first on both render buttons.
+                and "fn=_render_interlock_lock" not in ast.unparse(n)
+                and getattr(n.func.value, "id", None) == button)
 
 
 def test_the_button_registration_has_zero_inputs_and_zero_outputs():
@@ -558,18 +562,36 @@ def test_the_button_is_absent_from_every_gate_collection():
 
 
 def test_no_existing_output_tuple_or_writer_matrix_changed():
-    """S2 adds a reader-only event. Every pre-existing writer list must be byte-identical."""
+    """S2 adds a reader-only event. Every pre-existing writer list must be byte-identical.
+
+    **Amended by UX-RENDER-ACTIVITY V1**, which appended `render_activity` to both render events
+    and added one further writer of it. The property S2 established is untouched and is still
+    what is asserted: **Open Output Folder writes nothing**, and `status_output` keeps exactly its
+    three writers. The render tails are now pinned as a PAIR, which is stricter than "ends with
+    the invocation state" was.
+    """
     source = _source(_GUI)
-    # the two render events keep their exact outputs, ending in the invocation state
+    # the two render events keep their exact outputs, ending in the invocation state and then the
+    # read-only activity panel
     for button in ("process_btn", "render_selected_variants_btn"):
         outputs = next(kw.value for kw in _click(button).keywords if kw.arg == "outputs")
         names = [n.id for n in outputs.elts if isinstance(n, ast.Name)]
-        assert names[-1] == "render_invocation_state", button
+        assert names[-2:] == ["render_invocation_state", "render_activity"], button
         assert BUTTON not in names, f"{button} writes the folder button"
         assert "video_output" in names and "status_output" in names, button
-    # Cancel still owns exactly the status line
+    # Cancel owns exactly the status line and the read-only activity panel.
+    #
+    # [R2/F2] `render_activity` is the ONE widget Cancel gained since V1, and the property this
+    # line protects is unchanged: Cancel writes no execution widget, no report panel and no state
+    # object, and in particular it still does not write the folder button. V1 kept it to the
+    # status line alone because the only panel it could then have built would have come from a
+    # fresh reporter and would have RESET the elapsed clock; the active-render slot now carries
+    # the live reporter, so Cancel publishes `Cancelling` with the render's real figures and its
+    # existing job token (measured: 84 ms after the press, both clocks intact). Pinned as the
+    # exact pair, so a third output still has to be a reviewed decision.
     cancel = {kw.arg: ast.unparse(kw.value) for kw in _click("cancel_render_btn").keywords}
-    assert cancel["outputs"] == "[status_output]"
+    assert cancel["outputs"] == "[status_output, render_activity]"
+    assert BUTTON not in cancel["outputs"], "Cancel must not write the folder button"
     # status_output keeps ONE writer: the folder button must not have become a second
     writers = [ast.unparse(n.func.value) for n in ast.walk(_tree(_GUI))
                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
