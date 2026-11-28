@@ -301,7 +301,7 @@ def test_an_unknown_status_fails_closed_to_idle(bogus):
     assert _attr(markup, "data-running") == "0"
     assert _attr(markup, "data-bs-render-status") == ra.STATUS_IDLE
     for never in ("bs-render-running", "bs-render-completed", "bs-render-starting",
-                  "bs-render-queued", "bs-render-cancelling"):
+                  "bs-render-cancelling"):
         assert never not in classes, never
 
 
@@ -318,13 +318,27 @@ def test_no_terminal_or_idle_status_can_be_emitted_with_a_live_clock(status):
     assert ra.RenderActivityState(status=status).running is False
 
 
-def test_the_status_vocabulary_is_exactly_the_brief_plus_the_one_measured_extra():
-    """Seven states the owner asked for, plus `queued`, which exists because of a measurement: a
-    render click from a second browser session is neither refused nor run but WAITS. See the task
-    evidence (M4) and `_render_interlock_pending_status`."""
+def test_the_status_vocabulary_is_exactly_the_brief_and_no_eighth_state():
+    """**Seven states, and R2/F1 removed the eighth rather than relabelling it.**
+
+    V1 added a `queued` state because the measurement said it genuinely existed: a competing render
+    click was neither refused nor run but sat in a shared `concurrency_limit=1` lane and was then
+    admitted. Naming it beat showing `Running` (false) or nothing at all.
+
+    The owner's objection in R2 was not that the waiting session was described badly -- it was that
+    the request ran at all. Both render registrations now deliver the competing event to
+    `_RENDER_LOCK`, which refuses it, so `queued` is a state this application cannot reach. A
+    presentation vocabulary must not be able to render a state its producer cannot produce: a
+    renderable `Queued` chip would be a standing invitation to bring the behaviour back.
+
+    Asserted as an exact set, so re-adding it silently is impossible.
+    """
     assert set(ra.PANEL_STATUSES) == {
-        "idle", "starting", "queued", "running", "cancelling",
+        "idle", "starting", "running", "cancelling",
         "completed", "failed", "cancelled"}
+    assert not hasattr(ra, "STATUS_QUEUED")
+    assert not hasattr(ra, "DETAIL_QUEUED")
+    assert "queued" not in set(ra.PANEL_STATUSES)
     assert set(ra.STATUS_LABELS) == set(ra.PANEL_STATUSES)
     # Every state is readable as WORDS, so colour is never the only signal.
     for status in ra.PANEL_STATUSES:
@@ -715,7 +729,6 @@ def test_the_status_literals_in_the_wrappers_equal_the_real_constants():
     reason `repeat_music`'s integer literal records -- these bodies are executed against
     synthesised namespaces in which the fork modules are stubs. Pinned so they cannot drift."""
     assert ra.STATUS_STARTING == "starting"
-    assert ra.STATUS_QUEUED == "queued"
     assert ra.STATUS_RUNNING == "running"
     assert ra.STATUS_CANCELLING == "cancelling"
     assert ra.STATUS_COMPLETED == "completed"
@@ -726,18 +739,52 @@ def test_the_status_literals_in_the_wrappers_equal_the_real_constants():
         "render_selected_variants_guarded")
 
 
-def test_cancelling_comes_from_the_lifecycle_by_attribute_and_cancel_gains_no_widget():
-    """Cancel's own `outputs` stay exactly `[status_output]`, so it gains no second widget and no
-    new writer; the chip follows on the render's next frame."""
+def test_cancelling_comes_from_the_lifecycle_by_attribute_in_both_producers():
+    """**R2/F2: Cancel gained exactly ONE widget, and the chip no longer waits for a frame.**
+
+    V1 confined `Cancelling` to the pipeline's own frames, on the grounds that Cancel owned no
+    reporter and the panel it could have built would have reset the elapsed clock. The price was a
+    recorded lag: between a Stop landing and the next progress event the chip still read `Running`
+    -- short in Stage 5 or extraction, which emit a frame per item, and minutes during a genuinely
+    silent stretch, which is the scenario this whole feature exists for.
+
+    The reporter is now reachable through the active-render slot, so Cancel publishes a panel from
+    the SAME object the next pipeline frame will use: same `data-job-token`, real elapsed figures,
+    no reset. The two producers therefore cannot disagree, and the reason is structural rather than
+    careful -- both read the same `lifecycle.cancel_requested()` fact, neither parses a string.
+
+    `outputs` is pinned to EXACTLY the two widgets, because the rule this assertion protects is
+    unchanged: Cancel writes no execution widget, no report panel and no state object.
+    """
     body = _body("_render_activity_status")
     assert "lifecycle.cancel_requested()" in body
     assert "str(" not in body and "parse" not in body
-    source = _gui_source()
+
+    # The second producer: Cancel's own panel, built from the live reporter under the slot's lock.
+    panel = _body("_cancelling_activity_panel")
+    assert "_ACTIVE_RENDER_SLOT_LOCK" in panel, "the live reporter is read under the slot's lock"
+    assert "_active_render_activity" in panel
+    assert "fork_render_activity.STATUS_CANCELLING" in panel
+    assert "_new_render_activity" not in panel, \
+        "a FRESH reporter would reset the elapsed clock -- the one thing this must not do"
+    assert ".simple(" in panel and ".frame(" not in panel, \
+        "a cancellation request is not a progress measurement, so it publishes no bar"
+    assert "except Exception" in panel and "gr.skip()" in panel
+
+    # Published only when the Stop actually LANDED.
+    handler = _body("_on_cancel_render_click")
+    assert "if _request_cancel_if_matching(invocation_id):" in handler
+    assert handler.count("_cancelling_activity_panel()") == 1, \
+        "exactly one call, on the matched branch"
+    assert "STATUS_CANCEL_NOTHING_ACTIVE, gr.skip()" in handler, \
+        "a non-matching id must not paint Cancelling over someone else's panel"
+
     click = next(node for node in ast.walk(_tree())
                  if isinstance(node, ast.Call)
                  and ast.unparse(node.func) == "cancel_render_btn.click")
     kwargs = {kw.arg: ast.unparse(kw.value) for kw in click.keywords}
-    assert kwargs["outputs"] == "[status_output]"
+    assert kwargs["outputs"] == "[status_output, render_activity]"
+    assert kwargs["inputs"] == "[render_invocation_state]", "still only the plain id"
 
 
 def test_a_broken_panel_can_never_break_a_render():
@@ -984,13 +1031,17 @@ def test_the_restore_is_chained_so_it_cannot_run_before_the_worker_was_joined():
     before the controls come back -- which a terminal yield could not promise, because it runs
     inside the `try`."""
     source = _gui_source()
-    assert source.count("fn=_render_interlock_restore, inputs=[source_state]") == 2
+    # [R2/F2] `render_invocation_state` is the SECOND input, so the restore can tell "the render
+    # this page is showing is still running" from "some render is running and mine was refused".
+    assert source.count(
+        "fn=_render_interlock_restore, inputs=[source_state, render_invocation_state]") == 2
     assert source.count("outputs=_render_interlock_outputs,") == 2
     # Chained onto the RENDER registration, after the notification drain.
     for anchor in ("fn=_notify_drain, inputs=[], outputs=[notify_envelope],\n"
                    "            show_progress='hidden', concurrency_limit=None,\n",):
         assert anchor in source
-    # It must not write the activity panel: the render's own terminal frame owns that.
+    # It must not write the activity panel: the render's own terminal frame owns that. And it must
+    # not write the invocation id either -- it READS it and nothing more.
     restore_calls = [n for n in ast.walk(_tree())
                      if isinstance(n, ast.Call)
                      and any(kw.arg == "fn" and ast.unparse(kw.value)
@@ -999,7 +1050,8 @@ def test_the_restore_is_chained_so_it_cannot_run_before_the_worker_was_joined():
     for call in restore_calls:
         kwargs = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
         assert "render_activity" not in kwargs["outputs"]
-        assert kwargs["inputs"] == "[source_state]"
+        assert "render_invocation_state" not in kwargs["outputs"]
+        assert kwargs["inputs"] == "[source_state, render_invocation_state]"
 
 
 def _interlock_handlers():
@@ -1026,6 +1078,14 @@ def _interlock_handlers():
         def update(**kw):
             return _Update(**kw)
 
+        @staticmethod
+        def skip():
+            # [R2/F2] A distinguishable sentinel, because `gr.skip()` and `gr.update()` now mean
+            # two different things in the lock half: "leave the panel exactly as it is" and "leave
+            # this button exactly as it is". A test that could not tell them apart would pass on a
+            # handler that blanked the panel.
+            return "SKIP"
+
     namespace = {
         "gr": _Gr,
         "Tuple": tuple,
@@ -1038,7 +1098,7 @@ def _interlock_handlers():
     }
     root = _tree()
     namespace["_RenderActivityReporter"] = _reporter()
-    for name in ("_render_is_active", "_render_interlock_pending_status",
+    for name in ("_render_is_active", "_render_active_invocation",
                  "_render_interlock_restore", "_render_interlock_lock",
                  "_new_render_activity", "_render_activity_panel", "_source_ui_updates"):
         node = _func(name)
@@ -1080,15 +1140,65 @@ def test_the_restore_re_derives_create_from_the_source_gate_and_never_blindly_en
     assert len(unconfirmed) == 4
 
 
-def test_a_still_active_render_keeps_every_control_locked():
+def test_a_newer_render_in_this_page_keeps_every_control_locked():
     """"Never let a delayed event from an older invocation unlock controls belonging to a newer
-    active job." An older render's `.then()` arriving while a newer one is live changes nothing."""
+    active job."
+
+    [R2/F2] The test is an IDENTITY comparison now rather than "is anything running". The page's
+    `render_invocation_state` holds whichever id a render last published to it, so a delayed
+    `.then()` from invocation 1 arriving after invocation 2 started finds the state holding
+    invocation 2's id -- which is the live one -- and declines to touch anything.
+    """
     ns = _interlock_handlers()
     ns["_active_render_slot"] = ("newer-invocation", object())
-    result = ns["_render_interlock_restore"](_FakeSourceState(True))
+    result = ns["_render_interlock_restore"](_FakeSourceState(True), "newer-invocation")
     assert len(result) == 4
     for element in result:
-        assert element.kw == {}, "no change at all while a render is still active"
+        assert element.kw == {}, "no change at all while THIS page's render is still active"
+
+
+def test_a_refused_page_is_restored_even_though_another_render_is_live():
+    """**R2/F2: "never leave a completed or refused session permanently disabled."**
+
+    This is the hole F1 opened and V1's global test could not have closed. Once a competing click
+    is REFUSED rather than queued, a second browser session has a live render to observe that is
+    not its own -- and V1's `if _render_is_active(): no change` left that page's chained restore
+    declining to act, so a page greyed by its own refused click had nothing able to re-enable it.
+
+    Three shapes of "not mine", all of which must restore: no id at all (a page that has never
+    rendered), a stale id from a finished render of its own, and the empty string.
+    """
+    ns = _interlock_handlers()
+    update = ns["_Update"]
+    ns["_active_render_slot"] = ("someone-elses-render", object())
+    for mine in ("", "a-finished-render-of-my-own", None):
+        result = ns["_render_interlock_restore"](_FakeSourceState(True), mine)
+        assert result[0] == update(interactive=True), mine
+        for element in result[1:]:
+            assert element == update(interactive=True), mine
+
+
+def test_the_refused_page_is_never_greyed_in_the_first_place():
+    """The same requirement closed from the other end, which is where it belongs.
+
+    [R2/F2] The lock half writes NOTHING when a render is already running: a click made then is
+    certain to be refused, so there is nothing to protect by greying, and the live panel in the
+    session that DOES own the render must not be replaced by a zeroed one. Both halves matter:
+
+    * the four controls get `gr.update()` -- no change, so a second session's page stays usable and
+      can retry explicitly, and the owning session's already-disabled buttons stay disabled;
+    * the panel is `gr.skip()`. V1 published a fresh reporter here, which meant a new
+      `data-job-token` and a total elapsed of `0` -- the owning session's visible clock reset to
+      `00:00` and climbed from there until the next pipeline frame corrected it. During a silent
+      interval, which is the whole scenario this feature exists for, that is minutes of a lie.
+    """
+    ns = _interlock_handlers()
+    ns["_active_render_slot"] = ("a-live-render", object())
+    result = ns["_render_interlock_lock"]()
+    assert len(result) == 5
+    for element in result[:4]:
+        assert element.kw == {}, "a page whose click will be refused must not be greyed"
+    assert result[4] == "SKIP", "the live render's panel must not be replaced by a zeroed one"
 
 
 def test_an_unusable_source_state_fails_closed_on_the_one_control_that_starts_a_render():
@@ -1101,6 +1211,7 @@ def test_an_unusable_source_state_fails_closed_on_the_one_control_that_starts_a_
 
 
 def test_the_lock_half_disables_all_four_and_puts_the_panel_live():
+    """With NOTHING running -- which after R2/F1 is the only state in which a click is admitted."""
     ns = _interlock_handlers()
     update = ns["_Update"]
     result = ns["_render_interlock_lock"]()
@@ -1109,19 +1220,9 @@ def test_the_lock_half_disables_all_four_and_puts_the_panel_live():
         assert element == update(interactive=False)
     assert "bs-render-starting" in result[4]
     assert _attr(result[4], "data-running") == "1"
-
-
-def test_a_second_session_clicking_during_a_render_is_told_it_is_queued():
-    """The measured M4 behaviour, surfaced honestly: on the pinned version that click waits in the
-    shared lane and is admitted after the first render releases, so `Running` would be false and
-    showing nothing is the dead-button complaint inverted."""
-    ns = _interlock_handlers()
-    assert ns["_render_interlock_pending_status"]() == "starting"
-    ns["_active_render_slot"] = ("someone-elses-render", object())
-    assert ns["_render_interlock_pending_status"]() == "queued"
-    panel = ns["_render_interlock_lock"]()[4]
-    assert "bs-render-queued" in panel
-    assert ra.DETAIL_QUEUED in _text(panel)
+    # `starting` is the only pending state the GUI can now emit: a competing click is refused
+    # rather than queued, so there is no waiting state left to name.
+    assert "queued" not in result[4]
 
 
 def test_the_source_gate_cannot_re_enable_create_underneath_a_running_render():
@@ -1153,7 +1254,15 @@ def test_render_is_active_is_total_and_fails_towards_no_render():
 
     ns["_ACTIVE_RENDER_SLOT_LOCK"] = _Exploding()
     assert ns["_render_is_active"]() is False
-    assert ns["_render_interlock_pending_status"]() == "starting"
+    # [R2/F2] And its sharper sibling fails the same way, towards the same safer outcome: an
+    # unreadable slot answers `''`, which makes the restore RESTORE. A spurious enable costs one
+    # immediate truthful busy refusal; a spurious disable costs a dead page.
+    assert ns["_render_active_invocation"]() == ""
+    update = ns["_Update"]
+    restored = ns["_render_interlock_restore"](_FakeSourceState(True), "anything")
+    assert restored[0] == update(interactive=True)
+    # The lock half likewise falls back to its pre-R2 behaviour rather than writing nothing.
+    assert ns["_render_interlock_lock"]()[0] == update(interactive=False)
 
 
 def test_ui_disabling_is_never_treated_as_an_authorization_boundary():
@@ -1164,7 +1273,7 @@ def test_ui_disabling_is_never_treated_as_an_authorization_boundary():
     assert not _calls_named(_tree(), "_RENDER_LOCK.locked")
     assert "_RENDER_LOCK.locked" not in _gui_code()
     for name in ("_render_interlock_lock", "_render_interlock_restore", "_render_is_active",
-                 "_render_interlock_pending_status"):
+                 "_render_active_invocation", "_cancelling_activity_panel"):
         body = _body(name)
         for banned in ("_RENDER_LOCK", "acquire", "release", "request_cancel",
                        "mark_terminal", "session_state", "subprocess", "Popen"):
@@ -1232,3 +1341,175 @@ def test_the_feature_touches_no_creative_playlist_or_frame_lock_behaviour():
     reporter = _class_code("_RenderActivityReporter")
     for banned in ("creative", "playlist", "cache", "seed", "ffmpeg", "music_repeat"):
         assert _word_absent(reporter, banned), banned
+
+
+# =============================================================================================
+# R2 -- the three corrections, and the properties that make each of them true.
+# =============================================================================================
+
+
+def test_a_cancelling_panel_says_requested_rather_than_completed():
+    """**R2/F2: "Distinguish cancellation requested from cancellation completed."**
+
+    The chip already carried the distinction (`Cancelling` against the terminal `Cancelled`); R2
+    asks for it to be unmistakable. So a `cancelling` panel with nothing else to describe says so
+    in words, and the two states are asserted side by side -- including that only one of them is
+    still animating, which is the signal an operator reads before the words.
+    """
+    stopping = ra.activity_html(ra.RenderActivityState(status=ra.STATUS_CANCELLING))
+    assert ra.DETAIL_CANCELLING in _text(stopping)
+    assert "requested" in ra.DETAIL_CANCELLING.lower()
+    assert _attr(stopping, "data-running") == "1", "a request is not yet a terminal state"
+    assert ra.STATUS_LABELS[ra.STATUS_CANCELLING] in _text(stopping)
+
+    done = ra.activity_html(ra.RenderActivityState(status=ra.STATUS_CANCELLED))
+    assert _attr(done, "data-running") == "0", "a completed cancellation freezes"
+    assert ra.DETAIL_CANCELLING not in _text(done), \
+        "a finished cancellation must not still say it was requested"
+    assert ra.STATUS_LABELS[ra.STATUS_CANCELLED] in _text(done)
+
+
+def test_the_cancelling_default_never_overrides_a_real_phase():
+    """"stopping after the current step" is more useful when the operator can see WHICH step."""
+    described = ra.activity_html(ra.RenderActivityState(
+        status=ra.STATUS_CANCELLING, detail="Stage 5 — source 412 of 1500"))
+    assert "source 412 of 1500" in _text(described)
+    assert ra.DETAIL_CANCELLING not in _text(described)
+
+
+def test_no_panel_the_gui_can_emit_claims_a_render_is_waiting():
+    """**R2/F1, from the presentation side.** A competing render is refused, never queued, so no
+    code path in either module may produce a waiting state -- not as a constant, not as a literal,
+    not as a CSS class, and not as a label."""
+    # The pure module is banned outright: it is the renderer, and nothing in it has any other
+    # reason to say this.
+    assert _word_absent(_module_code(), "queued")
+
+    # `gui.py` is NOT banned as a whole, and that is the point rather than a concession. The
+    # notification drain has a local called `queued` -- a list of pending desktop notifications,
+    # unrelated to render admission and perfectly correct. A word ban across 20,000 lines bans
+    # correct code for the wrong reason, which is the same trap as banning `eta` inside `detail`.
+    # So the ban is scoped to the surfaces that can actually PRODUCE a panel, plus the stylesheet
+    # that would have to paint one.
+    for name in ("_render_interlock_lock", "_render_interlock_restore", "_render_is_active",
+                 "_render_active_invocation", "_render_activity_status",
+                 "_render_activity_panel", "_render_activity_idle",
+                 "_cancelling_activity_panel", "_publish_render_activity",
+                 "process_video_guarded", "render_selected_variants_guarded"):
+        assert _word_absent(_body(name), "queued"), name
+    assert _word_absent(_class_code("_RenderActivityReporter"), "queued")
+    css = next(n.value.value for n in ast.walk(_tree())
+               if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+               and isinstance(n.value.value, str)
+               and any(getattr(t, "id", "") == "RENDER_ACTIVITY_CSS" for t in n.targets))
+    assert "bs-render-queued" not in css
+    for status in ra.PANEL_STATUSES:
+        assert "wait" not in ra.STATUS_LABELS[status].lower(), status
+
+
+def test_the_busy_refusal_leaves_the_control_plane_id_and_the_panel_alone():
+    """**R2/F1, from the refusal side.** Once a competing click is DELIVERED, what the refusal
+    touches starts to matter in a way it never did while the queue was swallowing it.
+
+    A second click in the session that owns the running render would have written `''` over
+    `render_invocation_state` -- and Cancel's entire input is that string, so the operator's Stop
+    would have reported "nothing to cancel" for a render that was still going. The refusal already
+    promised to touch nothing; this is that promise applied to the one value that had been exempt.
+    """
+    for name, positions in (("process_video_guarded", 7),
+                            ("render_selected_variants_guarded", 6)):
+        node = _func(name)
+        refusals = [y for y in ast.walk(node)
+                    if isinstance(y, ast.Yield) and isinstance(y.value, ast.Tuple)
+                    and "_busy" in ast.unparse(y.value)]
+        assert refusals, name
+        for refusal in refusals:
+            elements = [ast.unparse(e) for e in refusal.value.elts]
+            assert len(elements) == positions, (name, elements)
+            assert elements[-1] == "gr.skip()", (name, "the panel")
+            assert elements[-2] == "gr.skip()", (name, "the invocation id")
+
+
+def test_the_slot_carries_the_reporter_and_releases_it_with_the_lifecycle():
+    """**R2/F2's one new piece of state, and why it is a sibling rather than a third tuple slot.**
+
+    `_active_render_slot` is read positionally by `_request_cancel_if_matching` and pinned as a
+    2-tuple by the cancellation suite; widening a tuple other code indexes is how an index comes to
+    mean something else. So the reporter is a separate name set and cleared on the same two lines,
+    under the same lock -- which is what makes it impossible for the two to disagree about which
+    render is live.
+    """
+    source = _gui_source()
+    assert source.count("_active_render_activity = None") >= 2, \
+        "declared, and cleared on the same guarded line as the slot"
+    install, clear = _body("_install_active_render"), _body("_clear_active_render")
+    for body in (install, clear):
+        assert "_ACTIVE_RENDER_SLOT_LOCK" in body
+        assert "global _active_render_slot, _active_render_activity" in body
+    assert "_active_render_slot = (lifecycle.invocation_id, lifecycle)" in install, \
+        "the slot itself is still exactly an id and a lifecycle"
+    # No new lock, and no second authority over cancellation.
+    assert source.count("_ACTIVE_RENDER_SLOT_LOCK = ") == 1
+    assert "request_cancel" not in _body("_cancelling_activity_panel")
+
+
+def test_the_batch_terminal_panel_states_the_recorded_counts():
+    """**R2/F3, and the browser is what asked for it.**
+
+    A two-candidate batch in which candidate 2 failed locally came to rest on a bare `Completed`
+    chip. That is *correct* about the top-level EVENT -- the batch really did attempt its whole
+    selection, which is exactly why its lifecycle is FINISHED and not FAILED -- and it is thin
+    enough that an operator glancing at the panel could read it as "both worked". The counts were
+    already on screen in the status box; the panel simply was not saying them.
+
+    So the terminal panel now carries `outcome.headline()` as its detail: the batch's OWN recorded
+    figure, the same string the status line is built from. Nothing is recounted, re-derived or
+    parsed out of prose, the two surfaces cannot disagree, and it is a COUNT rather than a verdict.
+
+    Measured in the browser afterwards, all three terminals:
+
+        full success     chip `Completed`, detail `2 / 2 succeeded`
+        partial          chip `Completed`, detail `1 / 2 succeeded; 1 failed`
+        total failure    chip `Failed`,    detail `0 / 2 succeeded; stopped on candidate 1`
+    """
+    # Read from the AST rather than from text: `ast.unparse` normalises the call onto one line, so
+    # this cannot be broken by a reflow, and it still pins the exact arguments.
+    # Sorted by line, because `ast.walk` is breadth-first and carries no document order.
+    calls = [ast.unparse(node) for node in sorted(
+        (n for n in ast.walk(_func("render_selected_variants_guarded"))
+         if isinstance(n, ast.Call) and ast.unparse(n.func) == "_render_activity_panel"),
+        key=lambda n: n.lineno)]
+    assert calls == [
+        "_render_activity_panel(activity, 'starting')",
+        "_render_activity_panel(activity, batch_activity_status, detail=outcome.headline())",
+    ], calls
+    # The chip itself is still read off the batch's own TYPED cause, never off the headline. Both
+    # halves are asserted: the three literals exist, and the `if` that chooses between them tests
+    # `batch_outcome_kind` and mentions no text at all.
+    body = _body("render_selected_variants_guarded")
+    for literal in ("batch_activity_status = 'cancelled'", "batch_activity_status = 'completed'",
+                    "batch_activity_status = 'failed'"):
+        assert literal in body, literal
+    chooser = next(node for node in ast.walk(_func("render_selected_variants_guarded"))
+                   if isinstance(node, ast.If)
+                   and "batch_activity_status" in ast.unparse(node)
+                   and "batch_outcome_kind" in ast.unparse(node.test))
+    rendered = ast.unparse(chooser)
+    for banned in ("headline", "summary_text", "status_text", "startswith", "'❌'"):
+        assert banned not in rendered, (banned, rendered)
+    # And the SINGLE render's terminal panel deliberately carries no detail: its own status line
+    # is the full report, and inventing a second summary there would be a second authority.
+    single = _body("process_video_guarded")
+    assert "_render_activity_panel(activity, terminal_activity)" in single
+
+
+def test_the_batch_detail_is_rendered_as_one_escaped_line():
+    """The headline is composed text, so the panel must treat it as text -- not as markup."""
+    panel = ra.activity_html(ra.RenderActivityState(
+        status=ra.STATUS_COMPLETED, candidate=2, candidate_total=2,
+        detail="1 / 2 succeeded; 1 failed <script>alert(1)</script>"))
+    assert "1 / 2 succeeded; 1 failed" in _text(panel)
+    assert "<script>" not in panel
+    assert "&lt;script&gt;" in panel
+    assert 'data-running="0"' in panel, "a terminal batch panel is still frozen"
+    assert "Candidate 2 / 2" in _text(panel)

@@ -41,6 +41,15 @@ gui.py  _render_is_active          NEW   ONE diagnostic read of the existing act
 gui.py  render_activity            NEW   one gr.HTML, directly above the Status textbox
 gui.py  RENDER_ACTIVITY_CSS        NEW   where the MOTION lives, as one @keyframes
 gui.py  CUT_ACTIVITY_JS            ->    one selector token, and a third uniform field
+
+R2 adds exactly four things, and removes two:
+
+gui.py  _render_active_invocation  NEW   the slot's IDENTITY, for the restore's comparison
+gui.py  _cancelling_activity_panel NEW   a Cancelling frame from the LIVE reporter
+gui.py  _active_render_activity    NEW   the live reporter, beside the slot, under its lock
+gui.py  <both render .click>       ->    no shared concurrency_id; concurrency_limit=None
+gui.py  RENDER_CONCURRENCY_ID      GONE  the lane postponed a competing render instead of refusing
+render_activity.STATUS_QUEUED      GONE  a state this application can no longer reach
 ```
 
 `video_analysis.py`, `video_processor.py`, `auto_mode/*`, `ffmpeg_processing.py`, every creative
@@ -199,19 +208,50 @@ Two rules about the phase clock, both tested on the real reporter with an inject
 * **it excludes the counts** — an advancing Stage 5 counter is progress *within* one phase, not a
   new phase, and resetting on it would make the phase clock useless.
 
-## `Cancelling`, and the one latency it costs
+## `Cancelling` — prompt, and with both clocks intact (R2/F2)
 
-`Cancelling` reaches the panel from `lifecycle.cancel_requested()`, read **by attribute**, on the
-render stream's next frame. Cancel's own `outputs` therefore stay exactly `[status_output]` — it
-gains no second widget and no new writer, and C3-R1A's isolation is untouched.
+`Cancelling` reaches the panel from `lifecycle.cancel_requested()`, read **by attribute**. There are
+now **two** producers of that state and they cannot disagree, because both read that same fact:
 
-**The consequence is recorded rather than hidden:** between a Stop landing and the next progress
-frame the chip still reads `Running`, while the status line already says the cancellation was
-requested. Stage 5 and extraction both emit a frame per item, so the gap is short; a genuinely
-silent stretch (the Qwen model load, ~8 s) can hold it for a few seconds. Widening Cancel's
-`outputs` to fix that was considered and rejected: the Cancel handler knows only an invocation id,
-so the panel it could build would carry no start time and would **reset the elapsed clock** — which
-is the one thing requirement 3 forbids.
+* the render stream's next frame (`_render_activity_status`), and
+* **the Cancel event itself** (`_cancelling_activity_panel`), so the chip does not wait for one.
+
+**V1 had only the first, and recorded the cost as an open limitation:** between a Stop landing and
+the next progress frame the chip still read `Running`. Stage 5 and extraction emit a frame per item
+so the gap was usually short — but during a genuinely silent stretch, which is the entire scenario
+this feature exists for, it could be minutes. V1 rejected widening Cancel's `outputs` for a good
+reason: the Cancel handler knows only an invocation id, so the panel it could have built would have
+carried a **new `data-job-token` and a total elapsed of zero** — the browser would have re-anchored
+and counted up from `00:00`, which is the one thing requirement 3 forbids.
+
+**R2 removed that objection instead of accepting it.** The active-render slot now carries the live
+render's reporter beside its lifecycle (`_active_render_activity`, set and cleared on the same two
+guarded lines, under the same lock), so Cancel renders from the *same object the next pipeline frame
+will use*. Measured in a real browser, with a 6 s cancellation linger so the state is observable:
+
+```
+cancel clicked      t = 52880 ms
+chip Cancelling     t = 52964 ms      84 ms later
+data-job-token      render93034369 -> render93034369      UNCHANGED  (corrects, never re-anchors)
+data-job-ms              3130      ->      39975          the LIVE reading, not zero
+data-phase-token    render93034369-6 -> render93034369-6  UNCHANGED  (the phase clock survives too)
+data-running                 1                            still animating
+detail              "Cancellation requested — stopping after the current step."
+then                Cancelled, data-running=0, clock FROZEN at 00:46
+```
+
+Three properties keep the second producer safe:
+
+* **It publishes only when the Stop actually LANDED.** A non-matching id returns `gr.skip()`, so
+  Cancel can never paint `Cancelling` over an unrelated render's live panel or over a finished one.
+* **It cannot contradict a later frame.** Both producers derive from `cancel_requested()`, so
+  whichever lands last the panel converges on `Cancelling`; only a terminal frame moves it on.
+* **It adds no authority.** `_request_cancel_if_matching` is still the whole of the cancellation.
+  `simple()` is read-only on the reporter, so a Cancel-thread read cannot corrupt the render
+  thread's clock — the worst case is two of its own integers taken microseconds apart.
+
+Cancel's `inputs` are still exactly the plain invocation id, and its `outputs` are exactly
+`[status_output, render_activity]` — no execution widget, no report panel, no state object.
 
 ## The control interlocks
 
@@ -256,6 +296,28 @@ them is untouched. Measured on the pinned version: it runs ~60 ms before the ren
 entered. That ordering is measured rather than contractual and **nothing rests on it** — a late
 landing would briefly show `Starting` again and self-correct on the next frame.
 
+**R2/F1+F2: the lock half writes NOTHING when a render is already running.** Both halves of that
+are corrections to measured V1 defects:
+
+* *The panel.* V1 published a **fresh reporter** on every click — a new `data-job-token` and a
+  total elapsed of `0`. In the session that owns the live render, a second click therefore reset
+  the visible clock to `00:00` and the browser re-anchored. A pipeline frame corrects it, which
+  hid the defect behind Stage 5's per-item events — but during a silent interval it would have
+  climbed from zero for minutes.
+* *The buttons.* After F1 a click made while a render runs is **refused**, not queued. A refused
+  event's own chained restore declines to act while a render is live, so a second session's page
+  was greyed by its own refused click and had nothing left to re-enable it. Writing nothing means
+  a refused page is never disabled in the first place — *"never leave a completed or refused
+  session permanently disabled"*, satisfied structurally rather than by recovery.
+
+Measured in the browser, two sessions, from the server-side interlock trace:
+
+```
+lock     active=''         -> [False, False, False, False]   panel=html(starting)   session A
+lock     active='fd849fa2' -> [None, None, None, None]       panel=SKIP             session B
+restore  got_id=''  active='fd849fa2' -> [True, True, True, True]                   session B
+```
+
 **The restore is chained, and that is the whole reason it is not a terminal yield.** Measured on
 `gradio==6.19.0`: a `.then()` link runs *after* the generator's `finally` — 30 ms after the mutex
 release in the probe. So `process_video`'s finalizer has joined the render worker and the wrapper
@@ -269,9 +331,23 @@ Two further rules:
   belongs to the confirmation state machine, and blindly enabling it would offer a render over an
   unconfirmed or newly invalidated source set. An unusable `source_state` fails **closed** on that
   one control and leaves the three diagnostics alone.
-* **A newer render keeps everything locked.** If the slot still holds a render when the restore runs
-  — an older invocation's delayed `.then()` arriving while a newer job is live — every widget gets
-  `gr.update()`, i.e. no change at all.
+* **A newer render in THIS PAGE keeps everything locked.** If the live render's invocation id is
+  the one this page currently holds, every widget gets `gr.update()` — no change at all.
+
+  **R2/F2 made that an identity comparison**, where V1 asked only whether *some* render was running
+  anywhere. The two were the same question until F1 turned a competing click into a refusal: after
+  that, a second session has a live render to observe that is not its own, and V1's global test left
+  that page's restore declining to act. `render_invocation_state` is therefore the restore's second
+  input — read, compared, discarded; never written, never an admission input.
+
+  **The `gr.State` read is CLICK-TIME on this version** (measured; V1's evidence recorded this as
+  undetermined because nothing then rested on it). The comparison is sound under it, and the one
+  case it cannot decide structurally is covered by ordering instead: *within a page*, a newer render
+  cannot start until that page's own restore has re-enabled the button, so a delayed older `.then()`
+  cannot unlock controls belonging to a newer render of the same page. Across pages there are no
+  controls "belonging to" the other page's job, and a spurious enable there costs exactly one
+  immediate, truthful busy refusal — which is the cheaper failure than a dead page, and that
+  asymmetry is why an empty or stale id resolves towards **restoring**.
 
 ### `_source_ui_updates` had to learn about renders, and that was a real hole
 
@@ -312,13 +388,58 @@ design:
 
 | | |
 |---|---|
-| **M1** | A second **same-session** click on an event already running in a `concurrency_limit=1` lane is **DISCARDED** — one `render_entered`, zero second job, stable 4 s after completion. Measured with the client-side disable deliberately bypassed, so the answer does not depend on the UI guard. **Consequence: no server-side duplicate-render gate was added** — it would have been machinery for a defect that does not exist on this version. |
+| **M1** | ~~A second **same-session** click on an event already running in a `concurrency_limit=1` lane is **DISCARDED**.~~ **OVERTURNED by R2 — see below.** |
 | **M2** | A separate instant `.click` registration on the same button runs **60 ms before** the slow handler is entered. |
 | **M3** | A `.then()` link runs **after** the generator's `finally` — 30 ms after the mutex release. |
-| **M4** | A render click from a **different browser session**, made while another owns the mutex, is **queued, not refused**, and admitted **33 ms after** the first releases. `_RENDER_LOCK` held throughout and the two renders never overlapped, so this is a **visibility** gap and not a safety one; what never happened is the *refusal*, because by delivery time the lock is free. Recorded, not closed with new machinery — requirement 5 permits a cross-session subsystem only for a demonstrated safety gap, and serialization held. The waiting session is instead told the truth: `STATUS_QUEUED`. |
+| **M4** | A render click from a **different browser session**, made while another owns the mutex, is **queued, not refused**, and admitted **33 ms after** the first releases. Recorded as a visibility gap, not closed. **R2 closed it — see below.** |
 
-`STATUS_QUEUED` is the eighth status, beyond the seven the brief lists, and M4 is why: showing that
-session `Running` would be false and showing it nothing is the dead-button complaint inverted.
+## R2/F1 — the shared render lane is GONE, and M1 was wrong
+
+The owner rejected the M4 disposition: *"a cross-session render request can wait in the Gradio
+concurrency lane and start automatically after the active render releases its mutex. This is
+unacceptable for the owner's requested accidental-render prevention, even though simultaneous
+execution is prevented."*
+
+Re-measured **in this application**, over HTTP, on the same pinned `gradio==6.19.0`, with
+`gui._RENDER_LOCK` wrapped in a logging proxy so a refusal and a non-delivery could be told apart
+(from the browser they look identical). Seven overlap cases; the first holder kept the mutex for a
+known interval:
+
+| case | before | after |
+|---|---|---|
+| repeated Create, same session | 2 admitted, 0 refused, **2 renders** | 1 admitted, **2 refused**, 1 render |
+| repeated Variant Lab, same session | 3 admitted, 0 refused, **3 batches** | 1 admitted, **2 refused**, 1 batch |
+| Create then Variant Lab | 2 admitted, 0 refused | 1 admitted, **1 refused** |
+| Variant Lab then Create | 2 admitted, 0 refused | 1 admitted, **1 refused** |
+| two browser sessions competing | 2 admitted, 0 refused | 1 admitted, **1 refused** |
+| a fresh page during a render | 2 admitted, 0 refused | 1 admitted, **1 refused** |
+| the refused session retries afterwards | 1 admitted | 1 admitted |
+
+**Fourteen admissions and zero refusals, before.** The second render was admitted between 69 ms and
+9.2 s after the first released — i.e. the lane did not prevent a second render, it *postponed* one,
+and `_RENDER_LOCK` was never consulted while a render was actually running. **M1 was wrong for the
+real app:** a duplicate click in the SAME session behaved exactly like a cross-session one. The
+probe's "discarded" was a browser-side `trigger_mode: "once"` effect — a property of the client, not
+of admission, and any client that does not consider the first event pending (another tab, a reloaded
+page, a direct call) reaches the queue exactly as the measurement did.
+
+**The fix is S2-A R3's own correction, applied to the two events that caused it.** Both render
+registrations now declare **no shared `concurrency_id`** and `concurrency_limit=None`, so the
+competing event is delivered and `_RENDER_LOCK.acquire(blocking=False)` refuses it — measured at
+2.6 ms from join to refusal. `RENDER_CONCURRENCY_ID` is **deleted**, not merely unused: a
+named-but-empty concurrency group is an invitation to re-join it.
+
+Three consequences inside the panel, all deliberate:
+
+* **`STATUS_QUEUED` is deleted too.** A queued render is no longer a state this application can
+  reach, and a presentation vocabulary must not be able to render a state its producer cannot
+  produce. Seven states, as the brief asked for, and no eighth.
+* **The three refusal yields leave `render_invocation_state` alone** (`gr.skip()`, not `''`). This
+  was latent only while the queue was swallowing the click: once delivered, a second click in the
+  session that owns the running render would have blanked the id, and Cancel — whose entire input is
+  that string — would have reported "nothing to cancel" for a render still in flight.
+* **No new admission machinery was added.** `_RENDER_LOCK` is still the sole authority; what changed
+  is that it is now actually consulted in the only state where its answer matters.
 
 ## One deliberate deviation from the brief, and why
 
@@ -335,18 +456,52 @@ common case: most renders are minutes, and `03:27` reads better than `00:03:27`.
 Changing it is a one-line change in one place if the owner prefers the strict form — and it would
 then apply to all three surfaces, which is the decision to make rather than a detail to slip in.
 
+## The Variant Lab batch terminal states the recorded counts (R2/F3)
+
+Driven in a real browser, two candidates, three terminals. The first run exposed a thin one: a batch
+in which candidate 2 failed locally came to rest on a bare `Completed` chip — *correct* about the
+top-level event, which really did attempt its whole selection, and thin enough to read as "both
+worked". The counts were already on screen in the status box; the panel just was not saying them.
+
+The terminal panel now carries `outcome.headline()` as its detail — the batch's **own recorded
+figure**, the same string the status line is built from, so the two cannot disagree and nothing is
+recounted or parsed out of prose. It is the one place a terminal panel here carries a detail, and
+it is a COUNT rather than a verdict. The chip is still read off the batch's own typed
+`batch_outcome_kind`, never off the headline.
+
+```
+full success    chip Completed   detail "2 / 2 succeeded"
+partial         chip Completed   detail "1 / 2 succeeded; 1 failed"       preview PRESERVED
+total failure   chip Failed      detail "0 / 2 succeeded; stopped on candidate 1"
+```
+
+Also measured across the batch, at 100 ms: **one** job token for the whole run with `data-job-ms`
+monotonic across both candidates (total elapsed spans the batch); the phase token advancing across
+the candidate boundary with `phase-ms` resetting per phase (phase timing belongs to the active
+candidate); `4 / 4 (100.0%)` → `0 / 4 (0.0%)` at that boundary with **nothing inherited**; chips
+`Idle → Starting → Running → Completed` with the terminal appearing **once**, 24.3 s in; and the
+four interlocked controls in exactly two states, `D-D` throughout and `---` only 103 ms after the
+terminal frame — **no unlock and no terminal state between candidates**.
+
 ## Open, and recorded rather than claimed closed
 
-* **The `Cancelling` chip lags the status line by one frame** — see above. Bounded by the pipeline's
-  own event cadence, not by a timer.
-* **An abandoned render leaves its panel reading `Running` in that browser page.** Nothing is
-  yielded from a `finally`, so no terminal frame is emitted; the page that replaces it renders the
-  idle panel from the Blocks config. Same disposition as the Raw Cutter's panel.
 * **A panel is stale by up to one browser tick between frames**, and by up to one *server* frame
   for anything the browser does not advance (the counts, the stage, the pills). It is never *wrong*
   — it is a reading that was true when it was emitted.
-* **The cross-session queued render is not refused** (M4). It is reported honestly and left to the
-  mutex, which held.
+* **An abandoned render leaves its panel reading `Running` in that browser page** until the page is
+  replaced. Nothing is yielded from a `finally`, so no terminal frame is emitted. Measured in R2:
+  a mid-render reload does **not** stop the worker and does **not** release the mutex — another
+  session clicking Create 4 s later still got the busy refusal — and the worker ran to completion
+  and released normally. So abandonment is neither a Cancel nor an orphan; the replacing page
+  rebuilds its controls from the Blocks config, enabled.
+* **The terminal notification was not observed in the browser.** `Notification.permission` is
+  `default` in the smoke profile and granting it is a settings change this work does not make.
+  "Exactly one per batch" is covered server-side against the real batch body by
+  `tests/test_desktop_notifications.py`.
+* **The Raw Cutter's busy refusal is verified against the real handler, not in the browser.**
+  Clicking Cut Video needs a completed Analyze, and Analyze is itself a `_RENDER_LOCK` holder, so
+  the browser path would measure the same property more slowly. See
+  `test_cut_handoff.py::test_a_cut_clicked_while_a_render_holds_the_mutex_refuses_at_once_and_restores_itself`.
 * **Reduced motion was verified by CSSOM rule inspection, not by emulation** — the extension cannot
   set the preference, so the reduced-motion *appearance* has not been seen. The rule block is
   present in the served stylesheet and keeps a static diagonal stripe, so an active panel still

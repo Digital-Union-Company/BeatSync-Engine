@@ -20,6 +20,73 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### Changed — 2026-11-28 (UX-RENDER-ACTIVITY R2: a competing render is REFUSED, not postponed)
+
+**Source implemented and tested. NOT merged, NOT installed, NOT owner accepted.**
+
+The owner rejected V1's disposition of the cross-session case: a render request made during an
+active render waited in the Gradio concurrency lane and then started automatically — unacceptable
+for the accidental-render prevention the feature exists to provide, even though simultaneous
+execution was prevented throughout.
+
+**Re-measured in the real application, over HTTP, on the same pinned `gradio==6.19.0`,** with
+`_RENDER_LOCK` wrapped in a logging proxy so a refusal and a non-delivery could be told apart (from
+a browser they look identical). V1 had measured a standalone Gradio probe; the real app was worse:
+
+```
+                                            BEFORE                 AFTER
+repeated Create, same session      2 admitted, 0 refused   1 admitted, 2 refused
+repeated Variant Lab render        3 admitted, 0 refused   1 admitted, 2 refused
+Create then Variant Lab            2 admitted, 0 refused   1 admitted, 1 refused
+Variant Lab then Create            2 admitted, 0 refused   1 admitted, 1 refused
+two browser sessions competing     2 admitted, 0 refused   1 admitted, 1 refused
+a fresh page during a render       2 admitted, 0 refused   1 admitted, 1 refused
+                                   -----------------------------------------
+                                   14 admissions, ZERO refusals in seven cases
+```
+
+Every second click became a second render, admitted between 69 ms and 9.2 s after the first
+released — the lane did not prevent a second render, it postponed one, and `_RENDER_LOCK` was never
+consulted while a render was running. **A duplicate click in the SAME session behaved identically**,
+so V1's recorded "a same-session duplicate is discarded" was a browser-side `trigger_mode: "once"`
+effect and never an admission property.
+
+**Both render registrations now declare no shared `concurrency_id` and `concurrency_limit=None`** —
+the identical correction MEDIA-VERIFY-S2-A R3 already applied to the Verify event, for the identical
+measured reason. The competing event is delivered, `_RENDER_LOCK.acquire(blocking=False)` refuses it
+(2.6 ms from join to refusal), and no request admitted later. `RENDER_CONCURRENCY_ID` is **deleted**
+rather than left empty, and with it `render_activity.STATUS_QUEUED` — a presentation vocabulary must
+not be able to render a state its producer can no longer reach.
+
+**Three further corrections, each driven by what delivering the event exposed:**
+
+* **A refusal no longer blanks `render_invocation_state`** (`gr.skip()`, not `''`). Latent while the
+  queue was swallowing the click; once delivered, a second click in the session that owns the
+  running render would have blanked the id, and Cancel — whose entire input is that string — would
+  have reported "nothing to cancel" for a render still in flight.
+* **The interlock's lock half writes nothing when a render is already running.** It used to publish
+  a fresh reporter (resetting the owning page's visible clock to `00:00`) and grey a page whose
+  click was certain to be refused (which then had nothing to re-enable it). Its restore half now
+  compares the live render's *identity* against the one the page holds, instead of asking whether
+  any render is running anywhere.
+* **`Cancelling` is prompt, and neither clock resets.** The active-render slot carries the live
+  reporter beside its lifecycle, so the Cancel event renders from the same object the next pipeline
+  frame will use. Measured in a browser during a silent interval: the chip arrived **84 ms** after
+  the press with `data-job-token` and `data-phase-token` unchanged and `data-job-ms` carrying the
+  real reading (39975 ms, not zero), then froze at the terminal `Cancelled`. V1 had rejected
+  widening Cancel's `outputs` precisely because the panel it could then build would have reset the
+  clock; making the live reporter reachable removed that objection rather than accepting it.
+* **The Variant Lab batch terminal states its own recorded counts.** A real two-candidate browser
+  batch whose second candidate failed locally came to rest on a bare `Completed` chip — correct
+  about the event, thin enough to read as "both worked". The terminal panel now carries
+  `outcome.headline()`, the batch's own figure and the same string the status line is built from.
+
+Measured across that batch at 100 ms: one job token with `data-job-ms` monotonic across both
+candidates, the phase clock resetting per phase and per candidate, `4 / 4 (100%)` → `0 / 4 (0.0%)`
+at the boundary with nothing inherited, the terminal chip appearing exactly once, and the
+interlocked controls unlocking only 103 ms after it. A mid-render page reload was measured not to
+cancel the render, not to release the mutex, and not to leave the replacing page disabled.
+
 ### Added — 2026-11-28 (UX-RENDER-ACTIVITY V1: a long render looks active, and the render controls interlock)
 
 **Source implemented and tested. NOT merged, NOT installed, NOT owner accepted.**

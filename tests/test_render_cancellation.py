@@ -43,6 +43,7 @@ import types
 
 import pytest
 
+from beatsync_fork import render_activity
 from beatsync_fork import render_worker as rw
 from beatsync_fork.render_worker import RenderCancelled, RenderLifecycle
 
@@ -1060,23 +1061,47 @@ def test_an_already_cancelled_mixdown_never_plans_anything(tmp_path):
 # ===========================================================================
 
 
+#: A stand-in for the one Gradio name the Cancel path is allowed to touch since R2/F2, and the
+#: only one: `gr.skip()`. Deliberately a sentinel rather than the real library, so a Cancel handler
+#: that reached for any OTHER Gradio API would still raise `AttributeError` here.
+_SKIP = object()
+
+
+class _OnlySkip:
+    @staticmethod
+    def skip():
+        return _SKIP
+
+
 def _load_slot():
-    """The REAL slot helpers and Cancel handler from `gui.py`.
+    """The REAL slot helpers, the Cancel handler and its panel builder, from `gui.py`.
 
     `_RENDER_LOCK` is deliberately **absent** from the namespace. That is not an oversight: it is
-    the proof. If any of these four functions so much as named the render mutex, this would raise
+    the proof. If any of these functions so much as named the render mutex, this would raise
     `NameError` instead of passing — which is a stronger statement than a token scan, because it
     survives a rename of the lock.
+
+    [R2/F2] `_cancelling_activity_panel` joins the set, because Cancel now publishes a `Cancelling`
+    panel as well as the status line -- V1's one-frame lag, which during a silent Stage 5 could be
+    minutes. It is loaded by the SAME exec, against a namespace carrying only `time`, a one-method
+    `gr` offering nothing but `skip()`, and the real `render_activity` module. So the same
+    absent-name proof now covers the panel builder too: it cannot reach the mutex, a report widget,
+    a session or any other Gradio API, and the test would raise rather than quietly pass.
     """
     wanted = [n for n in _tree(_GUI).body
               if isinstance(n, ast.FunctionDef) and n.name in (
                   "_install_active_render", "_clear_active_render",
-                  "_request_cancel_if_matching", "_on_cancel_render_click")]
-    assert len(wanted) == 4, [n.name for n in wanted]
+                  "_request_cancel_if_matching", "_cancelling_activity_panel",
+                  "_on_cancel_render_click")]
+    assert len(wanted) == 5, [n.name for n in wanted]
     namespace = {
         "threading": threading,
+        "time": time,
+        "gr": _OnlySkip,
+        "fork_render_activity": render_activity,
         "_ACTIVE_RENDER_SLOT_LOCK": threading.Lock(),
         "_active_render_slot": None,
+        "_active_render_activity": None,
         "RenderLifecycle": RenderLifecycle,
         "STATUS_CANCEL_REQUESTED": "⏹️ requested",
         "STATUS_CANCEL_NOTHING_ACTIVE": "nothing active",
@@ -1084,7 +1109,7 @@ def _load_slot():
     exec(compile(ast.Module(body=wanted, type_ignores=[]), _GUI, "exec"), namespace)
     return types.SimpleNamespace(**{k: namespace[k] for k in (
         "_install_active_render", "_clear_active_render", "_request_cancel_if_matching",
-        "_on_cancel_render_click")}, ns=namespace)
+        "_cancelling_activity_panel", "_on_cancel_render_click")}, ns=namespace)
 
 
 def test_a_matching_id_cancels_the_installed_lifecycle():
@@ -1094,7 +1119,10 @@ def test_a_matching_id_cancels_the_installed_lifecycle():
 
     assert slot._request_cancel_if_matching("inv-1") is True
     assert life.cancel_requested() is True
-    assert slot._on_cancel_render_click("inv-1") == "⏹️ requested"
+    # [R2/F2] Two values now: the status line, and an activity panel. With no reporter installed
+    # the panel is `gr.skip()` -- Cancel does not invent one, and V1's behaviour is preserved
+    # exactly for every caller that installs a lifecycle alone.
+    assert slot._on_cancel_render_click("inv-1") == ("⏹️ requested", _SKIP)
 
 
 def test_an_empty_or_stale_id_is_a_silent_safe_no_op():
@@ -1106,14 +1134,102 @@ def test_an_empty_or_stale_id_is_a_silent_safe_no_op():
     for bad in ("", "inv-other", "INV-1"):
         assert slot._request_cancel_if_matching(bad) is False
         assert life.cancel_requested() is False, f"{bad!r} cancelled the wrong render"
-    assert slot._on_cancel_render_click("") == "nothing active"
-    assert slot._on_cancel_render_click("inv-other") == "nothing active"
+    # [R2/F2] And a non-matching id writes NO panel. That is the property that stops Cancel
+    # painting `Cancelling` over an unrelated render's live panel, or over a finished one.
+    assert slot._on_cancel_render_click("") == ("nothing active", _SKIP)
+    assert slot._on_cancel_render_click("inv-other") == ("nothing active", _SKIP)
 
 
 def test_cancelling_with_nothing_installed_does_nothing():
     slot = _load_slot()
     assert slot._request_cancel_if_matching("inv-1") is False
-    assert slot._on_cancel_render_click("inv-1") == "nothing active"
+    assert slot._on_cancel_render_click("inv-1") == ("nothing active", _SKIP)
+
+
+def test_a_landed_cancel_publishes_a_cancelling_panel_from_the_LIVE_reporter():
+    """**R2/F2, and the whole reason the reporter is reachable from the slot at all.**
+
+    The requirement is that `Cancelling` becomes visible promptly during a silent pipeline interval
+    *"without resetting either clock"*. V1 could not do both: the only panel Cancel could have
+    built came from a fresh reporter, so it would have carried a new `data-job-token` and a total
+    elapsed of zero -- the browser would have re-anchored and counted up from `00:00`, which is
+    precisely what requirement 3 forbids. So V1 published nothing and recorded the lag.
+
+    The fix is that the install hands the render's OWN reporter to the slot, so Cancel renders from
+    the same object the next pipeline frame will use. Asserted on the real `render_activity`
+    module, with a stub reporter whose figures are fixed, so the three things that matter are
+    checked rather than described: the chip says `cancelling`, the job token is the LIVE one, and
+    the elapsed figure is the live reading rather than zero.
+    """
+    slot = _load_slot()
+    life = _live("inv-1")
+
+    class _Reporter:
+        """Exactly the one method `_cancelling_activity_panel` may call."""
+
+        def __init__(self):
+            self.calls = []
+
+        def simple(self, now, *, status, detail=""):
+            self.calls.append((status, detail))
+            return render_activity.activity_html(render_activity.RenderActivityState(
+                status=status, job_ms=94_000, phase_ms=7_000,
+                job_token="render-LIVE", phase_token="render-LIVE-3",
+                detail=detail, completed_stages=(0, 1, 2)))
+
+    reporter = _Reporter()
+    slot._install_active_render(life, reporter)
+
+    status, panel = slot._on_cancel_render_click("inv-1")
+    assert status == "⏹️ requested"
+    assert panel is not _SKIP, "a landed Cancel must publish a panel"
+    assert 'data-bs-render-status="cancelling"' in panel
+    assert 'data-job-token="render-LIVE"' in panel, "a NEW token would reset the browser clock"
+    assert 'data-job-ms="94000"' in panel, "the live elapsed reading, never zero"
+    assert 'data-phase-token="render-LIVE-3"' in panel
+    assert 'data-running="1"' in panel, "a cancellation request is not yet a terminal state"
+    # It says REQUESTED, not completed -- the distinction R2 asks to be unmistakable.
+    assert render_activity.DETAIL_CANCELLING in panel
+    assert reporter.calls == [(render_activity.STATUS_CANCELLING,
+                               render_activity.DETAIL_CANCELLING)]
+    # No bar: a cancellation request is not a progress measurement, so nothing is invented.
+    assert 'data-bs-render-determinate="0"' in panel
+    assert 'data-bs-render-percent=""' in panel
+    # And the remembered completed-stage set survives, so the panel does not claim nothing ran.
+    assert 'data-bs-render-completed-stages="0,1,2"' in panel
+
+
+def test_a_cancel_panel_failure_can_never_break_the_cancel_itself():
+    """The guard every status surface in this module carries, asserted rather than assumed."""
+    slot = _load_slot()
+    life = _live("inv-1")
+
+    class _Broken:
+        def simple(self, *a, **k):
+            raise RuntimeError("a formatting bug must not cost the operator their Stop")
+
+    slot._install_active_render(life, _Broken())
+    assert slot._on_cancel_render_click("inv-1") == ("⏹️ requested", _SKIP)
+    assert life.cancel_requested() is True, "the cancellation still landed"
+
+
+def test_clearing_the_slot_releases_the_reporter_too():
+    """A reporter that outlived its lifecycle could be read as a NEWER render's."""
+    slot = _load_slot()
+    life = _live("inv-1")
+    slot._install_active_render(life, object())
+    assert slot.ns["_active_render_activity"] is not None
+    slot._clear_active_render("inv-1")
+    assert slot.ns["_active_render_slot"] is None
+    assert slot.ns["_active_render_activity"] is None
+    assert slot._cancelling_activity_panel() is _SKIP
+
+    # ...and a STALE clear releases neither, exactly as it unregisters neither.
+    old, new = _live("inv-old"), _live("inv-new")
+    slot._install_active_render(old, object())
+    slot._install_active_render(new, "the newer reporter")
+    slot._clear_active_render("inv-old")
+    assert slot.ns["_active_render_activity"] == "the newer reporter"
 
 
 def test_a_stale_finalizer_cannot_clear_a_newer_render_s_slot():
@@ -1188,15 +1304,30 @@ def test_many_concurrent_cancel_clicks_signal_once_and_never_raise():
 
 
 def test_the_cancel_path_touches_nothing_but_the_slot():
-    """Structural companion to `_load_slot`'s absent-`_RENDER_LOCK` proof."""
-    for name in ("_on_cancel_render_click", "_request_cancel_if_matching",
+    """Structural companion to `_load_slot`'s absent-`_RENDER_LOCK` proof.
+
+    [R2/F2] `gr.` is no longer banned outright in the two functions that publish the panel -- they
+    legitimately return `gr.skip()`. It is narrowed rather than dropped: those two may name
+    `gr.skip()` and nothing else, and the three slot helpers still may not name Gradio at all. The
+    namespace proof in `_load_slot` enforces the same thing from the other side, by offering a `gr`
+    with exactly one method.
+    """
+    panel_writers = ("_on_cancel_render_click", "_cancelling_activity_panel")
+    for name in ("_on_cancel_render_click", "_cancelling_activity_panel",
+                 "_request_cancel_if_matching",
                  "_install_active_render", "_clear_active_render"):
         body = _body(_GUI, name)
-        for forbidden in ("_RENDER_LOCK", "RENDER_CONCURRENCY_ID", "RENDER_BUSY_MESSAGE",
-                          "session_state", "source_state", "prep_state", "gr.", "subprocess",
+        forbidden_here = ("_RENDER_LOCK", "RENDER_BUSY_MESSAGE",
+                          "session_state", "source_state", "prep_state", "subprocess",
                           "get_processing_dir", "LAST_OUTPUT_PATH_KEY", "RENDER_OUTCOME_KEY",
-                          "os.", "open(", "Popen", "terminate", "kill"):
+                          "os.", "open(", "Popen", "terminate", "kill")
+        if name not in panel_writers:
+            forbidden_here += ("gr.",)
+        for forbidden in forbidden_here:
             assert forbidden not in body, f"{name} references {forbidden}"
+        if name in panel_writers:
+            assert body.replace("gr.skip()", "").count("gr.") == 0, \
+                f"{name} reaches for a Gradio API other than skip()"
 
 
 def test_the_slot_lock_is_not_the_render_mutex():
@@ -1233,7 +1364,14 @@ def test_exactly_two_lifecycles_are_ever_constructed_and_both_by_a_mutex_owning_
     for wrapper in WRAPPERS:
         body = _body(_GUI, wrapper)
         assert body.count("RenderLifecycle(invocation_id=str(uuid.uuid4()))") == 1, wrapper
-        assert "_install_active_render(lifecycle)" in body
+        # [R2/F2] The install now also receives the render's activity reporter, so Cancel can
+        # publish a `Cancelling` panel carrying this render's real elapsed figures. Pinned
+        # explicitly as `(lifecycle, activity)` rather than loosened to a prefix match, so the
+        # ORDER stays asserted: the reporter is constructed before the install, because the slot
+        # must never name a lifecycle whose reporter is not there yet.
+        assert "_install_active_render(lifecycle, activity)" in body, wrapper
+        assert body.index("activity = _new_render_activity()") \
+            < body.index("_install_active_render(lifecycle, activity)"), wrapper
         assert "_clear_active_render(lifecycle.invocation_id)" in body
 
     # nothing below the wrappers builds one
@@ -1422,8 +1560,18 @@ def test_the_published_invocation_id_is_always_a_string_or_empty():
     rendered activity panel is appended after it. It is now the second-to-last, and pinning it at
     that index is strictly stronger than "last" was — a later append cannot quietly slide the id
     somewhere else without this failing, whereas "last" would simply have followed it.
+
+    **Amended by R2/F1**: `gr.skip()` joins the allowed set, for the THREE refusal yields and only
+    for them — and it is a correction rather than a widening. V1 wrote `''` there, which was latent
+    only because the Gradio queue was swallowing a competing click: once F1 started delivering one,
+    a refused second click in the session that owns the running render would have blanked
+    `render_invocation_state`, and Cancel — whose entire input is that string — would have reported
+    "nothing to cancel" for a render still in flight. A refusal that already touches nothing else
+    must not touch this either, and `gr.skip()` is how a Gradio handler says *leave it alone*. The
+    state is still only ever written as a string: `gr.skip()` writes nothing at all.
     """
-    allowed = {"lifecycle.invocation_id", "invocation_id", "''"}
+    allowed = {"lifecycle.invocation_id", "invocation_id", "''", "gr.skip()"}
+    skipped = 0
     for name in WRAPPERS + ("_process_video_guarded_unlocked",):
         node = _func(_GUI, name)
         yields = [y for y in ast.walk(node) if isinstance(y, ast.Yield) and y.value is not None]
@@ -1434,6 +1582,12 @@ def test_the_published_invocation_id_is_always_a_string_or_empty():
                 continue                      # `yield from` and non-tuple yields carry no id
             last = ast.unparse(value.elts[-2])
             assert last in allowed, f"{name} yields {last!r} as its invocation id"
+            if last == "gr.skip()":
+                skipped += 1
+    # Exactly the THREE refusals, counted rather than merely permitted: the single render's busy
+    # refusal, and the batch's selection and busy refusals. Any fourth `gr.skip()` here would mean
+    # a path that really does own an invocation declining to publish it.
+    assert skipped == 3, skipped
 
     core = _body(_GUI, "_process_video_guarded_unlocked")
     assert "invocation_id = lifecycle.invocation_id if lifecycle is not None else ''" in core
@@ -1442,14 +1596,31 @@ def test_the_published_invocation_id_is_always_a_string_or_empty():
 def test_cancel_has_its_own_concurrency_lane_and_never_gradio_cancels():
     """Two separate mistakes, both avoided, and each would make Cancel worse than absent.
 
-    Sharing `RENDER_CONCURRENCY_ID` (limit 1) would queue the Cancel event behind the very render it
+    Sharing a render's lane (limit 1) would queue the Cancel event behind the very render it
     exists to signal — it would run after that render finished. And Gradio's built-in `cancels=`
     kills the *event*, returning its slot while the daemon render worker keeps going: precisely the
     orphaned-worker hazard C3-R0 bounded itself to two renders to avoid.
+
+    [R2/F1] The shared render group no longer exists at all -- a competing render click is now
+    delivered to `_RENDER_LOCK` and refused there rather than postponed by a lane -- so the first
+    mistake is asserted as *"Cancel's lane is its own and neither render declares one to share"*,
+    which is a stronger statement than naming the retired constant was. Cancel keeping its OWN lane
+    is unchanged and still deliberate.
+
+    [R2/F2] `outputs` is now `[status_output, render_activity]`. V1 pinned it to the status line
+    alone on the grounds that the only panel Cancel could build would come from a fresh reporter
+    and would therefore RESET the elapsed clock -- and recorded the resulting one-frame `Cancelling`
+    lag as an open limitation, which during a silent Stage 5 could be minutes. R2 made the live
+    reporter reachable through the active-render slot, so Cancel can publish a panel carrying the
+    render's real elapsed figures and its EXISTING job token. Measured in the real app: the chip
+    reached `Cancelling` 61.7 ms after the click, `data-job-token` unchanged and `data-job-ms`
+    advanced 0 -> 2530. What has NOT changed is the rule this assertion protects: Cancel writes no
+    execution widget, no report panel and no state object.
     """
     source = _source(_GUI)
     assert "CANCEL_CONCURRENCY_ID = 'beatsync-cancel'" in source
-    assert "RENDER_CONCURRENCY_ID = 'beatsync-render'" in source
+    assert "RENDER_CONCURRENCY_ID = " not in source, \
+        "the retired render group must not come back by name"
 
     click = next(n for n in ast.walk(_tree(_GUI)) if isinstance(n, ast.Call)
                  and isinstance(n.func, ast.Attribute) and n.func.attr == "click"
@@ -1458,7 +1629,16 @@ def test_cancel_has_its_own_concurrency_lane_and_never_gradio_cancels():
     assert kwargs["fn"] == "_on_cancel_render_click"
     assert kwargs["concurrency_id"] == "CANCEL_CONCURRENCY_ID"
     assert kwargs["inputs"] == "[render_invocation_state]", "Cancel's only input is the id"
-    assert kwargs["outputs"] == "[status_output]", "Cancel writes only the status line"
+    assert kwargs["outputs"] == "[status_output, render_activity]", \
+        "Cancel writes the status line and the activity panel, and nothing else"
+    # Neither render declares a lane for Cancel to be stuck behind in the first place.
+    for widget in ("process_btn", "render_selected_variants_btn"):
+        for node in ast.walk(_tree(_GUI)):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "click"
+                    and getattr(node.func.value, "id", None) == widget):
+                names = [kw.arg for kw in node.keywords]
+                assert "concurrency_id" not in names, widget
 
     # no Gradio event anywhere uses `cancels=`
     for call in ast.walk(_tree(_GUI)):

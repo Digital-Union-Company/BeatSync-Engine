@@ -2441,7 +2441,32 @@ stale-input, duplicate-click, no-event interval and exception regressions.
 
 ---
 
-#### UX-RENDER-ACTIVITY — a long render looks active, and the render controls interlock · **V1 SOURCE IMPLEMENTED AND TESTED, NOT MERGED OR INSTALLED**
+#### UX-RENDER-ACTIVITY — a long render looks active, and the render controls interlock · **V1 + R2 SOURCE IMPLEMENTED AND TESTED, NOT MERGED OR INSTALLED**
+
+> **R2 (2026-11-28), and it overturned one of V1's own measurements.** The owner rejected V1's
+> disposition of the cross-session case — *"a cross-session render request can wait in the Gradio
+> concurrency lane and start automatically after the active render releases its mutex. This is
+> unacceptable for the owner's requested accidental-render prevention, even though simultaneous
+> execution is prevented."* Re-measured in the real application over HTTP (V1 had measured a
+> standalone probe), the defect was **general and worse**: across seven overlap cases there were
+> **14 admissions and zero refusals**, every second click became a second render admitted 69 ms to
+> 9.2 s after the first released, and a duplicate click in the SAME session behaved identically —
+> so V1's "a same-session duplicate is discarded" was a browser-side `trigger_mode: "once"` effect,
+> never an admission property. The shared render concurrency group is **removed** (the same S2-A R3
+> correction, applied to the two events that caused it): both render registrations now deliver the
+> competing event to `_RENDER_LOCK`, which refuses it in 2.6 ms. Afterwards: 1 admitted, N refused,
+> 1 render, in all seven cases. `RENDER_CONCURRENCY_ID` and the now-unreachable `Queued` state are
+> both deleted rather than left in place.
+>
+> R2 also closed the two presentation gaps V1 had recorded as open. **`Cancelling` is now prompt** —
+> 84 ms after the press, measured in a browser during a silent interval, with `data-job-token` and
+> `data-phase-token` **unchanged** and the real elapsed readings carried across, because the active
+> render's reporter is reachable from the slot the Cancel handler already reads. And the **Variant
+> Lab batch terminal states its own recorded counts** (`1 / 2 succeeded; 1 failed`) instead of a bare
+> `Completed` chip, after a real two-candidate browser batch showed how thin that was. Two interlock
+> defects F1 exposed were fixed with it: a refused page is no longer greyed (so it can never be left
+> dead), and a refusal no longer blanks `render_invocation_state` (which would have disarmed Cancel
+> for a render still in flight).
 
 **Problem (deployed baseline, owner report 2026-11-28).** During a long render — above all Stage 5
 against thousands of source videos — the Render tab's only sign of life is the four-line `Status`

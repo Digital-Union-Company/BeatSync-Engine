@@ -2650,12 +2650,22 @@ def test_the_sample_event_joins_neither_the_render_nor_the_cancel_lane(p2_gui_tr
     assert "concurrency_id" not in wiring
 
 
-def test_both_render_events_keep_the_shared_render_lane(p2_gui_tree):
-    """The render lane is untouched by P2 -- asserted from the sample side as well."""
+def test_both_render_events_sit_in_no_shared_lane_either(p2_gui_tree):
+    """The render wiring is untouched by P2 -- asserted from the sample side as well.
+
+    [R2/F1] The property P2 cares about is unchanged: Sample Decode must share no lane with a
+    render. What changed is the renders' own wiring. They used to declare a shared
+    `concurrency_id` with `concurrency_limit=1`; measured in the real app on the pinned
+    gradio==6.19.0, that lane held a competing render click undelivered and then ran it in full
+    (14 admissions, zero refusals across seven cases), so the mutex was never consulted while a
+    render was running. Both now declare no shared `concurrency_id` and `concurrency_limit=None`,
+    which is exactly the wiring Sample Decode and Verify already carry for the same measured
+    reason -- so this assertion is now the SAME one on both sides of the exclusion.
+    """
     for widget in ("process_btn", "render_selected_variants_btn"):
         keywords = _p2_click_keywords(p2_gui_tree, widget)
-        assert keywords.get("concurrency_id") == "RENDER_CONCURRENCY_ID", (widget, keywords)
-        assert keywords.get("concurrency_limit") == "1", (widget, keywords)
+        assert "concurrency_id" not in keywords, (widget, keywords)
+        assert keywords.get("concurrency_limit") == "None", (widget, keywords)
 
 
 def test_the_verify_event_wiring_is_unchanged_by_p2(p2_gui_tree):
@@ -2963,7 +2973,12 @@ def test_the_unrelated_render_and_source_wiring_is_untouched(p2_gui_tree):
     assert by_fn == ["_render_interlock_lock", "process_video_guarded"], by_fn
     render_click = clicks[1]
     keywords = {keyword.arg for keyword in render_click.keywords}
-    assert "concurrency_id" in keywords and "inputs" in keywords and "outputs" in keywords
+    # [R2/F1] `concurrency_limit` rather than `concurrency_id`: the render's shared lane is gone,
+    # because measurement showed it postponed a competing render instead of refusing one. What this
+    # assertion means -- "the render registration is the full one, not the instant interlock half"
+    # -- is unchanged, and `inputs`/`outputs` already say it.
+    assert "concurrency_limit" in keywords and "inputs" in keywords and "outputs" in keywords
+    assert "concurrency_id" not in keywords, keywords
     # The interlock half reads nothing at all, which is why it cannot carry a sample widget.
     assert next(ast.unparse(k.value) for k in clicks[0].keywords if k.arg == "inputs") == "[]"
     # Read the keywords from the AST: the render registration carries dozens of inputs, so a text

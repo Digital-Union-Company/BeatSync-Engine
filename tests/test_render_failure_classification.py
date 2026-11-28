@@ -1053,7 +1053,11 @@ def _run_batch(kinds, durables, cancel_after=None):
         "SMART_MIX_REPORT_KEY": "smart_mix_report",
         "RENDER_BUSY_MESSAGE": "busy",
         "_RENDER_LOCK": threading.Lock(),
-        "_install_active_render": lambda lifecycle: None,
+        # [R2/F2] The install now also receives the render's activity reporter, so a
+        # Cancel click can publish a `Cancelling` panel with this render's real
+        # elapsed figures. This stub accepts it and ignores it: the reporter is
+        # asserted in `test_render_activity.py`, and this suite's subject is unchanged.
+        "_install_active_render": lambda lifecycle, activity=None: None,
         "_clear_active_render": lambda invocation_id: None,
         "_render_batch_request_tag": lambda: "T",
         "_process_video_guarded_unlocked": guarded_unlocked,

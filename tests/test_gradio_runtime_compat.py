@@ -412,7 +412,11 @@ try:
     out["gui_file"] = os.path.abspath(gui.__file__)
     out["gui_is_pinned_tree"] = (os.path.normcase(os.path.abspath(gui.__file__))
                                  == os.path.normcase(os.path.join(primary, "gui.py")))
-    out["render_concurrency_id"] = gui.RENDER_CONCURRENCY_ID
+    # [R2/F1] The shared render concurrency group is gone -- measured on this pinned version, a
+    # full lane postponed a competing render instead of refusing it. What this probe records now is
+    # that neither render declares a lane at all, which is the property that replaced it.
+    out["cancel_concurrency_id"] = gui.CANCEL_CONCURRENCY_ID
+    out["render_concurrency_id_removed"] = not hasattr(gui, "RENDER_CONCURRENCY_ID")
     blocks = gui.create_ui()
     out["built"] = True
     out["block_count"] = len(blocks.blocks)
@@ -529,7 +533,11 @@ def test_c1_create_ui_builds_the_real_interface_and_the_panel_is_what_it_claims(
     assert only["inputs"] == [F3_FOLDER_BOX, F3_RECORDS_BOX, F3_SOURCES_BOX], only
     assert only["outputs"] == [F3_REPORT_BOX], only
     assert only["concurrency_limit"] is None, only
-    assert only["concurrency_id"] != result["render_concurrency_id"], only
+    # [R2/F1] There is no render concurrency group left to collide with -- it was removed after
+    # measurement showed it postponed a competing render rather than refusing one. The property
+    # this line guarded (the panel must not share a lane with a render) is now guaranteed by the
+    # renders declaring no lane, which is asserted positively here.
+    assert result["render_concurrency_id_removed"] is True, result
     assert result["lane_sizes"][only["concurrency_id"]] == 1, (
         "the panel shares a concurrency lane with another event; a full lane leaves an event "
         "QUEUED rather than letting the server answer it (the measured S2-A R3 trap)")

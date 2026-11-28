@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import os
 import queue
+import re
 import threading
 
 from beatsync_fork.progress import (
@@ -330,9 +331,16 @@ def test_the_batch_adds_no_new_progress_protocol():
     """
     body = _gui_body("render_selected_variants_guarded")
     for forbidden in ("ProgressEvent(", "ProgressView(", "StageCounter(", "emit(",
-                      "event_callback", "progress_callback", "stage=", "phase=",
-                      "ETA", "eta", "estimated"):
+                      "event_callback", "progress_callback", "stage=", "phase="):
         assert forbidden not in body, f"the batch introduces {forbidden}"
+    # [R2/F3] The three prediction words are matched as WORDS rather than as substrings, which is
+    # this repository's own recorded discipline ("a substring scan cannot tell an explanation from
+    # a violation"). The raw ban tripped the moment the batch's terminal panel gained
+    # `detail=outcome.headline()` -- `detail` contains `eta` -- which is a passing test failing on
+    # correct code for the wrong reason, not a prediction appearing anywhere.
+    for forbidden in ("ETA", "eta", "estimated", "estimate", "remaining", "speed"):
+        assert re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % forbidden, body,
+                         re.IGNORECASE) is None, f"the batch introduces {forbidden}"
 
 
 def test_the_batch_prefixes_the_existing_status_text_without_parsing_it():

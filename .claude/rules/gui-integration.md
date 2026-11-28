@@ -40,8 +40,9 @@ automatically.
   the candidate count, which is 2–4.) Both acquire the **process-global `_RENDER_LOCK`** non-blockingly
   and refuse cleanly when it is held — `create_music_video` clears one process-global processing
   dir per render, so two overlapping renders would delete each other's in-flight clips. Both
-  events also share one `concurrency_id` with `concurrency_limit=1`, but that is cooperative: the
-  lock is the authority, because it is provable without Gradio.
+  events declare **no shared `concurrency_id`** and `concurrency_limit=None` (UX-RENDER-ACTIVITY
+  R2/F1 — C3-R0's cooperative lane postponed a competing render instead of refusing one; see
+  below). The lock is the sole authority, and it is provable without Gradio.
 
   **`_RENDER_LOCK` has a THIRD non-blocking acquirer since S2-A: `_on_verify_sources_click`.**
   Read-only source verification issues up to four concurrent FFprobe reads against the same drive a
@@ -54,19 +55,27 @@ automatically.
   Verification holds no `RenderLifecycle`, is not cancellable, and is not a render. See
   `.claude/rules/source-verification.md`.
 
-  **A mutex cannot refuse an event the queue never delivers (S2-A R3).** `concurrency_id` grouping
-  is described above as "cooperative", and that is exactly why the Verify event must **not** join
-  `RENDER_CONCURRENCY_ID`. S2-A did, with `concurrency_limit=1`; measured on the pinned
+  **A mutex cannot refuse an event the queue never delivers (S2-A R3, and then R2/F1).** S2-A put
+  the Verify event in the render group with `concurrency_limit=1`; measured on the pinned
   `gradio==6.19.0`, `Queue.get_events()` skips a group already at its limit and leaves the event
   queued, so the handler was not entered until the render finished — then it ran automatically
   against the folder captured at *click* time and overwrote the newer invalidation notice. The
-  mutex was never reached and both busy messages were unreachable. `prep_verify_btn.click`
-  therefore carries no `concurrency_id` and `concurrency_limit=None` (unlimited — a lane of 1 would
-  queue a *second* Verify click instead of letting the mutex refuse it). Both render events keep
-  `concurrency_id=RENDER_CONCURRENCY_ID, concurrency_limit=1`, and `CANCEL_CONCURRENCY_ID` is
-  untouched. **Before claiming any Gradio queuing behaviour in this repository, measure it against
-  the pinned version** — this is the second time a plausible reading of a `concurrency_*` parameter
-  turned out to describe something the operator could not observe.
+  mutex was never reached and both busy messages were unreachable.
+
+  **UX-RENDER-ACTIVITY R2 found the renders had the identical defect, and deleted the group.**
+  Re-measured in the real application over HTTP on the same pinned version: a competing render
+  click was held undelivered and then run in full — 14 admissions and zero refusals across seven
+  overlap cases, the second render starting 69 ms to 9.2 s after the first released, and a
+  same-session duplicate behaving exactly like a cross-session one. So `RENDER_CONCURRENCY_ID` no
+  longer exists; **no event in this application joins a shared render lane, because there is none**,
+  and both render registrations carry `concurrency_limit=None` exactly as `prep_verify_btn.click`
+  has since R3 (a lane of 1 would queue a *second* click instead of letting the mutex refuse it).
+  `CANCEL_CONCURRENCY_ID` and `CUTTER_CANCEL_CONCURRENCY_ID` are untouched: an unshared lane is
+  what keeps a stop out of the way of the job it is stopping. **Before claiming any Gradio queuing
+  behaviour in this repository, measure it against the pinned version — and measure it in THIS
+  application.** That is now the third time a plausible reading of a `concurrency_*` parameter
+  described something the operator could not observe, and the second time a standalone probe
+  disagreed with the real app.
 
   **`gr.Request` is an injected per-request value, not a widget and not session state.**
   `_on_verify_sources_click(folder_path, recursive, request: gr.Request = None)` and
@@ -252,7 +261,7 @@ automatically.
   `_process_video_impl`, `analyze_beats_auto`, `create_music_video`,
   `render_selected_variants_guarded`, `_promote_output_no_replace`, `resolve_for_render` or
   `live_declaration` — walked structurally from both buttons, so a rename cannot evade it. Neither
-  takes `_RENDER_LOCK`, joins `RENDER_CONCURRENCY_ID` or touches the processing directory: a
+  takes `_RENDER_LOCK`, declares a shared `concurrency_id` or touches the processing directory: a
   proposal is not a render. Director widgets are also absent from `source_outputs`, `prep_outputs`
   and every source/preparation handler, so generating or applying intent cannot invalidate a
   confirmed source set.
@@ -1021,21 +1030,38 @@ automatically.
     on the pinned version — a `.then()` link runs *after* the generator's `finally`, so the controls
     cannot come back until the worker was joined and the mutex released. A terminal yield could not
     promise that: it runs inside the `try`.
-  * **Create Music Video is restored from the source gate, never to `True`**, and a still-active
-    render returns `gr.update()` for everything so an older invocation's delayed `.then()` cannot
-    unlock a newer job's controls.
+  * **Create Music Video is restored from the source gate, never to `True`**, and a render whose
+    invocation id is the one THIS PAGE holds returns `gr.update()` for everything, so an older
+    invocation's delayed `.then()` cannot unlock a newer job's controls.
   * **`_source_ui_updates` now reads `and not _render_is_active()`**, which closed a real hole:
     Scan and Confirm take no mutex, so re-confirming mid-render re-enabled Create from a completely
     unrelated handler.
+  * **R2/F1: NEITHER render event declares a shared `concurrency_id`, and both carry
+    `concurrency_limit=None`.** `RENDER_CONCURRENCY_ID` is gone. Re-measured in the real
+    application over HTTP on the pinned version, the shared `concurrency_limit=1` lane did not
+    refuse a competing render and did not drop it — it held the event undelivered and then ran it
+    in full: **14 admissions and zero refusals across seven overlap cases**, the second render
+    admitted 69 ms to 9.2 s after the first released, with a same-session duplicate behaving
+    exactly like a cross-session one. (V1's "a duplicate is discarded" came from a standalone probe
+    and was a browser-side `trigger_mode: "once"` effect.) This is the same trap, and the same fix,
+    as MEDIA-VERIFY-S2-A R3. Afterwards: one admitted, the rest refused in 2.6 ms, in every case.
+  * **R2/F1: a refusal leaves `render_invocation_state` alone** (`gr.skip()`, not `''`) — otherwise
+    a delivered second click would blank the id and disarm Cancel for a render still in flight.
+  * **R2/F2: the lock half writes NOTHING when a render is already active** — no greying for a page
+    whose click is certain to be refused (so it cannot be left dead), and `gr.skip()` for the panel
+    so the owning page's live clock is not replaced by a zeroed one.
   * **None of it is an authorization boundary.** `_RENDER_LOCK.acquire()` is still the sole
-    admission authority and `_RENDER_LOCK.locked()` is still called nowhere. **Measured on the
-    pinned version: a same-session duplicate click in the `concurrency_limit=1` lane is DISCARDED,
-    and a cross-session click is QUEUED and then admitted 33 ms after the first render releases** —
-    a visibility gap, not a safety one, since the lock held throughout. The waiting session is told
-    `Queued` rather than nothing.
-  * **Cancel's `outputs` stay exactly `[status_output]`.** `Cancelling` reaches the panel from
-    `lifecycle.cancel_requested()` on the render stream's next frame, which costs a short recorded
-    latency rather than a second writer.
+    admission authority and `_RENDER_LOCK.locked()` is still called nowhere. What R2 changed is
+    that the mutex is now actually reached in the one state where its answer matters.
+  * **R2/F2: Cancel's `outputs` are `[status_output, render_activity]`** — the one widget it
+    gained. The active-render slot now carries the live reporter beside its lifecycle, so the
+    Cancel event publishes a `Cancelling` panel with the render's REAL elapsed figures and its
+    EXISTING job token: measured at 84 ms after the press, `data-job-token` and `data-phase-token`
+    unchanged. V1 kept Cancel to the status line because the panel it could then have built would
+    have reset the clock; that objection is removed, not accepted. `inputs` is still exactly the
+    plain invocation id, and it still writes no execution widget, report panel or state object.
+  * **R2/F3: the Variant Lab batch's terminal panel carries `outcome.headline()` as its detail** —
+    the batch's own recorded counts, the same string the status line is built from.
 
   Full contract: `.claude/rules/render-activity.md`.
 - **The asyncio Proactor patch that swallows benign `WinError 10054` pipe resets is intentional**, not

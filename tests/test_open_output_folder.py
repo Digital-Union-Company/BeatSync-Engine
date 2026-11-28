@@ -579,9 +579,19 @@ def test_no_existing_output_tuple_or_writer_matrix_changed():
         assert names[-2:] == ["render_invocation_state", "render_activity"], button
         assert BUTTON not in names, f"{button} writes the folder button"
         assert "video_output" in names and "status_output" in names, button
-    # Cancel still owns exactly the status line
+    # Cancel owns exactly the status line and the read-only activity panel.
+    #
+    # [R2/F2] `render_activity` is the ONE widget Cancel gained since V1, and the property this
+    # line protects is unchanged: Cancel writes no execution widget, no report panel and no state
+    # object, and in particular it still does not write the folder button. V1 kept it to the
+    # status line alone because the only panel it could then have built would have come from a
+    # fresh reporter and would have RESET the elapsed clock; the active-render slot now carries
+    # the live reporter, so Cancel publishes `Cancelling` with the render's real figures and its
+    # existing job token (measured: 84 ms after the press, both clocks intact). Pinned as the
+    # exact pair, so a third output still has to be a reviewed decision.
     cancel = {kw.arg: ast.unparse(kw.value) for kw in _click("cancel_render_btn").keywords}
-    assert cancel["outputs"] == "[status_output]"
+    assert cancel["outputs"] == "[status_output, render_activity]"
+    assert BUTTON not in cancel["outputs"], "Cancel must not write the folder button"
     # status_output keeps ONE writer: the folder button must not have become a second
     writers = [ast.unparse(n.func.value) for n in ast.walk(_tree(_GUI))
                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)

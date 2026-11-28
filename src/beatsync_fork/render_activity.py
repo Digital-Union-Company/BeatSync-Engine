@@ -72,34 +72,37 @@ from beatsync_fork.progress import STAGE_TITLES
 from beatsync_fork.raw_cutter_activity import format_elapsed
 
 __all__ = [
-    "STATUS_IDLE", "STATUS_STARTING", "STATUS_QUEUED", "STATUS_RUNNING", "STATUS_CANCELLING",
+    "STATUS_IDLE", "STATUS_STARTING", "STATUS_RUNNING", "STATUS_CANCELLING",
     "STATUS_COMPLETED", "STATUS_FAILED", "STATUS_CANCELLED",
     "PANEL_STATUSES", "TERMINAL_STATUSES", "ACTIVE_STATUSES", "STATUS_LABELS",
     "PIPELINE_STAGES", "STAGE_COUNT", "stage_label",
     "PHASE_LABELS", "phase_label",
-    "DETAIL_IDLE", "DETAIL_STARTING", "DETAIL_QUEUED",
+    "DETAIL_IDLE", "DETAIL_STARTING", "DETAIL_CANCELLING",
     "RenderActivityState", "measured_percent", "activity_html",
     "PANEL_CLASS",
 ]
 
 # ---------------------------------------------------------------------------------------------
-# The lifecycle vocabulary the panel renders.
+# The lifecycle vocabulary the panel renders: the owner's own seven states, and no eighth.
 #
-# Seven of these are the owner's own list. `STATUS_QUEUED` is an EIGHTH, and it exists because of a
-# measured fact rather than a guess: on the pinned gradio==6.19.0, a render click from a SECOND
-# browser session, made while another session owns `_RENDER_LOCK`, is neither refused nor run --
-# it sits in the shared `concurrency_limit=1` lane and is admitted 33 ms after the first render
-# releases the mutex (measured; see the task evidence). Showing that waiting session `Running`
-# would be false and showing it nothing is the dead-button complaint this item exists to remove,
-# so the state it is genuinely in gets a name.
+# V1 carried a `STATUS_QUEUED` here, for a state the measurements said really existed: a render
+# click made while another render owned `_RENDER_LOCK` was neither refused nor run -- it sat in the
+# shared `concurrency_limit=1` lane and was admitted the moment the holder released. Naming that
+# state was better than showing the operator `Running` (false) or nothing at all.
+#
+# **R2/F1 deleted the state rather than the label.** The owner's objection was not that the waiting
+# session was badly described; it was that the request ran at all. Both render registrations now
+# have no shared `concurrency_id` and `concurrency_limit=None`, so a competing event is DELIVERED
+# to `_RENDER_LOCK.acquire(blocking=False)`, refused there, and never admitted later. A queued
+# render is therefore not a state this application can reach, and a presentation vocabulary must
+# not be able to render a state its producer cannot produce -- a renderable `Queued` chip would be
+# a standing invitation to re-introduce the behaviour it describes.
 # ---------------------------------------------------------------------------------------------
 
 #: No render has been started in this session yet. Neutral: idle must not read as success or fault.
 STATUS_IDLE = "idle"
 #: Admitted and about to work -- the frame the wrapper emits before the source gate.
 STATUS_STARTING = "starting"
-#: Accepted by the browser, but another render owns the mutex. See the note above.
-STATUS_QUEUED = "queued"
 #: A render worker is alive right now.
 STATUS_RUNNING = "running"
 #: A cancellation has been requested and the worker has not yet reached a safe boundary.
@@ -110,9 +113,9 @@ STATUS_FAILED = "failed"
 STATUS_CANCELLED = "cancelled"
 
 #: The three states in which a render worker may still be alive, so the clocks keep advancing.
-#: `STATUS_QUEUED` is here because the operator's job genuinely has not finished -- it has not
-#: started. `STATUS_STARTING` likewise.
-ACTIVE_STATUSES = (STATUS_STARTING, STATUS_QUEUED, STATUS_RUNNING, STATUS_CANCELLING)
+#: `STATUS_STARTING` is here because the event has been admitted and its total-elapsed clock is
+#: already running, even though no stage has reported yet.
+ACTIVE_STATUSES = (STATUS_STARTING, STATUS_RUNNING, STATUS_CANCELLING)
 
 #: The three states in which the figures are frozen and must never advance again.
 TERMINAL_STATUSES = (STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED)
@@ -124,7 +127,6 @@ PANEL_STATUSES = (STATUS_IDLE,) + ACTIVE_STATUSES + TERMINAL_STATUSES
 STATUS_LABELS: Mapping[str, str] = {
     STATUS_IDLE: "Idle",
     STATUS_STARTING: "Starting",
-    STATUS_QUEUED: "Queued",
     STATUS_RUNNING: "Running",
     STATUS_CANCELLING: "Cancelling",
     STATUS_COMPLETED: "Completed",
@@ -138,7 +140,6 @@ STATUS_LABELS: Mapping[str, str] = {
 _STATUS_TONES: Mapping[str, str] = {
     STATUS_IDLE: "#8b949e",          # grey  -- nothing to report, which is not a fault
     STATUS_STARTING: "#2f81f7",      # blue  -- accepted, work about to begin
-    STATUS_QUEUED: "#d29922",        # amber -- accepted but waiting on another render
     STATUS_RUNNING: "#2f81f7",       # blue  -- genuinely running
     STATUS_CANCELLING: "#d29922",    # amber -- winding down, not yet stopped
     STATUS_COMPLETED: "#2ea043",     # green -- a terminal success
@@ -226,7 +227,15 @@ def phase_label(phase: Optional[str]) -> str:
 #: Detail lines for the states that have no measurement of their own to describe.
 DETAIL_IDLE = "No render running."
 DETAIL_STARTING = "Preparing to render."
-DETAIL_QUEUED = "Waiting for another render to finish."
+
+#: [FORK] R2/F2: the words for a cancellation that has been REQUESTED but not yet completed.
+#
+# The chip already distinguishes the two states (`Cancelling` against the terminal `Cancelled`),
+# and R2 asks for the distinction to be unmistakable rather than merely available -- so the detail
+# line says which of the two it is, in the operator's own terms. It is a default and never an
+# override: a caller that has a real phase to describe keeps describing it, because "stopping after
+# the current step" is more useful when the operator can also see WHICH step that is.
+DETAIL_CANCELLING = "Cancellation requested — stopping after the current step."
 
 
 def _usable_count(value) -> Optional[int]:
@@ -511,10 +520,15 @@ def activity_html(state: RenderActivityState) -> str:
 
     if status == STATUS_IDLE:
         detail = DETAIL_IDLE
-    elif status == STATUS_QUEUED:
-        detail = DETAIL_QUEUED
     else:
-        detail = _detail_text(state) or (DETAIL_STARTING if status == STATUS_STARTING else "")
+        detail = _detail_text(state)
+        if not detail and status == STATUS_STARTING:
+            detail = DETAIL_STARTING
+        # [FORK] R2/F2: `Cancelling` with nothing else to say states that the cancellation has been
+        # REQUESTED and not yet completed. A caller that supplied a detail keeps it -- the phase
+        # that is winding down is the more useful thing to read, and the chip carries the state.
+        if not detail and status == STATUS_CANCELLING:
+            detail = DETAIL_CANCELLING
 
     head = ['<div class="bs-render-head">', _chip(status)]
     cand = _measured_position(state.candidate, state.candidate_total)
@@ -575,7 +589,7 @@ def activity_html(state: RenderActivityState) -> str:
     # The age of the last measurement, reported SEPARATELY from elapsed time and with no verdict
     # attached. A long gap during Stage 5 is normal -- a single source can take minutes -- so this
     # says how long it has been and deliberately does not say that anything is wrong.
-    if state.update_ms is not None and not terminal and status not in (STATUS_IDLE, STATUS_QUEUED):
+    if state.update_ms is not None and not terminal and status != STATUS_IDLE:
         foot.append('last update <span class="bs-cut-update-elapsed">%s</span> ago'
                     % _html.escape(format_elapsed(_ms(state.update_ms))))
     if foot:
