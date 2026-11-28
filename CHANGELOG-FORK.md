@@ -20,6 +20,52 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### Released — 2026-11-29 (UX-RENDER-ACTIVITY V1 + R2 merged and installed as `eecce21e`)
+
+PR #117 (head `fd49eb99`) merged into `main` as the ordinary two-parent merge commit
+**`eecce21e`**, and installed as the current production release. The merged tree is `94701224` —
+**byte-for-byte the tree the owner tested**, because a merge commit's tree is the merge result and
+this one equalled the candidate exactly, so no unreviewed source entered `main`.
+
+The owner completed the attended playtest on build `fd49eb99` with **8 / 8 checks passing**: the
+activity panel's appearance, the live elapsed timers and animation, the render control interlocks,
+the competing-render refusal from another browser tab, the `Cancelling` presentation, safe
+termination and control restoration, Variant Lab batch activity, and a successful and playable
+rendered video. Checks 4 and 5 are the two R2 added — the first is the disposition the owner
+rejected in V1, and the second is the state V1 could not show at all without resetting the clock.
+
+The playtest ran against an isolated candidate instance carrying two **launcher-only** injected
+delays (`UXRA_SLOW_STAGE5=8`, `UXRA_CANCEL_LINGER=4`) so that a silent Stage-5 interval and a
+sub-second stop were long enough to observe. Neither reaches production, and that is structural
+rather than configured: the string `UXRA_` does not occur anywhere in the released tree, so the
+shipped code cannot read either name. Verified absent from the process, user and machine
+environments as well.
+
+Installed by fast-forwarding `runtime/digitalunion-main` from `4f247fb7` to `eecce21e`. Verified
+unchanged across the install: preferences (`sha256 624181BB…`, all nine saved folders and the
+`suffix` collision policy), the Video Review journal and snapshot (`30A07CD1…`, `E68074458…`),
+10 rendered outputs, the 8.86 GiB portable runtime (`python.exe` `EF8F5102…`, `ffmpeg.exe`
+`1326DDE4…`), and **both** analysis caches — 14 235 local and 11 798 shared records, none added
+and none removed. The served GUI reports build `eecce21e` with no `(modified)` suffix, an **Idle**
+activity panel reading *"No render running."* over seven grey stage pills and no progress bar, a
+static `ELAPSED 00:00`, Create Music Video correctly disabled behind the unconfirmed source gate,
+and Music Playlist available with the repeat control relabelling to **Repeat Playlist**. No render
+was started in production.
+
+Limitations accepted by the owner for this release: **no ETA, no whole-render percentage and no
+processing speed** — the completed-stage figure is a count and is labelled as one; a greyed-out
+control is a courtesy and **not** a security or concurrency boundary, the server refusing on its
+own; **reloading the page mid-render does not cancel the render** (the render continues, the lock
+stays held, and the reloaded page legitimately clears the source confirmation); and the desktop
+notification was **not** observed in a browser, because Chrome had not been granted notification
+permission in that profile and the setting was deliberately not changed — "exactly one per batch"
+remains covered by the suite against the real batch code rather than by observation.
+
+Gate evidence: the whole suite measured **11 994 passed / 28 skipped** (exit 0) on the accepted
+tree. The run began after the last tracked-file write and finished before the install, and the
+candidate worktree was clean at `fd49eb99` throughout, so the suite's subject was the released
+tree itself.
+
 ### Changed — 2026-11-28 (UX-RENDER-ACTIVITY R2: a competing render is REFUSED, not postponed)
 
 **Source implemented and tested. NOT merged, NOT installed, NOT owner accepted.**

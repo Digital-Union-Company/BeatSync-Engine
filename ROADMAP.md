@@ -2441,7 +2441,39 @@ stale-input, duplicate-click, no-event interval and exception regressions.
 
 ---
 
-#### UX-RENDER-ACTIVITY — a long render looks active, and the render controls interlock · **V1 + R2 SOURCE IMPLEMENTED AND TESTED, NOT MERGED OR INSTALLED**
+#### UX-RENDER-ACTIVITY — a long render looks active, and the render controls interlock · **V1 + R2 MERGED, INSTALLED, GUI SMOKE PASS AND OWNER ACCEPTED (PR #117, production release `eecce21e`)**
+
+> **Release status, 2026-11-29 — authoritative for UX-RENDER-ACTIVITY.** V1, including its R2
+> final hardening pass, is **MERGED** (PR #117, head `fd49eb99`, merged into `main` as the ordinary
+> two-parent merge commit **`eecce21e`**), **INSTALLED** as the current verified production
+> release, **GUI SMOKE PASS**, and **OWNER ACCEPTED**.
+>
+> The owner completed the attended playtest on build `fd49eb99` with **8 / 8 checks passing** —
+> activity panel appearance, live elapsed timers and animation, render control interlocks, the
+> competing-render refusal from another browser tab, the `Cancelling` presentation, safe
+> termination and control restoration, Variant Lab batch activity, and a successful and playable
+> rendered video. Checks 4 and 5 are precisely what R2 added: the first is the disposition the
+> owner **rejected** in V1, and the second is the state V1 could not show at all without resetting
+> the clock.
+>
+> The merged tree is **`94701224`**, byte-for-byte the tree the owner tested, so no unreviewed
+> source entered `main`. The whole suite measured **11 994 passed / 28 skipped** on that tree. The
+> production checkout `I:\GITHUB\BeatSync-Engine` was fast-forwarded on `runtime/digitalunion-main`
+> from `4f247fb7` to `eecce21e`, and the served build reports `eecce21e` with no `(modified)`
+> suffix. Preferences and all nine saved folders, the `suffix` collision policy, the Video Review
+> journal and snapshot, 10 rendered outputs, the portable runtime and **both** analysis caches
+> (14 235 local records, 11 798 shared) were verified unchanged across the install, by hash where
+> hashing was meaningful. No render was started in production.
+>
+> **The playtest's two injected delays are launcher-only and cannot reach production.** The
+> candidate instance ran with `UXRA_SLOW_STAGE5=8` and `UXRA_CANCEL_LINGER=4` so a silent Stage-5
+> interval and a sub-second stop were observable at all. This is structural, not configuration:
+> the string `UXRA_` occurs **nowhere** in the released tree, so the shipped code cannot read
+> either name — and both were separately verified absent from the process, user and machine
+> environments.
+>
+> The dated status blocks below are preserved as the historical record of what was true on their
+> own dates, including the pre-merge "not merged, not installed" wording.
 
 > **R2 (2026-11-28), and it overturned one of V1's own measurements.** The owner rejected V1's
 > disposition of the cross-session case — *"a cross-session render request can wait in the Gradio
@@ -2524,8 +2556,17 @@ leaves its panel reading `Running` in that browser page until it is replaced; th
 queued render is reported, not refused; and reduced motion was verified by stylesheet inspection
 rather than by emulation.
 
-**Status (2026-11-28):** **SOURCE IMPLEMENTED AND TESTED. NOT MERGED, NOT INSTALLED, NOT OWNER
-ACCEPTED.** This roadmap entry does not authorise a merge, a deployment or any production change.
+**Status (2026-11-28, superseded — preserved as the historical record of what was true on its own
+date):** **SOURCE IMPLEMENTED AND TESTED. NOT MERGED, NOT INSTALLED, NOT OWNER ACCEPTED.** This
+roadmap entry does not authorise a merge, a deployment or any production change.
+
+**Status (2026-11-29, current):** **MERGED (PR #117, `eecce21e`), INSTALLED, GUI SMOKE PASS, OWNER
+ACCEPTED 8 / 8.** See the release-status block at the head of this section, which is authoritative.
+The V1 "deliberately NOT done" list above is **partly superseded by R2**: the `Cancelling` chip is
+no longer one pipeline frame behind (measured 84 ms), and the cross-session render is **refused**
+rather than queued. What remains open from it is unchanged and accepted: an abandoned render leaves
+its panel reading `Running` in that browser page until it is replaced, and reduced motion was
+verified by stylesheet inspection rather than by emulation.
 
 ---
 
@@ -2562,6 +2603,7 @@ merged nor shipped), and **planned** (agreed, not written).
 | **R17** — Chrome / Windows notifications on long-job completion | **R17-A MERGED, INSTALLED, GUI SMOKE PASS AND OWNER ACCEPTED · R17-B STILL RESEARCH ONLY** (owner idea 2026-11-04, scope accepted 2026-11-12). **R17-A shipped in PR #112** (head `b8bc3895`, merged 2026-11-26 as **`2194325e`**, the current verified production release), carrying the R2 review remediation, the R3 diagnostics fix and the R4 Variant-Lab producer fix. Opt-in Settings toggle OFF by default plus explicit Chrome permission and a test notification. One truthful success/partial/failure/cancelled desktop alert per terminal Raw Cutter, render, Stage-5 or other long job when an authorised BeatSync page remains open; background tab supported, no duplicate alerts, no paths in notification text. Closed-page delivery is separate optional **R17-B research** (service worker / Push), still NOT promised and still unstarted — **no service worker, Push server, daemon, background poller or extension is authorised**, and R17-A having shipped authorises none. What remains unverified at runtime is listed in the R17 section above: an OS-visible Windows toast (granting Chrome's per-origin permission is a human action the automation cannot reach) and a genuinely backgrounded tab |
 | **UX Refresh** — seven workflow-named tabs, Media Library, Settings, truthful Creative Profile, Output Video Profiles, soft audio edges | **MERGED AND DEPLOYED** (PR #78, main `d98fb55a`) — branch `feat/fun-ux-refresh-r8`. Whole suite green at every commit; FFprobe-verified across 4 profiles × 5 source shapes; cache clearing, collision suffixing, preference persistence and the Media Library source all exercised in the running GUI. Owner-tested and **accepted**. **Not independently reviewed.** Its `R8-UX-REFRESH` identifier is unrelated to roadmap item R8 below |
 | **UX follow-ups** — zero-Keep all-Discard, Browse alignment, Prepare & Verify activity | **ALL THREE SOURCE IMPLEMENTED** in draft PRs **#108** (`3de9ea7d`), **#109** (`e396e4d`, review finding corrected), **#110** (`dda8bd43`). **COMBINED SOURCE PASS** (11,066 passed / 28 skipped), **FOCUSED REVIEW PASS** (865 passed / 1 skipped), **ISOLATED GUI SMOKE PASS** (synthetic media; unpublished `ee92521d`), **500PX VIEWPORT VERIFIED** on 10/12 rows (2 inferred). **NOT MERGED / INSTALLED / OWNER-ACCEPTED**. Product priority order unchanged |
+| **UX-RENDER-ACTIVITY** — a long render looks active, and the render controls interlock | **V1 + R2 MERGED, INSTALLED, GUI SMOKE PASS AND OWNER ACCEPTED** — PR #117 (head `fd49eb99`) merged into `main` as the ordinary two-parent merge commit `eecce21e` and installed as the production release on 2026-11-29. The merged tree `94701224` **equals the tested candidate tree exactly**, and the whole suite measured **11 994 passed / 28 skipped** on it. Owner's attended playtest **8 / 8**: panel appearance, live elapsed timers and animation, control interlocks, the competing-render refusal from a second browser tab, the `Cancelling` presentation, safe termination and control restoration, Variant Lab batch activity, and a playable rendered video. **R2 overturned one of V1's own measurements** — re-measured in the real app over HTTP rather than in a standalone probe, a competing render was **14 admitted / 0 refused** across seven overlap cases, including a duplicate click in the *same* session (V1's "same-session duplicate is discarded" was a browser-side `trigger_mode: "once"` effect, never an admission property); the shared render concurrency group is removed so both registrations reach `_RENDER_LOCK`, which refuses in 2.6 ms, and `RENDER_CONCURRENCY_ID` plus the now-unreachable `Queued` state are deleted rather than left behind. R2 also made `Cancelling` prompt (84 ms, tokens and elapsed readings preserved) and gave the Variant Lab batch terminal its own recorded counts. **No poll, timer, coordinator, worker or endpoint was added anywhere**, and `process_video`'s 3-value contract and inner pipeline are untouched. Production install verified non-destructive by hash: preferences and nine saved folders, the `suffix` collision policy, the Video Review journal and snapshot, 10 rendered outputs, the portable runtime and **both** analysis caches (14 235 local, 11 798 shared) unchanged; served build reports `eecce21e` with no `(modified)` suffix; no production render started. The playtest's two injected delays (`UXRA_SLOW_STAGE5`, `UXRA_CANCEL_LINGER`) are **launcher-only and structurally unreachable** — `UXRA_` occurs nowhere in the released tree. Open and accepted: **no ETA, no whole-render percentage, no processing speed** (the stage figure is a count, labelled as one); a greyed-out control is a courtesy, **not** a security or concurrency boundary; a page reload mid-render does not cancel it; an abandoned render leaves its panel reading `Running` in that page until replaced; reduced motion verified by stylesheet inspection, not emulation; and the desktop notification was **not** observed in a browser (permission not granted in that profile, deliberately unchanged) and rests on the suite instead |
 | **R8** — Smart Audio Cut (ASR + classification) | **EXPERIMENTAL, DEFERRED** — still not planned for implementation. R7 adds no transcription and no classifier, so nothing here has started. **Unrelated to the `R8-UX-REFRESH` task identifier** used by the UX Refresh row above; the two collided by accident |
 | **R9** — Audio Layers usability and tutorial | **PARTLY IMPLEMENTED** — R7.1's optional Comfort Mix (Auto Balance + music return) and R7.3's overflow policy are both merged and deployed; the documentation half is unstarted. **Auto Repeat to Fit** is the next Audio Layers-adjacent item |
 | **R2** — Transition Detection + Edge Cleaner | **DEFERRED** — measured as unreliable on real footage; no detector exists, and it does not block R4 |
