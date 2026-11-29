@@ -519,3 +519,39 @@ Load-bearing test detail, because this is where a future change would go wrong q
   `tests/test_smart_mix.py` are **unchanged** — they are independent regression controls for the
   placement algorithms, the duck model, the frozen Nero ladder and the occupancy policy. E2 changes
   which *values* reach those planners, never how they behave given a value.
+
+
+## R2 — the mixed master's own write boundary
+
+[FORK] Auto Repeat to Fit R2 / F2. The mixed master is a full-length PCM write, and before R2 it
+had **no capacity and no format gate on any path** — including the plain 1× Audio Layers render,
+which is the oldest of the four shapes. `build_mixed_master` now calls `mixdown_capacity` before
+`master_path_for`, and the placement is deliberate:
+
+- **after planning**, because a plan that cannot be made is a refusal that costs nothing, and
+  reporting a disk problem for a render that was never going to produce a master would be
+  misleading. A test pins that a plan failure surfaces even when the free space is set impossibly
+  low;
+- **after `measure_balance`**, which writes nothing;
+- **before the write**, which is what makes it a gate rather than a post-mortem.
+
+This is also the **recheck at the later expensive phase**: the repeat gate ran before the
+concatenation, the volume has been written to since, and a figure measured then was never a
+reservation for now.
+
+The requirement is one soundtrack-length artifact, which is why `MIXDOWN_WORDING` names no repeat
+count at all. Classification reuses the existing handlers rather than inventing a new one:
+`AudioMixPlanError` → `SHARED_FATAL` for the format ceiling (a fact about the request, frozen for
+the batch) and the new `AudioMixCapacityError` → the pre-existing `except AudioMixError` →
+`UNKNOWN_FATAL` for space (one volume at one instant). `AudioMixCapacityError` is deliberately not
+an `AudioMixExecutionError`: nothing executed.
+
+Cleanup widened to `except BaseException` for the same reason both `music_repeater` phases did —
+R1A's two clauses covered only the two failures they anticipated, and anything else left a stray
+partial WAV in `session_dir`. The exception is re-raised unchanged, which is all those two clauses
+were protecting.
+
+**Harness note.** `tests/test_audio_mixdown.py`'s `_EXTRACTED` tuple IS the contract: adding the
+guard without adding `mixdown_capacity`, `free_space`, `_refuse_for_capacity` and
+`AudioMixCapacityError` to it made every `build_mixed_master` test in two suites fail at once with
+a `NameError`. A guard the harness cannot reach is a guard nothing tests.

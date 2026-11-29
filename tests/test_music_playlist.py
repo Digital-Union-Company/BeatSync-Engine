@@ -45,6 +45,7 @@ from conftest import submitted_parameters
 from beatsync_fork import desktop_folders as fork_folders
 from beatsync_fork import music_playlist as P
 from beatsync_fork import music_repeat as fork_music_repeat
+from beatsync_fork import auto_repeat as fork_auto_repeat
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SRC = os.path.join(_REPO_ROOT, "src")
@@ -1376,19 +1377,63 @@ def test_neither_r10_module_LEARNED_about_a_playlist():
     audio file you were given", which is exactly what makes Repeat Playlist fall out of them
     unchanged.
 
-    Asserted over the **executable** source, docstrings stripped, because `music_repeat`'s own prose
-    legitimately explains that its caller may label the line *Repeat Playlist* -- and an explanation
-    of what a caller does must never read as the module doing it. `music_repeater` is unchanged
-    outright, docstrings included.
+    Asserted over the **code only** -- docstrings and comments stripped -- because both modules'
+    prose legitimately explains that their *caller* may be a playlist render, and an explanation of
+    what a caller does must never read as the module doing it. `music_repeat` was already tested
+    this way for exactly that reason.
+
+    [FORK] Auto Repeat to Fit R2 / F1 extended the same treatment to `music_repeater`, whose
+    comments now have to explain why the shared capacity calculator it imports lives in
+    `audio_master` rather than in `music_playlist`. That explanation is the invariant being
+    *defended*, so a guard that failed on it was testing prose rather than behaviour. What the
+    guard still catches is the whole surface that matters: an import, an identifier, a parameter, a
+    call. `test_the_wording_parameter_carries_no_arithmetic` below pins the one thing the stripped
+    comments could otherwise have hidden.
     """
-    repeat_code = _executable_source(os.path.join(_SRC, "beatsync_fork", "music_repeat.py"))
-    for forbidden in ("playlist", "Playlist", "music_source", "music_playlist",
-                      "fork_playlist"):
-        assert forbidden not in repeat_code, f"music_repeat.py DOES {forbidden}"
-    with open(_REPEATER, "r", encoding="utf-8") as handle:
-        repeater = handle.read()
-    for forbidden in ("playlist", "Playlist", "music_source"):
-        assert forbidden not in repeater, f"music_repeater.py mentions {forbidden}"
+    for label, path in (("music_repeat.py", os.path.join(_SRC, "beatsync_fork",
+                                                         "music_repeat.py")),
+                        ("music_repeater.py", _REPEATER)):
+        code = _executable_source(path)
+        for word in ("playlist", "Playlist", "music_source", "music_playlist", "fork_playlist"):
+            assert word not in code, f"{label} DOES {word}"
+
+
+def test_the_wording_parameter_carries_no_arithmetic():
+    """What reaches R10 from the manual/automatic distinction is prose, and prose only.
+
+    [FORK] Auto Repeat to Fit R2 / F1. R10 now takes a `CapacityWording`, and the risk that
+    creates is that it quietly becomes a *mode* — a different figure for a different caller, which
+    is exactly the "second capacity calculator" the task forbids. Two halves:
+
+    * **structurally**, `repeat_capacity`'s requirement is computed without `wording` in scope of
+      the call, and the only figure it ever checks is that requirement's own `bytes_needed`;
+    * **behaviourally**, on the shared calculator itself: the same requirement under two wordings
+      whose every sentence differs yields the same bytes and a different message. Driven on the
+      pure module because `music_repeater` imports the portable runtime and cannot be imported
+      here.
+    """
+    code = _code(_REPEATER, "repeat_capacity")
+    requirement_call = next(ast.unparse(node) for node in ast.walk(ast.parse(code))
+                            if isinstance(node, ast.Call)
+                            and ast.unparse(node.func).endswith("repeat_stage_requirement"))
+    assert "wording" not in requirement_call, requirement_call
+    assert code.count("peak_bytes=") == 2                       # the no-op gate, and the real one
+    assert "peak_bytes=requirement.bytes_needed" in code
+    assert "peak_bytes=0" in code
+
+    requirement = P.repeat_stage_requirement(30.0, 4, cycle_written=True, mixed_master=True)
+    messages = set()
+    for wording in (P.REPEAT_WORDING, fork_auto_repeat.AUTO_REPEAT_WORDING):
+        verdict = P.capacity_verdict(
+            30.0, 4, free_bytes=1, min_free_bytes=0, guaranteed=True,
+            peak_bytes=requirement.bytes_needed,
+            wording=P.stage_wording(wording, requirement))
+        assert verdict.reason == P.REFUSAL_SPACE
+        assert verdict.peak_bytes == requirement.bytes_needed == 8 * P.master_bytes(30.0)
+        messages.add(verdict.message)
+    assert len(messages) == 2                                   # ...so the equality is not vacuous
+    manual = next(m for m in messages if "Lower the repeat count" in m)
+    assert "Lower the repeat count" not in (messages - {manual}).pop()
 
 
 def test_the_repeat_line_names_the_control_the_operator_actually_USED():
@@ -1917,7 +1962,7 @@ def test_the_pure_module_has_exactly_one_reader_of_its_bus_key():
 # ===========================================================================
 
 
-def test_the_pure_module_imports_nothing_but_the_stdlib_and_two_siblings():
+def test_the_pure_module_imports_nothing_but_the_stdlib_and_three_siblings():
     """`beatsync_fork` is stdlib-only by rule. The two siblings are reused so there is a single
     clock formatter, a single ordering key and a single repeat normaliser rather than duplicates
     that can disagree. (The package-wide guard in `test_no_runtime_dependency.py` enforces the rule
@@ -1929,7 +1974,19 @@ def test_the_pure_module_imports_nothing_but_the_stdlib_and_two_siblings():
         elif isinstance(node, ast.ImportFrom) and node.module:
             modules.add(node.module)
     assert modules == {"__future__", "os", "random", "dataclasses", "typing",
+                       "beatsync_fork", "beatsync_fork.audio_master",
                        "beatsync_fork.audio_mix", "beatsync_fork.music_repeat"}, modules
+    # [FORK] Auto Repeat to Fit R2 / F1: `audio_master` is the third sibling, and it is itself
+    # stdlib-plus-two-siblings. Asserted here rather than taken on trust, because the whole point
+    # of moving the calculator there was that three runtime modules may import it.
+    master = set()
+    for node in ast.walk(_tree(os.path.join(_SRC, "beatsync_fork", "audio_master.py"))):
+        if isinstance(node, ast.Import):
+            master.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            master.add(node.module)
+    assert master == {"__future__", "dataclasses", "typing",
+                      "beatsync_fork.audio_mix", "beatsync_fork.music_repeat"}, master
 
 
 def test_the_pure_module_touches_no_filesystem_and_reads_no_clock():
@@ -2049,3 +2106,103 @@ def test_the_playlist_takes_no_render_mutex_and_starts_no_lifecycle():
                           "process_video", "analyze_beats_auto", "create_music_video",
                           "resolve_for_render"):
             assert forbidden not in rendered, f"{handler} mentions {forbidden}"
+
+
+# ===========================================================================
+# 13. AUTO REPEAT TO FIT R2 — the playlist repeat gate's two corrections
+# ===========================================================================
+
+
+@pytest.fixture(scope="module")
+def playlist_gate():
+    """`playlist_repeat_capacity` and `free_space`, executed out of the real builder source.
+
+    The builder imports `ffmpeg_processing` and so cannot be imported here; these two functions
+    depend on nothing but `shutil` and the pure calculator, which is exactly why they were
+    separated out in the first place.
+    """
+    import shutil                                                   # noqa: PLC0415
+    import types                                                    # noqa: PLC0415
+    wanted = [_func(_BUILDER, name) for name in ("free_space", "playlist_repeat_capacity")]
+    namespace = {
+        "shutil": shutil,
+        "fork_playlist": P,
+        "MIN_FREE_SCRATCH_BYTES": P.MIN_FREE_SCRATCH_BYTES,
+    }
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), _BUILDER, "exec"),  # noqa: S102
+         namespace)
+    return types.SimpleNamespace(**namespace)
+
+
+def test_r2_the_playlist_gate_no_longer_demands_space_for_a_master_already_on_disk(
+        playlist_gate, tmp_path):
+    """[R2 / F1] R16's gate compared `repeat_peak_bytes` — **occupancy** — against free space.
+
+    That figure counts the joined playlist master, which is already written by the time this gate
+    runs, and therefore already excluded from the free space it is compared against. The gate
+    demanded `(N + 2) x cycle` where only `(N + 1)` remained to be written: one whole cycle too
+    much, which could refuse a render that would have fitted.
+    """
+    cycle, repeat = 30.0, 4
+    one = P.master_bytes(cycle)
+    verdict = playlist_gate.playlist_repeat_capacity(
+        cycle, repeat, str(tmp_path), free_bytes=10 ** 12)
+    assert verdict.peak_bytes == one * (repeat + 1)
+    assert verdict.peak_bytes == P.repeat_peak_bytes(cycle, repeat) - one, \
+        "the occupancy figure R16 used is exactly one cycle larger"
+    assert verdict.guaranteed
+
+
+def test_r2_the_playlist_gate_counts_the_mixed_master_when_one_will_follow(
+        playlist_gate, tmp_path):
+    """[R2 / F1] The other direction. With voice selected a second full-length master is built and
+    coexists with the repeated one, so the requirement is `2N` rather than `N + 1`. R16 counted
+    only the concatenate moment, so with Audio Layers active the gate UNDER-demanded — which is
+    how a check passes and the write then fails.
+    """
+    cycle, repeat = 30.0, 4
+    one = P.master_bytes(cycle)
+    plain = playlist_gate.playlist_repeat_capacity(
+        cycle, repeat, str(tmp_path), free_bytes=10 ** 12)
+    mixed = playlist_gate.playlist_repeat_capacity(
+        cycle, repeat, str(tmp_path), free_bytes=10 ** 12, mixed_master=True)
+    assert plain.peak_bytes == one * (repeat + 1)
+    assert mixed.peak_bytes == one * 2 * repeat
+    assert mixed.peak_bytes > plain.peak_bytes
+    assert mixed.peak_bytes > P.repeat_peak_bytes(cycle, repeat), \
+        "R16's own figure was smaller than what an Audio Layers render actually needs"
+
+
+def test_r2_the_playlist_gate_defaults_to_asking_r16s_own_question(playlist_gate, tmp_path):
+    """`mixed_master` defaults to `False`, so a caller that does not say keeps the
+    concatenate-only question — narrowed by the double-count fix and widened by nothing."""
+    import inspect                                                  # noqa: PLC0415
+    signature = inspect.signature(playlist_gate.playlist_repeat_capacity)
+    assert signature.parameters["mixed_master"].default is False
+
+
+def test_r2_the_playlist_gate_names_what_its_figure_counted(playlist_gate, tmp_path):
+    """The sentence and the arithmetic are produced together, so they cannot drift apart. R16's
+    default sentence named three artifacts "all exist at once"; this figure counts what is still
+    to be written, and says so."""
+    refused = playlist_gate.playlist_repeat_capacity(
+        30.0, 4, str(tmp_path), free_bytes=1, mixed_master=True)
+    assert refused.reason == P.REFUSAL_SPACE
+    assert "the repeated master and the mixed voice master both have to be written" in \
+        refused.message
+    # the playlist's own control name survives, because this gate IS the playlist's
+    assert "Repeat Playlist 4x" in refused.message
+    assert "shorten the playlist" in refused.message
+
+
+def test_r2_the_gui_tells_the_playlist_gate_whether_a_mixdown_will_follow():
+    """The flag is read from `prepared_voices` — a decided fact at that point in the render body —
+    and not from a Smart Mix setting that may still resolve to zero placements."""
+    body = _body(_GUI, "_process_video_impl")
+    assert "mixed_master=bool(prepared_voices)" in body
+    # the split stops at the inner `bool(...)`'s own closing paren, so match the prefix
+    call = body.split("playlist_repeat_capacity(")[1].split(")")[0]
+    assert "mixed_master=bool(prepared_voices" in call
+    # ...and the voice selection really is resolved before the gate reads it
+    assert body.index("prepared_voices = audio_mixdown.prepare_voice_inputs") < \
+        body.index("playlist_repeat_capacity(")

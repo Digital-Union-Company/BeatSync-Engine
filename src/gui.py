@@ -3449,16 +3449,23 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
             # wrote 10.4 GB past the 3.9 GB one-WAV ceiling, and failed only on R10's own duration
             # check *after* the write. Refusing here costs nothing; refusing there costs the write.
             #
-            # It is deliberately scoped to the playlist path. Single Track and Repeat Music keep
-            # exactly the behaviour they had -- the task's explicit instruction -- so a 30x
-            # single-track render of a very long song is unchanged, including its pre-existing
-            # exposure to the same ceiling, which is recorded as a known limitation rather than
-            # fixed here under a playlist heading.
+            # It was deliberately scoped to the playlist path in R16: Single Track and Repeat Music
+            # kept exactly the behaviour they had -- that task's explicit instruction -- so a 30x
+            # single-track render of a very long song was unchanged, including its pre-existing
+            # exposure to the same ceiling, recorded as a known limitation rather than fixed under
+            # a playlist heading. [FORK] Auto Repeat to Fit R2 / F1 is the task permitted to close
+            # it, and does so in `music_repeater` itself, at the write boundaries every shape
+            # passes through -- so this gate is no longer the only one, merely the earliest.
+            #
+            # [FORK] Auto Repeat to Fit R2 / F1: `mixed_master` is what makes this figure honest
+            # for an Audio Layers render. R16 counted only the concatenate moment, so with voice
+            # selected the gate under-demanded by a whole full-length master.
             if music_repeat > 1:
                 try:
                     music_playlist_builder.raise_for_capacity(
                         music_playlist_builder.playlist_repeat_capacity(
-                            prepared_playlist.total_seconds, music_repeat, session_dir))
+                            prepared_playlist.total_seconds, music_repeat, session_dir,
+                            mixed_master=bool(prepared_voices)))
                 except music_playlist_builder.PlaylistInputError as exc:
                     # A fact about what was REQUESTED -- the repeat count and the playlist are both
                     # batch-frozen, so every candidate would hit it identically.
@@ -3529,13 +3536,28 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
                     message="Repeat Music to Fit: measuring one repetition",
                     data={"phase": "auto_repeat"}))
             try:
+                # [FORK] Auto Repeat to Fit R2 / F2: `estimated_seconds` is what arms the gate on
+                # the FIRST PCM write. It is the analysed duration of the very audio file about to
+                # be decoded -- a good estimate, and still an estimate, which is why the verdict it
+                # produces says "about". Omitting it would leave this write exactly as unguarded as
+                # it was in V1.
                 auto_repeat_cycle = music_repeater.prepare_cycle(
-                    local_audio_path, session_dir, lifecycle=lifecycle)
+                    local_audio_path, session_dir, lifecycle=lifecycle,
+                    estimated_seconds=float(beat_info.get('audio_duration') or 0.0))
+            except music_repeater.MusicRepeatRequestError as exc:
+                # SHARED_FATAL. The WAV format ceiling is a fact about the music file itself, which
+                # is frozen for a whole batch, so every candidate would hit it identically -- the
+                # same split R16 makes for a playlist. Ordered BEFORE the base clause below, which
+                # would otherwise swallow it: it is a subclass, deliberately, so that a caller which
+                # has not learned the distinction keeps the conservative classification.
+                session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.SHARED_FATAL
+                return None, f'❌ Repeat Music to Fit: {exc}', session_state
             except music_repeater.MusicRepeatError as exc:
                 # UNKNOWN_FATAL and fail-closed, for exactly R10's reason: a decode failure on
                 # this render's OWN generated artifact is indistinguishable here from a broken
                 # binary or a full disk, and this repository has no structured FFmpeg diagnostic
-                # classification able to tell them apart.
+                # classification able to tell them apart. A capacity refusal on one volume at one
+                # instant lands here too, and fail-closed is right for it as well.
                 session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.UNKNOWN_FATAL
                 return None, f'❌ Repeat Music to Fit: {exc}', session_state
 
@@ -3599,8 +3621,7 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
             auto_repeat_capacity = fork_auto_repeat.capacity_for(
                 auto_repeat_resolution,
                 free_bytes=music_playlist_builder.free_space(session_dir),
-                min_free_bytes=music_playlist_builder.MIN_FREE_SCRATCH_BYTES,
-                playlist=bool(playlist_master_path))
+                min_free_bytes=music_playlist_builder.MIN_FREE_SCRATCH_BYTES)
             if not auto_repeat_capacity.ok:
                 # The same split R16 makes, and for the same batch semantics: a FORMAT refusal is a
                 # fact about what was asked for, and every placement input is batch-frozen, so
@@ -3661,16 +3682,59 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
                 # `RepeatedMusic`, the same extension, the same logging, the same events, the same
                 # classification. Which also means `repeated.cycle_seconds` is literally the float
                 # the resolver stamped its geometry with, not a second measurement of it.
+                #
+                # [FORK] Auto Repeat to Fit R2 / F1 + F2: both branches declare the shape they are
+                # in, so the one capacity calculator counts the right artifacts, and each declares
+                # whose refusal a refusal would be. This is where the MANUAL Single Track repeat
+                # acquires its guard: `build_repeated_music` is the manual path, and it is the call
+                # that had no capacity or format check of any kind before R2.
+                #
+                # `mixed_master` is the correction that matters. A repeat followed by an Audio
+                # Layers or Smart Mix mixdown holds a SECOND full-length master, so the requirement
+                # is 2N rather than N; counting only the concatenate moment is how a check passes
+                # and the write then fails. It is read from `prepared_voices`, which is a decided
+                # fact by this point -- never speculated from a Smart Mix setting that may still
+                # resolve to zero placements. The mixdown has its own boundary gate for that case.
+                #
+                # The label a refusal carries names the control the operator actually used, for
+                # the same reason `music_repeat.summary_line` takes one: in automatic mode the
+                # count was chosen rather than typed, and reporting it under the manual control's
+                # name would send them to a slider they did not touch.
+                _repeat_shape = dict(mixed_master=bool(prepared_voices))
+                _repeat_label = ('Repeat Music to Fit' if auto_repeat_cycle is not None
+                                 else 'Repeat Music')
                 if auto_repeat_cycle is not None:
                     repeated = music_repeater.repeat_prepared_cycle(
-                        auto_repeat_cycle, music_repeat, session_dir, lifecycle=lifecycle)
+                        auto_repeat_cycle, music_repeat, session_dir, lifecycle=lifecycle,
+                        # Automatic wording: this operator did not choose the count, so "lower the
+                        # repeat count" is advice they cannot act on.
+                        wording=fork_auto_repeat.AUTO_REPEAT_WORDING,
+                        **_repeat_shape)
+                    # [FORK] Auto Repeat to Fit R2 / F2: release the decoded cycle the moment the
+                    # concatenation has returned, rather than holding it to the `finally`. It has
+                    # answered every feasibility question it will ever be asked and the master is
+                    # written, so from here it is a full-length PCM file nothing reads -- and it
+                    # would otherwise coexist with the mixdown, which is a cycle of scratch the
+                    # requirement arithmetic above deliberately does not reserve. The `finally`
+                    # keeps its own discard as a backstop; both are best-effort and idempotent.
+                    music_repeater.discard_repeated_master(auto_repeat_cycle.path)
+                    auto_repeat_cycle = None
                 else:
                     repeated = music_repeater.build_repeated_music(
                         music_path=local_audio_path,
                         repeat=music_repeat,
                         session_dir=session_dir,
                         lifecycle=lifecycle,
+                        # The analysed duration of the file about to be decoded -- an estimate, and
+                        # the only one available before the decode exists to be measured.
+                        estimated_seconds=float(beat_info.get('audio_duration') or 0.0),
+                        **_repeat_shape,
                     )
+            except music_repeater.MusicRepeatRequestError as exc:
+                # SHARED_FATAL: the WAV format ceiling is a fact about the music file and the
+                # repeat count, both frozen for a whole batch. Ordered before the base clause.
+                session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.SHARED_FATAL
+                return None, f'❌ {_repeat_label}: {exc}', session_state
             except music_repeater.MusicRepeatError as exc:
                 # UNKNOWN_FATAL, and fail-closed on purpose. A repeat failure is a timeout, a
                 # non-zero FFmpeg, a missing/empty master or a duration mismatch on this render's
@@ -3686,7 +3750,7 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
                 # that silently ignored the request, which is precisely what Audio Layers refuses
                 # to do for voice.
                 session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.UNKNOWN_FATAL
-                return None, f'❌ Repeat Music: {exc}', session_state
+                return None, f'❌ {_repeat_label}: {exc}', session_state
             repeated_master_path = repeated.path
             # The extension is pure and returns NEW containers: `beat_info` is rebound rather than
             # mutated, so the analysis result the pipeline produced (and the process-local Stage-3

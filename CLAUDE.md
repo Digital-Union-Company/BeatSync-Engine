@@ -219,6 +219,23 @@ These apply in almost every session. Each has a scoped rule with the full contra
   and automatic mode always has voice), and **refuses** rather than lowering the count. Variant Lab
   needed no change: the declaration rides on the already-batch-frozen `voice_overflow`. →
   `.claude/rules/auto-repeat.md`
+- **And a capacity gate belongs AT the write, counting only what is still unwritten (R2).** V1 ran
+  its verdict *after* `prepare_cycle` had already decoded a full-length PCM master, so the one write
+  automatic mode makes before a count exists was unguarded — as was the **manual** Single Track
+  repeat, which R16 had deliberately left open, and the **mixed master**, which had no gate on any
+  path including a plain 1× Audio Layers render. There is now one gate at each of the four write
+  boundaries, all delegating to the single calculator, which moved to
+  `beatsync_fork/audio_master.py` — moved, not copied, re-exported, and **renamed because R10 must
+  not know a playlist exists**. The figure is the **requirement** (what is still to be written), not
+  the **occupancy** (what exists at once): free space already excludes everything on disk, so R16's
+  gate double-counted the playlist master by a whole cycle while omitting the mixed master
+  entirely — wrong in both directions at once. `capacity_for` lost its `playlist` flag because the
+  corrected figure made it change nothing. 1× is no longer an unconditional pass (the mixed master
+  is still a write), the decoded cycle is released the moment the master exists, a truncated or
+  non-canonical cycle is **refused** rather than measured, the repeated master is verified by
+  **exact sample count**, and both phases plus the mixdown clean up on *every* exception rather than
+  on two anticipated types. An **unmeasured** quantity is still never a refusal. →
+  `.claude/rules/audio-capacity.md`, `.claude/rules/auto-repeat.md`
 - **The Audio Cutter Folder Batch (R15-B) is the shipped single cut applied to many files, and
   nothing more.** `audio_cutter` is called unchanged once per source;
   `audio_batch.BatchSettings.as_settings()` returns the **exact** dict `gui._audio_settings`

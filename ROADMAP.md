@@ -2809,7 +2809,25 @@ Re-set by the owner after the V3 playtest: **practical usability first, one feat
    final **mix** at ×2.7–×2.9 the music-only loudness; the repeated playlist's order
    **A→B→C→A→B→C→A→B→C**; a 361 s clip refused with nothing rendered. **12/12 mutation
    controls caught.** Deliberately **not** part of R10 or R16, and `audio_mix.py` was not modified
-   at all. Full contract: [`.claude/rules/auto-repeat.md`](.claude/rules/auto-repeat.md).
+   at all.
+   **R2 (also source only, same branch) closed the capacity and integration gaps V1 left.** V1's
+   verdict ran *after* the first full-length PCM write; the **manual** Single Track repeat had no
+   capacity or format check at all (R16 left it open on purpose); and the **mixed master** had none
+   on any path, including a plain 1× Audio Layers render. There is now one gate at each of the four
+   write boundaries, all delegating to a single calculator that moved to
+   `beatsync_fork/audio_master.py` — renamed because R10 must not know a playlist exists. The
+   figure changed from **occupancy** to **requirement** (free space already excludes what is on
+   disk), which corrected R16's gate in *both* directions: it had double-counted the playlist
+   master by a cycle and omitted the mixed master entirely. A truncated or non-canonical cycle is
+   refused rather than measured, the repeated master is verified by exact sample count, cleanup
+   runs on every exception, and the decoded cycle is released as soon as the master exists. Also
+   verified with a real **browser playlist** auto-repeat render (1350 frames, 54.000000 s video and
+   audio, clean decode) and a real **two-candidate Variant Lab** batch (3× per candidate, one
+   terminal notification envelope, a manual slider at 7 ignored, a shared impossible placement
+   stopping the batch with one candidate not attempted). The native *Add tracks* dialog remains
+   unverified. One pre-existing, non-deterministic one-frame shortfall was observed and left open.
+   Full contract: [`.claude/rules/auto-repeat.md`](.claude/rules/auto-repeat.md) and
+   [`.claude/rules/audio-capacity.md`](.claude/rules/audio-capacity.md).
 7b. **R11 — Raw Cutter → "Review these clips".** **Merged and deployed** (PR #85, main
    `5e8a6013`), branch `feat/fun-raw-cutter-review-these-clips-r11` off `d5bc160f`: the finished
    job's exact output directory now reaches the review surface that already exists, offered at the

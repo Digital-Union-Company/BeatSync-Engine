@@ -139,9 +139,15 @@ _STDERR_TAIL = 1200
 #: Headroom demanded on top of the estimated peak before any decoding starts. Small enough to be
 #: noise on any volume a video tool is pointed at, large enough that the refusal lands before the
 #: damage rather than after it -- the same reasoning `disk_guard.MIN_FREE_EXPORT_BYTES` records,
-#: restated here rather than imported because that module is the Raw Cutter's and carries the
+#: deliberately not imported from there because that module is the Raw Cutter's and carries the
 #: cutter's whole vocabulary with it.
-MIN_FREE_SCRATCH_BYTES = 256 * 1024 * 1024
+#:
+#: [FORK] Auto Repeat to Fit R2 / F1: **one definition**, now in the pure module, for exactly the
+#: reason `MAX_MASTER_BYTES` is — R2 demands this same reserve at four write boundaries across
+#: three modules, including `music_repeater`, which must not import this runtime one. Re-exported
+#: here because this is where it was introduced and where several refusals still cite it; the
+#: number is unchanged.
+MIN_FREE_SCRATCH_BYTES = fork_playlist.MIN_FREE_SCRATCH_BYTES
 
 #: The WAV format ceiling. **One definition**, in the pure module, because R2 needs the same number
 #: for two different artifacts — the joined playlist master and the repeated master R10 builds from
@@ -857,7 +863,7 @@ def free_space(session_dir: str):
 
 
 def playlist_repeat_capacity(cycle_seconds, repeat, session_dir: str, *,
-                             free_bytes=None, ceiling_bytes=None):
+                             free_bytes=None, ceiling_bytes=None, mixed_master=False):
     """The **guaranteed** capacity verdict, from the MEASURED cycle of a master that now exists.
 
     [R2 / F3] Called after the playlist master has been built and before R10 is handed it, which
@@ -868,13 +874,32 @@ def playlist_repeat_capacity(cycle_seconds, repeat, session_dir: str, *,
 
     `free_bytes` and `ceiling_bytes` are injectable so the suite can drive both refusals with no
     real disk and no real multi-gigabyte file. Passing nothing measures the volume for real.
+
+    [FORK] Auto Repeat to Fit R2 / F1 + F2. Two corrections, in opposite directions, both from
+    replacing R16's **occupancy** figure with the **requirement** one
+    (:func:`music_playlist.repeat_stage_requirement`):
+
+    * it no longer demands space for the **playlist master**, which is already on disk at this
+      moment and is therefore already absent from the free-space measurement this is compared
+      against. R16 counted it, so the gate over-demanded one cycle;
+    * it now counts the **mixed voice master** when `mixed_master` says one will follow — a
+      full-length artifact that coexists with the repeated master it is mixed from. R16 counted
+      only the concatenate moment, so for every `N >= 2` with Audio Layers or Smart Mix active the
+      gate under-demanded, which is how a check passes and the write then fails.
+
+    `mixed_master` defaults to `False`, so a caller that does not say keeps R16's own concatenate-
+    only question — narrowed by the double-count fix and widened by nothing it did not ask for.
     """
     measured_free = free_space(session_dir) if free_bytes is None else free_bytes
+    requirement = fork_playlist.repeat_stage_requirement(
+        cycle_seconds, repeat, cycle_written=False, mixed_master=bool(mixed_master))
     return fork_playlist.capacity_verdict(
         cycle_seconds, repeat,
         free_bytes=measured_free,
         guaranteed=True,
         min_free_bytes=MIN_FREE_SCRATCH_BYTES,
+        peak_bytes=requirement.bytes_needed,
+        wording=fork_playlist.stage_wording(fork_playlist.PLAYLIST_WORDING, requirement),
         ceiling_bytes=(fork_playlist.MAX_MASTER_BYTES if ceiling_bytes is None
                        else ceiling_bytes))
 

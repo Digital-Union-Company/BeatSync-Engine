@@ -293,3 +293,57 @@ build_repeated_music(...)              = the two, in order, with the cycle disca
 asking a different question (which count is *closest*, not which is *smallest that fits*), and
 mixing the two would make Auto Repeat to Fit's promise ambiguous. There is still **no CLI flag**
 for voice, so the headless entry point has no clips to fit and its argv is untouched.
+
+
+## R2 — both phases are now guarded write boundaries
+
+[FORK] Auto Repeat to Fit R2 closed the gap R16 recorded here as "fixing it belongs in a task
+permitted to change `music_repeater.py`". **The manual Single Track repeat now has the same
+WAV-format and scratch-capacity protection the playlist has had since R16-R2**, and it has it at
+the two places that actually write:
+
+- `prepare_cycle(..., estimated_seconds=...)` → `cycle_capacity` guards the **first PCM write**.
+  The length is an *estimate* (the artifact cannot be measured before it exists), so the verdict
+  says "about" and `estimated_seconds=None` skips the gate entirely rather than inventing a number
+  to refuse on — a caller that cannot supply a length is exactly as unguarded as before and never
+  worse.
+- `repeat_prepared_cycle(...)` → `repeat_capacity` guards the **concatenation**, `guaranteed=True`,
+  from the measured cycle. Every one of the four shapes — manual or automatic, single track or
+  playlist — comes through this one gate.
+
+Both delegate to the one calculator in `beatsync_fork/audio_master.py`; see
+`.claude/rules/audio-capacity.md`, including why that module is not called `music_playlist`.
+
+### `MusicRepeatRequestError`, and why it is a subclass
+
+The WAV format ceiling is a fact about the **request** — the music file and the count, both frozen
+for a whole Variant Lab batch — so every candidate would hit it identically and `gui.py` maps it to
+`SHARED_FATAL`. Space stays `MusicRepeatError` → `UNKNOWN_FATAL`, fail-closed. It is a **subclass**
+deliberately: every pre-existing `except MusicRepeatError` still catches it, so a caller that has
+not learned the split keeps the conservative classification rather than losing the refusal. The
+`gui.py` handler is therefore ordered **before** the base clause, and a test pins that order —
+behind it, it would never run.
+
+### The artifacts are verified, not merely non-empty
+
+`getsize() > 0` accepts a decode killed part-way: the header promises samples that are not in the
+file. `_verify_cycle_geometry` refuses a cycle that is not canonical (channels / rate / width), one
+whose declared `data` size exceeds the bytes actually present (**truncation**), or one whose header
+and ffprobe disagree by more than the existing 1 ms tolerance. `_verify_repeated_frames` then checks
+the repeated master by **exact sample count** — `count × cycle_frames`, not a tolerance, the same
+rule R16's `_verify_sample_counts` states — because one dropped sample is 0.021 ms and the duration
+check would wave it through.
+
+An unreadable header is a **third answer**: `read_cycle_geometry` returns `None`, `PreparedCycle.
+frames` records 0, the exact check is skipped and the duration check stands alone exactly as it did
+before R2. An unmeasured quantity is never a refusal.
+
+### Cleanup is on EVERY exception
+
+Both phases caught only `(MusicRepeatError, RenderCancelled)`, so an `OSError` from a `getsize`, a
+`MemoryError` or any future failure type left a full-length partial PCM file in `session_dir`. Both
+now use `except BaseException: discard; raise` — re-raised unchanged, so a cancellation stays a
+cancellation and an unexpected error keeps its real classification. The old AST test pinning the
+literal handler tuple was replaced by a behavioural one that drives a real `RenderCancelled` through
+both phases and asserts the type survives **and** nothing is left behind: the tuple was the
+spelling, not the property.

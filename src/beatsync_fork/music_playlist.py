@@ -75,6 +75,46 @@ from beatsync_fork.audio_mix import format_clock, voice_order_key
 # dependency is one-way and acyclic: `music_repeat` knows nothing about a playlist, and must not,
 # because R10's cycle is whatever audio file it was handed.
 from beatsync_fork.music_repeat import MIN_REPEAT, normalize_repeat
+# [FORK] Auto Repeat to Fit R2 / F1: the canonical audio master's format, byte arithmetic, RIFF
+# geometry and capacity calculator. Every one of those was introduced HERE by R16, because the
+# joined playlist master was the first artifact that needed them -- but none of them is a playlist
+# fact, and by R2 four write boundaries in three runtime modules ask the same questions of the same
+# arithmetic. They are MOVED to `audio_master`, not copied: there is still exactly one calculator,
+# and every name this module used to own is re-exported below so no caller and no pinned message
+# changed. See `audio_master`'s own docstring for why the module had to be renamed rather than
+# merely imported from.
+from beatsync_fork import audio_master as _capacity
+from beatsync_fork.audio_master import (          # noqa: F401  (re-exported, see __all__)
+    MASTER_BYTES_PER_SECOND,
+    MAX_MASTER_BYTES,
+    MIN_FREE_SCRATCH_BYTES,
+    MIXDOWN_WORDING,
+    PLAYLIST_WORDING,
+    REFUSAL_FORMAT,
+    REFUSAL_NONE,
+    REFUSAL_SPACE,
+    REPEAT_WORDING,
+    WAV_HEADER_PROBE_BYTES,
+    CapacityVerdict,
+    CapacityWording,
+    StageRequirement,
+    WavGeometry,
+    capacity_verdict,
+    format_bytes,
+    master_bytes,
+    parse_wav_header,
+    repeat_output_bytes,
+    repeat_render_peak_bytes,
+    repeat_stage_requirement,
+    stage_wording,
+    total_seconds_for,
+)
+
+# The two totality helpers this module's own call sites use. Aliased rather than re-spelled so the
+# body below is unchanged and there is still one definition of each.
+_usable_seconds = _capacity.usable_seconds
+_usable_int = _capacity.usable_int
+_as_measured = _capacity.as_measured
 
 # ---------------------------------------------------------------------------
 # the Music Source control
@@ -102,21 +142,6 @@ SUPPORTED_TRACK_EXTENSIONS = (".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", "
 #: quietly rendering the first 200 of it would be exactly the silent omission this feature refuses
 #: everywhere else. See :func:`freeze_queue`.
 MAX_TRACKS = 200
-
-#: A WAV ``data`` chunk size is a 32-bit field, so one WAV cannot hold more than 4 GiB of samples.
-#: At the canonical 288 kB/s that is about 4.1 hours. This ceiling sits just below it: a master
-#: above it would be written with a wrapped header, every later measurement would read a wrong
-#: frame count, and the operator would get an hours-long render that desynchronises.
-#:
-#: It lives here rather than in the runtime sibling because it is **format arithmetic**, and
-#: because R16 R2 needs the same number for two different artifacts — the joined playlist master
-#: and the repeated master R10 builds from it.
-MAX_MASTER_BYTES = 3_900_000_000
-
-#: Bytes per second of the canonical soundtrack master: 48 kHz, stereo, `pcm_s24le`. The same format
-#: `music_repeater` and `audio_mixdown` already write, so no stage downstream has resampling or
-#: requantisation work to do. 48000 * 2 * 3.
-MASTER_BYTES_PER_SECOND = 288_000
 
 #: The bus key carrying what this render's soundtrack actually was. Diagnostics and reporting only:
 #: nothing in Stage 4, Stage 5, Stage 6 or any cache reads it.
@@ -233,31 +258,6 @@ class Playlist:
 
 
 EMPTY = Playlist()
-
-
-def _usable_seconds(value: Any) -> float | None:
-    """A finite, strictly positive duration, or `None` for "not a measurement"."""
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if number != number or number in (float("inf"), float("-inf")) or number <= 0.0:
-        return None
-    return number
-
-
-def _usable_int(value: Any) -> int:
-    """A non-negative whole number, or `0`. Identity fields must never raise on a stale state.
-
-    `OverflowError` is caught alongside the usual two because `int(float("inf"))` raises it and
-    neither of the others — a `gr.State` really can hold an infinity, and a totality helper that
-    raises is not one.
-    """
-    try:
-        number = int(value)
-    except (TypeError, ValueError, OverflowError):
-        return 0
-    return number if number >= 0 else 0
 
 
 def track_from_entry(entry: Any) -> PlaylistTrack | None:
@@ -575,101 +575,12 @@ def describe_identity_change(track: PlaylistTrack, size: Any, mtime_ns: Any) -> 
 
 
 # ---------------------------------------------------------------------------
-# RIFF geometry — bytes in, numbers out
-# ---------------------------------------------------------------------------
-
-#: How much of a WAV header the runtime sibling reads before giving up on finding `data`. FFmpeg
-#: writes `fmt ` and a short `LIST INFO` before it, so this is generous by three orders of
-#: magnitude; the point is only that the read is bounded and header-only.
-WAV_HEADER_PROBE_BYTES = 8192
-
-
-@dataclass(frozen=True, slots=True)
-class WavGeometry:
-    """The exact PCM geometry of one canonical WAV, from its header alone."""
-
-    channels: int
-    sample_rate: int
-    bits_per_sample: int
-    frames: int
-
-    @property
-    def seconds(self) -> float:
-        return self.frames / self.sample_rate if self.sample_rate else 0.0
-
-
-def parse_wav_header(header: Any) -> WavGeometry | None:
-    """:class:`WavGeometry` from the leading bytes of a RIFF/WAVE file, or `None`.
-
-    Why a hand-rolled chunk walk rather than :mod:`wave`: the verification this feeds is a
-    **sample-count equality** check, and it has to be able to answer "I could not measure this"
-    distinctly from "this is wrong". :mod:`wave` raises for several shapes a real FFmpeg-written
-    24-bit file can take, and an exception is the one answer that must not be read as a mismatch —
-    the same rule `frame_lock.FrameCountVerdict` records: **an unmeasured count is never a
-    refusal**. So: walk the chunks, return the geometry when `fmt ` and `data` are both present and
-    consistent, and `None` for every other shape.
-
-    Returning `None` also covers the deliberately-bounded read: if `data` has not been reached
-    within :data:`WAV_HEADER_PROBE_BYTES` the answer is "unmeasured", never "zero frames".
-    """
-    if not isinstance(header, (bytes, bytearray, memoryview)):
-        return None
-    raw = bytes(header)
-    if len(raw) < 12 or raw[0:4] != b"RIFF" or raw[8:12] != b"WAVE":
-        return None
-
-    channels = sample_rate = bits = 0
-    offset = 12
-    while offset + 8 <= len(raw):
-        chunk_id = raw[offset:offset + 4]
-        chunk_size = int.from_bytes(raw[offset + 4:offset + 8], "little")
-        body = offset + 8
-        if chunk_id == b"fmt " and chunk_size >= 16 and body + 16 <= len(raw):
-            channels = int.from_bytes(raw[body + 2:body + 4], "little")
-            sample_rate = int.from_bytes(raw[body + 4:body + 8], "little")
-            bits = int.from_bytes(raw[body + 14:body + 16], "little")
-        elif chunk_id == b"data":
-            frame_bytes = channels * (bits // 8)
-            if channels <= 0 or sample_rate <= 0 or bits <= 0 or frame_bytes <= 0:
-                return None
-            # A streamed WAV can carry 0 or 0xFFFFFFFF here, neither of which is a measurement.
-            if chunk_size <= 0 or chunk_size == 0xFFFFFFFF:
-                return None
-            return WavGeometry(channels=channels, sample_rate=sample_rate,
-                               bits_per_sample=bits, frames=chunk_size // frame_bytes)
-        # Chunks are word-aligned: an odd size is followed by one pad byte.
-        offset = body + chunk_size + (chunk_size & 1)
-    return None
-
-
-# ---------------------------------------------------------------------------
 # read-outs
 # ---------------------------------------------------------------------------
 
 #: Above this the Repeat Playlist read-out warns about the output length and the temporary disk
 #: space, for the same reason and at the same threshold `music_repeat` warns.
 LONG_OUTPUT_WARNING_SECONDS = 15 * 60
-
-
-def format_bytes(value: Any) -> str:
-    """Decimal MB/GB for one read-out line. Total; an unusable value answers `--`."""
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return "--"
-    if number != number or number in (float("inf"), float("-inf")) or number < 0.0:
-        return "--"
-    if number >= 1_000_000_000:
-        return f"{number / 1_000_000_000:.1f} GB"
-    return f"{number / 1_000_000:.0f} MB"
-
-
-def master_bytes(seconds: Any) -> int:
-    """How much scratch WAV a soundtrack master of this length occupies. Never negative."""
-    duration = _usable_seconds(seconds)
-    if duration is None:
-        return 0
-    return int(duration * MASTER_BYTES_PER_SECOND)
 
 
 def choice_labels(playlist: Any) -> list:
@@ -753,58 +664,14 @@ def repeat_estimate_markdown(playlist: Any, count: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
-# capacity and format limits (R2 / F3)
+# capacity — the playlist's one named case of the shared calculator (R2 / F3)
 # ---------------------------------------------------------------------------
-
-#: Refusal codes. Each is a different fact about the request, and the GUI classifies them
-#: differently: a format refusal is about what was asked for and every candidate of a batch would
-#: hit it identically; a space refusal is about this volume at this instant and is not.
-REFUSAL_NONE = ""
-REFUSAL_FORMAT = "format_ceiling"
-REFUSAL_SPACE = "insufficient_space"
-
-
-@dataclass(frozen=True, slots=True)
-class CapacityVerdict:
-    """Whether a requested soundtrack — repeated or not — can actually be written.
-
-    **`guaranteed` is the whole point of this record.** Before anything is decoded the only figures
-    available are the source containers' own durations, which are an *estimate*: a VBR MP3's
-    container duration is routinely a few milliseconds out, and the decode is what settles it. Once
-    the playlist master exists its cycle length is a **measurement**. The same arithmetic serves
-    both, and the verdict says which it was given, so a refusal can be honest about its own
-    certainty and an *estimated* pass is never reported as a promise.
-
-    Nothing here is a reservation either. Free space is one instant on a volume any other process
-    may fill a moment later; this can refuse an impossible job, never promise a possible one.
-    """
-
-    reason: str = REFUSAL_NONE
-    message: str = ""
-    guaranteed: bool = False
-    repeat: int = 1
-    cycle_seconds: float = 0.0
-    output_seconds: float = 0.0
-    output_bytes: int = 0
-    peak_bytes: int = 0
-    free_bytes: int = -1
-
-    @property
-    def ok(self) -> bool:
-        return self.reason == REFUSAL_NONE
-
-
-def repeat_output_bytes(cycle_seconds: Any, count: Any) -> int:
-    """How large the finished (possibly repeated) audio master will be, in bytes."""
-    return master_bytes(total_seconds_for(cycle_seconds, count))
-
-
-def total_seconds_for(cycle_seconds: Any, count: Any) -> float:
-    """`repeat × cycle`, with the repeat normalised through the one normaliser."""
-    duration = _usable_seconds(cycle_seconds)
-    if duration is None:
-        return 0.0
-    return normalize_repeat(count) * duration
+#
+# [FORK] Auto Repeat to Fit R2 / F1: the calculator itself, the format ceiling, the scratch
+# reserve, the verdict, the wording and the RIFF geometry all moved to `audio_master` and are
+# re-exported at the top of this module, so every name and every message is unchanged. What is
+# left here is the one figure that genuinely *is* a playlist fact: the occupancy of a repeated
+# playlist render, which names the joined master because a playlist render has one.
 
 
 def repeat_peak_bytes(cycle_seconds: Any, count: Any) -> int:
@@ -830,155 +697,9 @@ def repeat_peak_bytes(cycle_seconds: Any, count: Any) -> int:
                                     source_master=True, mixed_master=False)
 
 
-def repeat_render_peak_bytes(cycle_seconds: Any, count: Any, *, source_master: bool = True,
-                             mixed_master: bool = False) -> int:
-    """Peak temporary audio bytes a repeated render holds at once, for any of its shapes.
-
-    [FORK] Auto Repeat to Fit V1. The generalisation exists because automatic mode reaches two
-    shapes R16 never had to count: a **single-track** repeat (there is no playlist master to hold)
-    and a repeat that is **always** followed by a voice mixdown (there is a second full-length
-    master that coexists with the repeated one). Both flags default to R16's own answer, so
-    :func:`repeat_peak_bytes` is a call to this function and nothing else changed.
-
-    Two moments can be the peak, and the larger wins:
-
-    ```
-    concatenate   [playlist master] + R10's decoded cycle copy + the repeated master
-                  = (P + 1 + N) x cycle
-    mix down      [playlist master] + the repeated master + the mixed voice master
-                  = (P + 2N) x cycle
-    ```
-
-    where `P` is 1 with a playlist master and 0 without. For every `N >= 2` the mixdown moment is
-    the larger of the two, which is the whole reason this generalisation was needed: counting only
-    the concatenate moment is how a check passes and the write then fails — the same mistake R16's
-    own `(N + 2)` was introduced to correct, one artifact further along.
-
-    At 1x R10 is never entered, so there is no repeated master and no repeat-stage peak at all;
-    the answer is `0` and the caller's own pre-existing requirement is the binding figure instead.
-    """
-    repeat = normalize_repeat(count)
-    if repeat <= MIN_REPEAT:
-        return 0
-    one = master_bytes(cycle_seconds)
-    persistent = 1 if source_master else 0
-    concatenate = persistent + 1 + repeat
-    mixdown = (persistent + 2 * repeat) if mixed_master else 0
-    return one * max(concatenate, mixdown)
-
-
-@dataclass(frozen=True, slots=True)
-class CapacityWording:
-    """How a capacity refusal names the thing being repeated. **Prose only — no arithmetic.**
-
-    [FORK] Auto Repeat to Fit V1. :func:`capacity_verdict` is the one capacity calculator in this
-    application and must stay one; what a refusal *calls* the artifact, though, is per-feature —
-    "shorten the playlist" is unhelpful advice to someone rendering a single track, and "Repeat
-    Playlist" is simply the wrong control name.
-
-    So the arithmetic is shared and the sentences are parameters. The defaults are R16's own text,
-    character for character, which is why every pre-R16-R2 caller produces a byte-identical
-    message; a test pins both messages against the literals.
-
-    Three fields are substituted: ``{repeat}``, ``{cycle}`` (already clock-formatted) and
-    ``{fits}`` — the largest repeat count that *would* fit the format ceiling. ``{fits}`` is
-    offered to the remedy rather than hardcoded into the sentence because "lower the repeat count"
-    is advice an **automatic** mode's operator cannot act on: they did not choose it.
-    """
-
-    format_subject: str = "Repeat Playlist {repeat}x of a {cycle} playlist"
-    format_remedy: str = "Lower the repeat count to {fits}x or less, or shorten the playlist."
-    space_subject: str = "Repeat Playlist {repeat}x"
-    space_artifacts: str = ("the playlist master, the repeat's own copy of it and the repeated "
-                           "master all exist at once")
-    space_remedy: str = "Lower the repeat count, shorten the playlist, or free some space."
-
-
-#: R16's own wording, and the default. Named so a caller can be explicit about choosing it.
-PLAYLIST_WORDING = CapacityWording()
-
-
-def capacity_verdict(cycle_seconds: Any, count: Any, free_bytes: Any = None, *,
-                     guaranteed: bool = False, min_free_bytes: int = 0,
-                     ceiling_bytes: int = MAX_MASTER_BYTES,
-                     peak_bytes: Any = None,
-                     wording: CapacityWording = PLAYLIST_WORDING) -> CapacityVerdict:
-    """Can this repeat request be written? Refuse the impossible; never promise the possible.
-
-    Two independent impossibilities, deliberately distinguished because they are different facts
-    with different fixes and different batch semantics:
-
-    * **the format's own ceiling** — `N × cycle` above `ceiling_bytes` cannot be one WAV at all, on
-      any volume, ever. Lowering the repeat count is the fix, and every candidate of a batch would
-      hit it identically;
-    * **this volume, right now** — the overlapping peak plus the caller's reserve against the free
-      space actually measured. Freeing space or lowering the repeat is the fix, and it may be
-      transient.
-
-    `free_bytes` of `None` or a negative value means **unmeasured**, which is never a refusal: the
-    format check still runs, and the space check is simply not performed. That is the same rule the
-    sample-count verification follows — an instrument that could not read must not become a verdict.
-
-    [FORK] Auto Repeat to Fit V1 added two keyword-only parameters, both defaulting to R16's own
-    answer so every pre-existing call is byte-identical:
-
-    * `peak_bytes` — the overlapping peak to check the volume against. `None` means "the playlist
-      repeat's peak", computed here exactly as before. A caller whose pipeline holds a *different*
-      set of artifacts supplies its own figure rather than this function guessing which shape it
-      is in; `0` means there is no repeat-stage peak to check, which is what 1x answers.
-    * `wording` — the prose only. See :class:`CapacityWording`.
-    """
-    repeat = normalize_repeat(count)
-    duration = _usable_seconds(cycle_seconds) or 0.0
-    output_seconds = total_seconds_for(duration, repeat)
-    output = master_bytes(output_seconds)
-    peak = (repeat_peak_bytes(duration, repeat) if peak_bytes is None
-            else max(0, _usable_int(peak_bytes)))
-    free = _usable_int(free_bytes) if _as_measured(free_bytes) else -1
-    common = dict(guaranteed=bool(guaranteed), repeat=repeat, cycle_seconds=float(duration),
-                  output_seconds=float(output_seconds), output_bytes=int(output),
-                  peak_bytes=int(peak), free_bytes=int(free))
-    named = dict(repeat=repeat, cycle=format_clock(duration),
-                 fits=max(1, int(ceiling_bytes // max(1, master_bytes(duration)))))
-
-    if output > ceiling_bytes:
-        qualifier = "" if guaranteed else "about "
-        return CapacityVerdict(
-            reason=REFUSAL_FORMAT,
-            message=(f"{wording.format_subject.format(**named)} is "
-                     f"{qualifier}{format_clock(output_seconds)} of audio "
-                     f"({format_bytes(output)}), which is more than one WAV soundtrack file can "
-                     f"hold ({format_bytes(ceiling_bytes)}). "
-                     f"{wording.format_remedy.format(**named)}"),
-            **common)
-
-    if free >= 0 and peak and free < peak + max(0, int(min_free_bytes)):
-        needed = peak + max(0, int(min_free_bytes))
-        qualifier = "needs" if guaranteed else "needs about"
-        return CapacityVerdict(
-            reason=REFUSAL_SPACE,
-            message=(f"Not enough temporary space for "
-                     f"{wording.space_subject.format(**named)}: it {qualifier} "
-                     f"{format_bytes(needed)} while "
-                     f"{wording.space_artifacts.format(**named)}, and {format_bytes(free)} is "
-                     f"free. {wording.space_remedy.format(**named)}"),
-            **common)
-
-    return CapacityVerdict(**common)
-
-
-def _as_measured(value: Any) -> bool:
-    """True only for a real, non-negative byte count. `None` is *unmeasured*, not zero.
-
-    `OverflowError` is caught for the same reason :func:`_usable_int` catches it: an infinity is
-    not a measurement, and finding that out must not raise in the middle of a render.
-    """
-    if value is None or isinstance(value, bool):
-        return False
-    try:
-        return int(value) >= 0
-    except (TypeError, ValueError, OverflowError):
-        return False
+# ---------------------------------------------------------------------------
+# the one bus reader
+# ---------------------------------------------------------------------------
 
 
 def bus_record(beat_info: Any) -> Mapping | None:
@@ -1034,6 +755,8 @@ __all__ = [
     "MASTER_BYTES_PER_SECOND",
     "MAX_MASTER_BYTES",
     "MAX_TRACKS",
+    "MIN_FREE_SCRATCH_BYTES",
+    "MIXDOWN_WORDING",
     "MODE_PLAYLIST",
     "MODE_SINGLE",
     "MODE_VALUES",
@@ -1041,6 +764,7 @@ __all__ = [
     "REFUSAL_FORMAT",
     "REFUSAL_NONE",
     "REFUSAL_SPACE",
+    "REPEAT_WORDING",
     "SUPPORTED_TRACK_EXTENSIONS",
     "WAV_HEADER_PROBE_BYTES",
     "CapacityVerdict",
@@ -1048,6 +772,7 @@ __all__ = [
     "FrozenQueue",
     "Playlist",
     "PlaylistTrack",
+    "StageRequirement",
     "WavGeometry",
     "add_tracks",
     "bus_record",
@@ -1072,8 +797,10 @@ __all__ = [
     "repeat_output_bytes",
     "repeat_peak_bytes",
     "repeat_render_peak_bytes",
+    "repeat_stage_requirement",
     "shuffle",
     "sort_by_name",
+    "stage_wording",
     "summary_line",
     "summary_markdown",
     "total_seconds_for",

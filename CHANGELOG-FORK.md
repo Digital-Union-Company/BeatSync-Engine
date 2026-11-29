@@ -20,6 +20,71 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### Auto Repeat to Fit R2 — capacity and integration hardening — 2026-11-29 (**source only, not released**)
+
+R2 of roadmap item 7a. V1's resolver, rendering behaviour and accepted GUI presentation are
+preserved exactly; what changes is **where a capacity gate sits and what it counts**.
+
+**The four write boundaries are now guarded, and each counts the right artifacts.** V1 ran its
+capacity verdict *after* `music_repeater.prepare_cycle` had already decoded a full-length canonical
+PCM master, so the one write automatic mode makes before a count exists was unguarded. The
+**manual** Single Track repeat — which R16 explicitly left open, recording that fixing it needed a
+task permitted to change `music_repeater.py` — had no WAV-format or scratch-capacity check at all.
+And the **mixed voice master** had none on any path, including the plain 1× Audio Layers render,
+the oldest of the four shapes. There is now one gate at each boundary:
+
+| boundary | gate | certainty |
+|---|---|---|
+| the joined playlist master | `music_playlist_builder._refuse_impossible_sizes` | estimated |
+| the decoded cycle (**first PCM write**) | `music_repeater.cycle_capacity` | estimated |
+| the repeated master | `music_repeater.repeat_capacity` | guaranteed |
+| the mixed voice / SFX master | `audio_mixdown.mixdown_capacity` | guaranteed |
+
+**Occupancy is not requirement.** Every gate now asks how much more must be *written*, not how much
+the job holds at once — free space already excludes everything on disk. R16's playlist gate
+compared occupancy against free space and so demanded `(N + 2) × cycle` at a moment when the
+playlist master, one of those cycles, was already written; it also omitted the mixed master, which
+coexists with the repeated one. It was therefore wrong in **both** directions at once: over-
+demanding by a cycle without voice, under-demanding by `N − 2` cycles with it. `capacity_for` lost
+its `playlist` parameter, because once the figure stopped counting the joined master the flag
+changed nothing at all, and `1x` is no longer an unconditional pass — automatic mode has already
+decoded a cycle by then and will still mix a full-length master.
+
+**The one calculator moved to `beatsync_fork/audio_master.py`** — moved, not copied, with every name
+re-exported from `music_playlist`, so no caller and no pinned message changed. The rename is
+load-bearing: R10 must not know a playlist exists, and importing a shared calculator out of a module
+called `music_playlist` would have broken the guard that protects exactly that claim.
+`MIN_FREE_SCRATCH_BYTES` moved with it, for the reason `MAX_MASTER_BYTES` already lived in a pure
+module.
+
+**Artifacts are verified rather than assumed, and lifetimes are honest.** `getsize() > 0` accepts a
+decode killed part-way, so a truncated, non-canonical or header/ffprobe-disagreeing cycle is now
+**refused**; the repeated master is checked by **exact sample count**, not a tolerance. Both
+`music_repeater` phases and `build_mixed_master` clean up on **every** exception, where each
+previously caught only the two types it anticipated. The decoded cycle is released the moment the
+repeated master exists, rather than coexisting with the mixdown. An **unmeasured** quantity is
+still never a refusal, everywhere.
+
+**Classification is unchanged in meaning.** `MusicRepeatRequestError` (format ceiling) is a
+subclass of `MusicRepeatError`, so every existing handler keeps working and the new `SHARED_FATAL`
+clause is ordered ahead of it; `AudioMixCapacityError` subclasses `AudioMixError` and needs no new
+GUI handler. Manual and automatic refusals carry different wording, because an automatic operator
+cannot act on "lower the repeat count".
+
+**A flaky test fixture was made deterministic.** `test_l1b_verdict_order_survives_inverted_completion`
+staggered eight threads by `0.02 × (8 − index)` seconds, so the inversion it asserts rested on a
+20 ms margin that thread-start jitter closes; it was measured failing on its own self-check. It now
+holds source `k` behind source `k+1` with an event chain, so descending completion order is a
+property of the construction. **No production library-preparation behaviour changed, and the
+inverted-completion assertion is intact.**
+
+Verified with a real browser playlist auto-repeat render (3× chosen, 1350 frames, 54.000000 s video
+and audio, `pcm_s24le`, clean decode, soundtrack order `A B C A B C A B C` read back out of the
+published audio) and a real two-candidate Variant Lab batch (3× resolved per candidate, one
+terminal notification envelope, manual slider at 7 ignored, shared impossible placement stopping
+the batch with one candidate not attempted). **The native Add tracks dialog remains unverified** —
+the launcher fixture replaces only the PowerShell child that holds it.
+
 ### Auto Repeat to Fit Voice Layers V1 — 2026-11-29 (roadmap item 7a; **source only, not released**)
 
 R7.3's **fourth** overflow mode, and the resolver `.claude/rules/music-repeat.md` recorded as the

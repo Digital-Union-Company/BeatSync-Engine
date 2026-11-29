@@ -698,12 +698,29 @@ def test_one_x_has_no_repeat_stage_peak_in_any_shape():
                 60.0, 1, source_master=source_master, mixed_master=mixed_master) == 0
 
 
-def test_a_1x_resolution_needs_no_capacity_verdict_and_gets_a_passing_one():
-    """No repeated master is built, and the mixdown's own 1x scratch requirement is pre-existing
-    behaviour this feature does not change."""
-    verdict = A.capacity_for(_resolution(1, 1200.0), free_bytes=0, min_free_bytes=10 ** 12)
-    assert verdict.ok
-    assert verdict.peak_bytes == 0
+def test_a_1x_resolution_IS_checked_and_the_figure_is_the_mixed_master():
+    """[FORK] Auto Repeat to Fit R2 / F2. V1 passed 1x unconditionally, on the grounds that no
+    repeated master is built. True, and beside the point: by the time this is asked, automatic mode
+    has already decoded a cycle and will still mix a full-length voice master. One cycle of scratch
+    is therefore still required, and so it is now checked.
+
+    This is the before/after for the second half of the reported F2 gap — the identical call that
+    returned `ok` with a zero figure in V1 now refuses, because the reserve alone exceeds the free
+    space.
+    """
+    resolution = _resolution(1, 1200.0)
+    verdict = A.capacity_for(resolution, free_bytes=0, min_free_bytes=10 ** 12)
+    assert not verdict.ok
+    assert verdict.reason == fork_playlist.REFUSAL_SPACE
+    assert verdict.peak_bytes == fork_playlist.master_bytes(1200.0)
+    assert "written alongside the music it is mixed from" in verdict.message
+
+    # ...and with room it passes, so the refusal is about the measurement rather than about 1x.
+    assert A.capacity_for(resolution, free_bytes=10 ** 12, min_free_bytes=0).ok
+
+    # No voice at all means no mixdown and nothing to check: the one genuinely vacuous case.
+    assert fork_playlist.repeat_stage_requirement(
+        1200.0, 1, cycle_written=True, mixed_master=False).bytes_needed == 0
 
 
 def test_the_format_ceiling_refuses_a_resolved_count_that_cannot_be_written():
@@ -720,20 +737,39 @@ def test_the_space_refusal_names_both_figures_and_the_right_artifacts():
                             min_free_bytes=256 * 1024 * 1024, ceiling_bytes=10 ** 13)
     assert verdict.reason == fork_playlist.REFUSAL_SPACE
     assert "Repeat Music to Fit at 10x" in verdict.message
-    assert "the repeated master and the mixed voice master both exist at once" in verdict.message
-    assert "1.0 GB is free" in verdict.message
-
-
-def test_the_playlist_shape_names_the_playlist_master_too():
-    verdict = A.capacity_for(_resolution(10, 1200.0), free_bytes=10 ** 9,
-                            min_free_bytes=256 * 1024 * 1024, ceiling_bytes=10 ** 13,
-                            playlist=True)
-    assert verdict.reason == fork_playlist.REFUSAL_SPACE
-    assert "the playlist soundtrack, the repeated master and the mixed voice master" in \
+    # [FORK] Auto Repeat to Fit R2 / F1: "have to be written", not "exist at once". The figure is
+    # now the REQUIREMENT — what is still unwritten — because the free space it is compared against
+    # already excludes the decoded cycle, which is on disk by this point. The sentence names what
+    # the figure counted, which is the whole contract of `stage_wording`.
+    assert "the repeated master and the mixed voice master both have to be written" in \
         verdict.message
-    # ...and the figure it quotes really did count one more cycle
-    assert verdict.peak_bytes == fork_playlist.repeat_render_peak_bytes(
-        1200.0, 10, source_master=True, mixed_master=True)
+    assert "1.0 GB is free" in verdict.message
+    assert verdict.peak_bytes == 2 * 10 * fork_playlist.master_bytes(1200.0)
+
+
+def test_the_playlist_master_is_NOT_double_counted_any_more():
+    """[FORK] Auto Repeat to Fit R2 / F1 — the first half of the reported F2 gap.
+
+    V1 asked for `repeat_render_peak_bytes(..., source_master=True)`: **occupancy**, which includes
+    the joined playlist master. But that master is already on disk whenever a playlist render
+    reaches here, so it is already absent from the free space the figure is compared against.
+    Counting it demanded one whole cycle more than the write needs, and so could refuse a render
+    that would have fitted.
+
+    The `playlist` parameter is gone with it, because once the figure stopped counting that
+    artifact the flag changed nothing at all — and a parameter that provably does nothing is worse
+    than no parameter. A playlist render still gets playlist-named prose at the gate for the
+    playlist's own write.
+    """
+    verdict = A.capacity_for(_resolution(10, 1200.0), free_bytes=10 ** 9,
+                             min_free_bytes=256 * 1024 * 1024, ceiling_bytes=10 ** 13)
+    assert verdict.reason == fork_playlist.REFUSAL_SPACE
+    assert verdict.peak_bytes == 2 * 10 * fork_playlist.master_bytes(1200.0)
+    assert verdict.peak_bytes < fork_playlist.repeat_render_peak_bytes(
+        1200.0, 10, source_master=True, mixed_master=True), "V1 counted one cycle too many"
+    assert "playlist" not in verdict.message
+    with pytest.raises(TypeError):
+        A.capacity_for(_resolution(10, 1200.0), playlist=True)
 
 
 def test_unmeasured_free_space_is_never_a_refusal():
@@ -1184,3 +1220,114 @@ def test_the_overflow_value_is_threaded_into_every_writer_of_the_read_out():
     assert writers, "no read-out writers found at all"
     for owner, inputs in writers:
         assert "voice_overflow" in inputs, owner
+
+
+# ===========================================================================
+# 11. R2 — THE WRITE BOUNDARIES, IN ORDER, IN THE REAL RENDER BODY
+# ===========================================================================
+#
+# V1's own ordering defect is the thing these pin: `prepare_cycle` was called BEFORE the capacity
+# verdict, so the first full-length PCM write happened whatever the volume said. The guard now
+# travels with the call rather than following it, and that is a property of the render body's
+# statement order — so it is asserted over the real AST.
+
+
+def _impl_body() -> str:
+    return _body(_GUI, "_process_video_impl")
+
+
+def test_r2_the_first_pcm_write_is_handed_an_estimate_so_its_guard_can_run():
+    """`estimated_seconds` is what arms `prepare_cycle`'s gate. Omitting it would leave the write
+    exactly as unguarded as V1 left it, and nothing would fail."""
+    body = _impl_body()
+    call = body.split("music_repeater.prepare_cycle(")[1].split("except")[0]
+    assert "estimated_seconds=" in call
+    assert "beat_info.get('audio_duration')" in call
+
+
+def test_r2_the_decode_estimate_comes_from_the_file_about_to_be_decoded():
+    """It is the ANALYSED duration of `local_audio_path` — the same object handed to
+    `prepare_cycle` — and not a container's metadata, a widget value or a repeat arithmetic. For a
+    playlist render that is the joined master, which is what will actually be decoded."""
+    body = _impl_body()
+    prepare = body.split("music_repeater.prepare_cycle(")[1].split("except")[0]
+    assert "local_audio_path" in prepare
+    assert "music_repeat" not in prepare, "the count does not exist yet, and must not be read here"
+
+
+def test_r2_a_format_refusal_on_the_decode_is_classified_shared_and_ordered_first():
+    """`MusicRepeatRequestError` is a SUBCLASS of `MusicRepeatError`, so a handler ordered after
+    the base clause would never run. Both the classification and the order are asserted, because
+    either one alone would pass on a broken tree."""
+    for function in ("_process_video_impl",):
+        node = _func(_GUI, function)
+        handlers = [ast.unparse(h.type) for h in ast.walk(node)
+                    if isinstance(h, ast.ExceptHandler) and h.type is not None]
+        request = "music_repeater.MusicRepeatRequestError"
+        base = "music_repeater.MusicRepeatError"
+        assert request in handlers and base in handlers
+        assert handlers.index(request) < handlers.index(base), \
+            "the subclass handler is unreachable behind the base clause"
+    body = _impl_body()
+    block = body.split("music_repeater.prepare_cycle(")[1]
+    first = block.split("except music_repeater.MusicRepeatRequestError")[1]
+    assert "SHARED_FATAL" in first.split("except")[0]
+
+
+def test_r2_the_concatenation_is_told_whether_a_mixdown_follows():
+    """A repeat followed by a mixdown holds a second full-length master. Read from
+    `prepared_voices`, which is decided by this point."""
+    body = _impl_body()
+    assert "_repeat_shape = dict(mixed_master=bool(prepared_voices))" in body
+    for call in ("music_repeater.repeat_prepared_cycle(", "music_repeater.build_repeated_music("):
+        assert "**_repeat_shape" in body.split(call)[1].split("except")[0], call
+
+
+def test_r2_the_automatic_branch_passes_the_automatic_wording():
+    """Manual and automatic refusals must not read alike: the automatic operator did not choose
+    the count, so "lower the repeat count" is advice they cannot act on. The manual branch passes
+    no wording at all and so takes the manual default."""
+    body = _impl_body()
+    automatic = body.split("music_repeater.repeat_prepared_cycle(")[1].split("music_repeater.discard")[0]
+    manual = body.split("music_repeater.build_repeated_music(")[1].split("except")[0]
+    assert "wording=fork_auto_repeat.AUTO_REPEAT_WORDING" in automatic
+    assert "wording=" not in manual
+    # ...and the refusal names the control the operator actually used
+    assert "_repeat_label = 'Repeat Music to Fit' if auto_repeat_cycle is not None" in body
+
+
+def test_r2_the_decoded_cycle_is_released_as_soon_as_the_master_exists():
+    """[R2 / F2] "Release invocation-owned intermediates as soon as they are no longer needed."
+
+    V1 held the cycle to the `finally`, so it coexisted with the mixdown — a full-length PCM file
+    nothing reads, occupying scratch the requirement arithmetic deliberately does not reserve. The
+    release now follows the concatenation immediately, and the `finally` keeps its own discard as
+    an idempotent backstop.
+    """
+    body = _impl_body()
+    assert "music_repeater.discard_repeated_master(auto_repeat_cycle.path)" in body
+    assert "auto_repeat_cycle = None" in body
+    # the release is after the concatenation and before the mixdown
+    assert body.index("music_repeater.repeat_prepared_cycle(") < \
+        body.index("music_repeater.discard_repeated_master(auto_repeat_cycle.path)")
+    assert body.index("music_repeater.discard_repeated_master(auto_repeat_cycle.path)") < \
+        body.index("audio_mixdown.build_mixed_master(")
+    # and the backstop survives, so a failure between the two still cleans up
+    assert body.count("discard_repeated_master(auto_repeat_cycle.path)") == 2
+
+
+def test_r2_the_capacity_verdict_no_longer_claims_a_playlist_shape():
+    """`capacity_for` lost its `playlist` parameter when the figure stopped counting the joined
+    master. The call site must have lost it too, or it would be a TypeError at render time."""
+    body = _impl_body()
+    call = body.split("fork_auto_repeat.capacity_for(")[1].split("if not auto_repeat_capacity")[0]
+    assert "playlist=" not in call
+    assert "free_bytes=" in call and "min_free_bytes=" in call
+
+
+def test_r2_the_capacity_gate_still_precedes_the_chosen_count_being_adopted():
+    """Unchanged from V1 and worth keeping pinned: the verdict is taken before `music_repeat` is
+    assigned, so a refused render never adopts the count it was refused for."""
+    body = _impl_body()
+    assert body.index("fork_auto_repeat.capacity_for(") < \
+        body.index("music_repeat = auto_repeat_resolution.repeat")

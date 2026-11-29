@@ -108,10 +108,13 @@ from beatsync_fork.audio_mix import (
     project_beat_times,
     project_sections,
 )
-from beatsync_fork.music_playlist import (
+# [FORK] Auto Repeat to Fit R2 / F1: the shared capacity vocabulary, now in `audio_master` --
+# moved there, not copied, so this is still the one calculator. See that module's docstring.
+from beatsync_fork.audio_master import (
     CapacityWording,
     capacity_verdict,
-    repeat_render_peak_bytes,
+    repeat_stage_requirement,
+    stage_wording,
 )
 from beatsync_fork.music_repeat import (
     MAX_REPEAT,
@@ -177,16 +180,11 @@ AUTO_REPEAT_WORDING = CapacityWording(
     space_remedy=_AUTO_SPACE_REMEDY,
 )
 
-#: The same, for a playlist render — where the joined soundtrack master is on disk too, and the
-#: peak :func:`capacity_for` passes counts it. The sentence has to name what the figure counted.
-AUTO_REPEAT_PLAYLIST_WORDING = CapacityWording(
-    format_subject=_AUTO_FORMAT_SUBJECT,
-    format_remedy=_AUTO_FORMAT_REMEDY,
-    space_subject=_AUTO_SPACE_SUBJECT,
-    space_artifacts=("the playlist soundtrack, the repeated master and the mixed voice master "
-                     "all exist at once"),
-    space_remedy=_AUTO_SPACE_REMEDY,
-)
+#: [FORK] Auto Repeat to Fit R2 / F1: there is deliberately no second, playlist-flavoured wording
+#: any more. V1 had one, naming the joined soundtrack master among the artifacts — but the figure
+#: :func:`capacity_for` now checks is the **requirement**, and the joined master is already on disk
+#: by then, so naming it would describe bytes the verdict did not count. The playlist's own write
+#: has its own gate, with its own prose, at ``music_playlist_builder.playlist_repeat_capacity``.
 
 
 class AutoRepeatError(Exception):
@@ -642,7 +640,7 @@ def _read_outcome(outcome: Any, count: int, geometry: Geometry, supplied: int) -
 
 
 def capacity_for(resolution: Resolution, *, free_bytes: Any = None,
-                 min_free_bytes: int = 0, playlist: bool = False,
+                 min_free_bytes: int = 0,
                  ceiling_bytes: Any = None):
     """The capacity verdict for the **resolved** count. Refuses; never promises.
 
@@ -658,26 +656,41 @@ def capacity_for(resolution: Resolution, *, free_bytes: Any = None,
     * **the prose**, so the refusal names *Repeat Music to Fit* and suggests fewer or shorter voice
       clips rather than a shorter playlist.
 
+    [FORK] Auto Repeat to Fit R2 / F1 removed the ``playlist`` parameter V1 had. It had become
+    genuinely vestigial: once the figure is the requirement rather than the occupancy it no longer
+    counts the joined playlist master — that artifact is already on disk — so a sentence naming it
+    would be describing bytes this verdict did not count. The two wordings' remaining fields were
+    already identical, which left the flag changing nothing at all. A playlist render still gets
+    playlist-named prose where it is true: at ``playlist_repeat_capacity``, the gate for the
+    playlist's own write.
+
     ``guaranteed=True``: the cycle this is computed from is the **measured** duration of the
     decoded cycle, taken before any count was chosen. Nothing here is a reservation — free space is
     one instant on a volume any other process may fill a moment later.
 
-    A resolution of 1x needs no verdict at all and gets an unconditionally passing one: no repeated
-    master is built, and the mixdown's own scratch requirement at 1x is pre-existing behaviour this
-    feature does not change.
+    [FORK] Auto Repeat to Fit R2 / F1 + F2. Two corrections:
+
+    * **1x is no longer an unconditional pass.** V1 returned a passing verdict for it on the
+      grounds that no repeated master is built — true, and beside the point, because by the time
+      this is asked automatic mode has *already* decoded a cycle and will still mix a full-length
+      voice master. The requirement at 1x is that mixed master, and it is now checked. (The
+      mixdown's own boundary rechecks it immediately before writing, which is where a figure
+      measured here stops being current.)
+    * **the figure is the requirement, not the occupancy.** V1 passed
+      ``repeat_render_peak_bytes``, which counts the decoded cycle and the playlist master —
+      both of which are already on disk at this moment and therefore already absent from the free
+      space this is compared against. Counting them was a double-count that made the gate refuse
+      renders that would have fitted. ``playlist`` consequently no longer changes the arithmetic at
+      all; it still selects the prose.
     """
-    if not resolution.extended:
-        return capacity_verdict(resolution.cycle_seconds, MIN_SEARCH_REPEAT,
-                                free_bytes=None, guaranteed=True, peak_bytes=0,
-                                wording=AUTO_REPEAT_WORDING)
-    peak = repeat_render_peak_bytes(resolution.cycle_seconds, resolution.repeat,
-                                    source_master=bool(playlist), mixed_master=True)
+    requirement = repeat_stage_requirement(
+        resolution.cycle_seconds, resolution.repeat, cycle_written=True, mixed_master=True)
     kwargs = {} if ceiling_bytes is None else {"ceiling_bytes": ceiling_bytes}
     return capacity_verdict(
         resolution.cycle_seconds, resolution.repeat,
         free_bytes=free_bytes, guaranteed=True,
-        min_free_bytes=min_free_bytes, peak_bytes=peak,
-        wording=(AUTO_REPEAT_PLAYLIST_WORDING if playlist else AUTO_REPEAT_WORDING),
+        min_free_bytes=min_free_bytes, peak_bytes=requirement.bytes_needed,
+        wording=stage_wording(AUTO_REPEAT_WORDING, requirement),
         **kwargs)
 
 
@@ -748,7 +761,6 @@ def summary_line(beat_info: Any) -> str:
 
 
 __all__ = [
-    "AUTO_REPEAT_PLAYLIST_WORDING",
     "AUTO_REPEAT_WORDING",
     "Attempt",
     "AutoRepeatError",

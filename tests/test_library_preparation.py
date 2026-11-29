@@ -2551,20 +2551,48 @@ def test_l1b_verdict_order_survives_inverted_completion(va, tmp_path):
     for index in range(0, 8, 2):
         _put_record(va, sources[index], _complete_record(va, sources[index]))
 
+    # [FORK] Auto Repeat to Fit R2 / F3: SYNCHRONISED, not staggered by sleep.
+    #
+    # The original fixture slept `0.02 * (len(sources) - index)` seconds per source, so the
+    # inversion it is asserting was produced by *timing*: source 7 slept 20 ms and source 6 slept
+    # 40 ms, a 20 ms margin that ordinary thread-start jitter on a loaded machine closes. It was
+    # measured failing on its own self-check with `completed == [6, 7, 5, 4, 3, 2, 1, 0]` -- the
+    # inversion did not happen, so the test could not prove what it exists to prove, and said so.
+    #
+    # Replaced by an explicit chain: source k may not finish until source k+1 has. That makes the
+    # completion order exactly descending by construction, with no timing assumption anywhere, and
+    # the self-check below becomes a tautology that documents the intent rather than a race.
+    #
+    # The chain needs all eight identity computations genuinely in flight at once, which the
+    # implementation guarantees rather than the scheduler: `_cache_identity_workers` resolves
+    # `min(source_count, 16)` and clamps the env request to it, so eight sources requesting eight
+    # workers get eight. That is asserted FIRST, loudly, because a future worker policy that
+    # returned fewer would otherwise deadlock here instead of explaining itself.
+    os.environ[_IDENTITY_WORKERS_ENV] = "8"
+    assert va["_cache_identity_workers"](len(sources)) == len(sources), (
+        "this fixture's completion chain needs one worker per source; the identity worker policy "
+        "no longer provides that, so the chain would deadlock rather than invert")
+
     real = va["_cache_path"]
     lock = threading.Lock()
     completed = []
+    finished = [threading.Event() for _ in sources]
 
-    def staggered(path, *args, **kwargs):
+    def chained(path, *args, **kwargs):
         index = sources.index(path)
-        time.sleep(0.02 * (len(sources) - index))
+        if index + 1 < len(sources):
+            # Generous: this is a correctness barrier, not a timing measurement. Reaching it means
+            # the computations are not actually concurrent, which is a real failure to report.
+            assert finished[index + 1].wait(timeout=60.0), (
+                f"source {index + 1} never completed, so source {index} could not be held behind "
+                f"it; the identity computations are not running concurrently")
         result = real(path, *args, **kwargs)
         with lock:
             completed.append(index)
+        finished[index].set()
         return result
 
-    va["_cache_path"] = staggered
-    os.environ[_IDENTITY_WORKERS_ENV] = "8"
+    va["_cache_path"] = chained
     result = _classify(va, sources)
 
     assert completed == sorted(completed, reverse=True), (

@@ -517,3 +517,36 @@ chosen rather than typed; the manual sliders are unchanged. **Not implemented an
 mixing, automatic loudness mastering, per-song repeat, and a CLI flag — `video_processor.py`'s
 headless entry point renders a single audio file, exactly as it did, and R16 adds nothing to its
 argv.
+
+
+## R2 — the gate's two corrections, and where the calculator went
+
+[FORK] Auto Repeat to Fit R2. `playlist_repeat_capacity` now asks for the **requirement** rather
+than the occupancy, which moves it in both directions at once:
+
+- it no longer demands space for the **playlist master**, which is already on disk at that moment
+  and therefore already absent from the free space the figure is compared against. R16 counted it,
+  so the gate over-demanded one whole cycle and could refuse a render that would have fitted;
+- it now counts the **mixed voice master** when `mixed_master=True` says one will follow — a
+  full-length artifact that coexists with the repeated master. R16 counted only the concatenate
+  moment, so for every `N >= 2` with Audio Layers or Smart Mix active the gate under-demanded,
+  which is how a check passes and the write then fails. `gui.py` reads the flag from
+  `prepared_voices`, a decided fact at that point, never speculated from a Smart Mix setting that
+  may still resolve to zero placements.
+
+`mixed_master` defaults to `False`, so a caller that does not say keeps R16's own concatenate-only
+question — narrowed by the double-count fix and widened by nothing it did not ask for.
+
+**The calculator itself moved to `beatsync_fork/audio_master.py`** — moved, not copied, with every
+name re-exported here, so no caller and no pinned message changed. The reason is in
+`.claude/rules/audio-capacity.md`, and it is not cosmetic: R10 must not know a playlist exists, and
+importing a shared calculator out of a module called `music_playlist` would have broken the guard
+that protects exactly that claim. `MIN_FREE_SCRATCH_BYTES` moved with it for the same reason
+`MAX_MASTER_BYTES` already lived in the pure module, and `music_playlist_builder` re-exports it.
+
+`test_neither_r10_module_LEARNED_about_a_playlist` now reads the **executable** source of both R10
+modules rather than the raw file, because `music_repeater`'s comments have to explain why the
+calculator it imports lives where it does — that explanation is the invariant being *defended*, and
+a guard failing on it was testing prose. The guard still catches every import, identifier,
+parameter and call; `test_the_wording_parameter_carries_no_arithmetic` pins the one thing stripped
+comments could otherwise have hidden.

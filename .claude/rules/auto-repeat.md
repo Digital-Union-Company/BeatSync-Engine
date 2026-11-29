@@ -422,3 +422,90 @@ read-out showing an estimate in automatic mode; and `confirm` removed from the r
 - **capacity refusal is covered by unit tests with injected figures, not by filling a disk.** The
   format ceiling and the space reserve are both driven through the real calculator with real
   arithmetic; no physical volume was filled, which the task forbids.
+
+
+---
+
+# R2 — final capacity and integration hardening
+
+V1 shipped the resolver, the rendering behaviour and the accepted GUI presentation, and left four
+things open that R2 closes. None of the V1 behaviour above changes: the ascending scan, the
+`strict` oracle, minimality, full-length placement, frame locking, playlist ordering and Stage-5
+cache independence are all exactly as recorded.
+
+## What was wrong, and what it cost
+
+**The capacity verdict ran AFTER the first PCM write.** `capacity_for` sat below
+`music_repeater.prepare_cycle` in the render body, and `prepare_cycle` decodes a full-length
+canonical master. So the one write automatic mode makes *before* a count exists was made with no
+capacity and no format check of any kind. The gate now travels with the call:
+`prepare_cycle(..., estimated_seconds=...)` refuses before FFmpeg is launched, and the refusal is
+proven to be a pre-write refusal by recording that `_run` was never reached.
+
+**1× was an unconditional pass.** V1 returned `ok` with `peak_bytes == 0` for a resolved count of 1,
+reasoning that no repeated master is built. True, and beside the point — by the time the question
+is asked, automatic mode has already decoded a cycle and will still mix a full-length voice master.
+The requirement at 1× is that mixed master, and it is now checked.
+
+**The figure was occupancy, not requirement.** `capacity_for` passed `repeat_render_peak_bytes`,
+which counts the decoded cycle and the joined playlist master — both already on disk at that
+moment, and therefore already absent from the free space the figure is compared against. The gate
+demanded a whole cycle more than the write needs and could refuse a render that would have fitted.
+See `.claude/rules/audio-capacity.md` for the occupancy/requirement partition.
+
+**`capacity_for` lost its `playlist` parameter**, because once the figure stopped counting the
+joined master the flag changed nothing at all, and a parameter that provably does nothing is worse
+than no parameter. A playlist render still gets playlist-named prose where it is true: at
+`music_playlist_builder.playlist_repeat_capacity`, the gate for the playlist's own write.
+
+## The automatic path's refusals, and whose they are
+
+A refusal reaching the operator in automatic mode must not advise them to lower a count they did
+not choose. Two places carry that:
+
+- `AUTO_REPEAT_WORDING` — `capacity_for`'s own prose, unchanged from V1;
+- `wording=fork_auto_repeat.AUTO_REPEAT_WORDING`, passed to `repeat_prepared_cycle` so the
+  **concatenation's** gate speaks in the same voice. The manual branch passes no wording and takes
+  `audio_master.REPEAT_WORDING`, which does say "lower the repeat count", because that operator
+  chose it.
+
+The render body's refusal label follows the same rule: `_repeat_label` is *Repeat Music to Fit* on
+the automatic branch and *Repeat Music* on the manual one, for the reason
+`music_repeat.summary_line` takes a label at all.
+
+## The decoded cycle is released when the master exists
+
+V1 held it to the `finally`, so it coexisted with the mixdown — a full-length PCM file nothing
+reads, occupying scratch the requirement arithmetic deliberately does not reserve. It is now
+discarded immediately after `repeat_prepared_cycle` returns, which is also what makes
+`cycle_written=True` honest at the mixdown moment. The `finally` keeps its own discard as an
+idempotent backstop, so a failure between the two still cleans up.
+
+## Verified, and what was deliberately not claimed
+
+A real browser **playlist** auto-repeat render was driven end to end: a real click on *Add tracks…*
+built a 3-track ordered queue, automatic mode chose **3×** (1× and 2× refused by the real planner),
+and the published file measured **1350 frames**, 54.000000 s video and audio, `pcm_s24le`, decoding
+clean — with the soundtrack order read back out of the published audio as `A B C A B C A B C`.
+
+The **native Add tracks dialog remains unverified.** The isolated launcher replaces exactly one
+function, `desktop_folders.run_picker_command`, which is the single place that spawns the
+PowerShell child holding the dialog; everything from `parse_multi_picker_output` onward is real.
+Nothing on the far side of that seam was exercised and nothing here claims otherwise.
+
+A real two-candidate **Variant Lab** batch resolved 3× independently per candidate, placed 5 of 5
+clips in full in each, and produced **exactly one** terminal notification envelope
+(`job=variant_batch`, `2 completed, 0 failed`) — counted by instrumenting the dispatcher, because
+the preference is off by default and no envelope is generated at all until it is on. With the
+manual slider standing at **7 and disabled**, both candidates still published 54 s / 1350 frames,
+not 126 s. A shared impossible placement produced `0 / 2 succeeded; stopped on candidate 1` with
+*1 candidate not attempted* — the `SHARED_FATAL` semantics, unchanged.
+
+**One finding, pre-existing and left open.** In one batch run, candidate 2 published **1349**
+frames against 54.000 s of audio — one frame short, 40 ms at 25 fps. The identical candidate
+published 1350 on a later run of the same recipe, so it is **not deterministic**, and R2 changed no
+timeline code (`video_processor.py`, `ffmpeg_processing.py`, `frame_lock.py`,
+`stage6_av_planner.py` and `music_repeat.py` are byte-identical to V1). Re-running the V1
+end-to-end harness on the R2 tree reproduced its frame counts exactly — 900 / 600 / 300 / 1350 /
+300 / refused. It is the extractor's documented "an **unmeasured** count is never a refusal" path,
+the same class as the ~36 ms residual the root `CLAUDE.md` records as deliberately left open.
