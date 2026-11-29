@@ -341,6 +341,12 @@ def _gui_namespace(export_module, *, ffmpeg="FFMPEG", ffprobe="FFPROBE"):
     namespace.update({
         "os": os, "time": time, "threading": threading, "datetime": __import__("datetime"),
         "json": json, "html_lib": __import__("html"),
+        # [FORK] R15-B R2/F1: the batch mints its invocation id with `uuid.uuid4()`, the same way
+        # `RenderLifecycle` does. `gui.py` imports `uuid` at module level, so injecting the REAL
+        # module here reflects the shipped file rather than papering over a missing import --
+        # `test_every_name_gui_uses_at_module_level_is_actually_available_there` is what proves
+        # that import exists, and this namespace only has to agree with it.
+        "uuid": __import__("uuid"),
         "List": list, "Dict": dict, "Any": object,
         "gr": _FakeGradio,
         "fork_audio": cutter, "fork_audio_batch": batch, "fork_audio_activity": panel,

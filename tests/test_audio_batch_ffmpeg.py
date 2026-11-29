@@ -529,9 +529,9 @@ def test_cancelling_a_real_batch_TERMINATES_the_live_ffmpeg_child(tmp_path, harn
     real_install = namespace["_install_audio_job"]
     real_popen = subprocess.Popen
 
-    def capture(job):
+    def capture(invocation_id, job):
         jobs.append(job)
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     def spy(*args, **kwargs):
         child = real_popen(*args, **kwargs)
@@ -584,7 +584,8 @@ def test_a_cancellation_between_real_sources_keeps_the_finished_ones(tmp_path, h
     sink = {}
     jobs = []
     real_install = namespace["_install_audio_job"]
-    namespace["_install_audio_job"] = lambda job: (jobs.append(job), real_install(job))[1]
+    namespace["_install_audio_job"] = lambda inv, job: (jobs.append(job),
+                                                        real_install(inv, job))[1]
 
     generator = namespace["_on_audio_batch_run"](
         str(source_root), True, str(tmp_path / "out"),
@@ -622,8 +623,8 @@ def test_a_cancelled_real_batch_keeps_the_clips_it_had_already_published(tmp_pat
         cutter.DEFAULT_PAD, cutter.DEFAULT_MIN_CLIP, "wav", False, sink=sink)
     job_holder = {}
     real_install = namespace["_install_audio_job"]
-    namespace["_install_audio_job"] = lambda job: (job_holder.setdefault("job", job),
-                                                   real_install(job))[1]
+    namespace["_install_audio_job"] = lambda inv, job: (job_holder.setdefault("job", job),
+                                                        real_install(inv, job))[1]
 
     frames = []
     for frame in generator:

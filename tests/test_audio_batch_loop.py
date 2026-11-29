@@ -853,11 +853,11 @@ def test_the_manifest_is_written_even_on_a_cancellation(tmp_path, harness):
 
     real_install = namespace["_install_audio_job"]
 
-    def capture(job):
+    def capture(invocation_id, job):
         job_box["job"] = job
         runner.job = job
         runner.cancel_at = ("encode", 2)
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     namespace["_install_audio_job"] = capture
     _frames, sink = _run_batch(namespace, tmp_path / "rec", tmp_path / "out")
@@ -893,10 +893,10 @@ def test_cancellation_during_extraction_keeps_what_had_already_been_published(tm
     namespace = harness(runner=runner)
     real_install = namespace["_install_audio_job"]
 
-    def capture(job):
+    def capture(invocation_id, job):
         runner.job = job
         runner.cancel_at = ("encode", 3)             # after two clips of the first source
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     namespace["_install_audio_job"] = capture
     frames, sink = _run_batch(namespace, tmp_path / "rec", tmp_path / "out")
@@ -919,10 +919,10 @@ def test_cancellation_during_analysis_stops_before_anything_is_written(tmp_path,
     namespace = harness(runner=runner)
     real_install = namespace["_install_audio_job"]
 
-    def capture(job):
+    def capture(invocation_id, job):
         runner.job = job
         runner.cancel_at = ("detect", 1)
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     namespace["_install_audio_job"] = capture
     _frames, sink = _run_batch(namespace, tmp_path / "rec", tmp_path / "out")
@@ -944,9 +944,9 @@ def test_cancellation_between_sources_leaves_the_rest_NOT_ATTEMPTED(tmp_path, ha
     captured = {}
     real_install = namespace["_install_audio_job"]
 
-    def capture(job):
+    def capture(invocation_id, job):
         captured["job"] = job
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     namespace["_install_audio_job"] = capture
     sink = {}
@@ -988,10 +988,10 @@ def test_cancelling_mid_source_marks_THAT_source_cancelled_not_not_attempted(tmp
     namespace = harness(runner=runner)
     real_install = namespace["_install_audio_job"]
 
-    def capture(job):
+    def capture(invocation_id, job):
         runner.job = job
         runner.cancel_at = ("encode", 5)             # part-way through the SECOND source
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     namespace["_install_audio_job"] = capture
     _frames, sink = _run_batch(namespace, tmp_path / "rec", tmp_path / "out")
@@ -1009,14 +1009,16 @@ def test_cancel_reports_REQUESTED_and_never_claims_the_job_stopped(tmp_path, har
     """The running generator announces the real terminal state once the work has actually stopped,
     which is the only moment anyone knows what was kept."""
     namespace = harness(runner=FakeFFmpeg())
-    idle, idle_panel = namespace["_on_audio_batch_cancel"]()
+    # [FORK] R15-B R2/F1: the press carries this page's invocation id. With nothing running the
+    # page holds `''`, which matches nothing.
+    idle, idle_panel = namespace["_on_audio_batch_cancel"]('')
     assert idle == namespace["AUDIO_BATCH_CANCEL_IDLE"]
     # `gr.skip()`, never `''` -- an empty string blanks a `gr.HTML`.
     assert not isinstance(idle_panel, str)
 
     job = _shared_runtime()["CutterJob"]()
-    namespace["_install_audio_job"](job)
-    message, panel_html = namespace["_on_audio_batch_cancel"]()
+    namespace["_install_audio_job"]("inv-1", job)
+    message, panel_html = namespace["_on_audio_batch_cancel"]("inv-1")
     assert message == namespace["AUDIO_BATCH_CANCEL_REQUESTED"]
     assert "Stop requested" in message
     assert "cancelled" not in message.lower()
@@ -1024,7 +1026,7 @@ def test_cancel_reports_REQUESTED_and_never_claims_the_job_stopped(tmp_path, har
     # No frame has been published yet, so there is no elapsed figure to preserve and nothing is
     # published rather than a zeroed panel.
     assert not isinstance(panel_html, str)
-    namespace["_clear_audio_job"]()
+    namespace["_clear_audio_job"]("inv-1")
 
 
 def test_cancel_publishes_a_CANCELLING_panel_carrying_the_jobs_OWN_clock(tmp_path, harness):
@@ -1050,16 +1052,22 @@ def test_cancel_publishes_a_CANCELLING_panel_carrying_the_jobs_OWN_clock(tmp_pat
 
     # Drive far enough that a running panel has been published, then press Cancel.
     running_markup = None
+    invocation = ''
     for _ in range(6):
         frame = next(generator)
         if frame[2] and panel.PANEL_CLASS in frame[2]:
             running_markup = frame[2]
+        # [FORK] R15-B R2/F1: the fifth output is this page's invocation id, which is what the
+        # Cancel press submits. Read it off the frame rather than invented, exactly as the browser
+        # does -- a test that supplied its own string would stop proving the wiring.
+        invocation = frame[4] or invocation
     assert running_markup, "no running panel frame was published"
+    assert invocation, "the wrapper published no invocation id"
 
     def attr(markup, name):
         return markup.split(f'{name}="')[1].split('"')[0]
 
-    message, cancel_markup = namespace["_on_audio_batch_cancel"]()
+    message, cancel_markup = namespace["_on_audio_batch_cancel"](invocation)
     assert message == namespace["AUDIO_BATCH_CANCEL_REQUESTED"]
     assert isinstance(cancel_markup, str) and panel.PANEL_CLASS in cancel_markup
 
@@ -1077,10 +1085,18 @@ def test_cancel_publishes_a_CANCELLING_panel_carrying_the_jobs_OWN_clock(tmp_pat
 
     # Drain to the terminal frame; afterwards a further press publishes NOTHING, because the job
     # is over and reviving its panel would be a lie.
-    for _frame in generator:
+    last = None
+    for last in generator:
         pass
-    _again, after = namespace["_on_audio_batch_cancel"]()
+    # [FORK] R15-B R2/F1: and the terminal frame cleared this page's id, so the press the browser
+    # would actually make submits `''`. Asserted BOTH ways -- with the cleared value the page now
+    # holds, and with the id it used to hold, because the second is the stale press that V1
+    # delivered to whatever batch had started since.
+    assert last[4] == '', "the terminal frame did not clear the invocation id"
+    _again, after = namespace["_on_audio_batch_cancel"](last[4])
     assert not isinstance(after, str)
+    _stale, stale_panel = namespace["_on_audio_batch_cancel"](invocation)
+    assert not isinstance(stale_panel, str)
 
 
 def test_the_cancelling_panel_advances_the_clock_rather_than_resetting_it(tmp_path, harness):
@@ -1091,10 +1107,10 @@ def test_the_cancelling_panel_advances_the_clock_rather_than_resetting_it(tmp_pa
     """
     namespace = harness(runner=FakeFFmpeg())
     job = _shared_runtime()["CutterJob"]()
-    namespace["_install_audio_job"](job)
+    namespace["_install_audio_job"]("inv-clock", job)
     # A frame published "two seconds ago", with the start readings a real frame carries.
     now = time.perf_counter()
-    namespace["_publish_audio_panel"]({
+    namespace["_publish_audio_panel"]("inv-clock", {
         "phase": panel.PHASE_CUTTING_SOURCE, "job_token": "audiocut1", "phase_token": "audiocut1-2",
         "job_ms": 2000, "phase_ms": 500, "source": "a.wav", "position": 1, "position_total": 2,
         "clip_done": 1, "clip_total": 3, "indeterminate": False, "completed": 0, "skipped": 0,
@@ -1103,7 +1119,7 @@ def test_the_cancelling_panel_advances_the_clock_rather_than_resetting_it(tmp_pa
         "_job_started": now - 2.0, "_phase_started": now - 0.5,
     })
     time.sleep(0.25)
-    _message, markup = namespace["_on_audio_batch_cancel"]()
+    _message, markup = namespace["_on_audio_batch_cancel"]("inv-clock")
 
     def attr(name):
         return markup.split(f'{name}="')[1].split('"')[0]
@@ -1114,7 +1130,10 @@ def test_the_cancelling_panel_advances_the_clock_rather_than_resetting_it(tmp_pa
     assert int(attr("data-phase-ms")) >= 750
     # The private readings never reach the rendered record.
     assert "_job_started" not in markup and "_phase_started" not in markup
-    namespace["_clear_audio_job"]()
+    # Nor does the owning invocation, which rides with the facts for the same reason and is popped
+    # on the same path (R15-B R2/F1).
+    assert "_invocation" not in markup
+    namespace["_clear_audio_job"]("inv-clock")
 
 
 def test_the_cancel_registration_writes_only_the_status_line_and_the_panel(harness):
@@ -1128,7 +1147,11 @@ def test_the_cancel_registration_writes_only_the_status_line_and_the_panel(harne
                 and getattr(node.func.value, "id", None) == "audio_batch_cancel_btn"
                 and node.func.attr == "click")
     kwargs = {kw.arg: _ast.unparse(kw.value) for kw in call.keywords}
-    assert kwargs["inputs"] == "[]"
+    # [FORK] R15-B R2/F1: exactly ONE input, and it is the per-session invocation id. V1 passed
+    # `[]`, which is what made Cancel a stop aimed at whatever was installed when it landed.
+    # Pinned as an exact list so a second input -- a widget, a folder, a `gr.Request` -- has to be
+    # argued for here: this handler's whole safety property is that it reads one opaque string.
+    assert kwargs["inputs"] == "[audio_batch_invocation_state]"
     assert kwargs["outputs"] == "[audio_batch_status, audio_batch_progress]"
     assert kwargs["concurrency_limit"] == "None"
 
@@ -1140,10 +1163,10 @@ def test_a_cancellation_adds_no_delete_path(tmp_path, harness):
     namespace = harness(runner=runner)
     real_install = namespace["_install_audio_job"]
 
-    def capture(job):
+    def capture(invocation_id, job):
         runner.job = job
         runner.cancel_at = ("encode", 3)
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     namespace["_install_audio_job"] = capture
     _frames, sink = _run_batch(namespace, tmp_path / "rec", tmp_path / "out")
@@ -1302,9 +1325,9 @@ def test_the_mutex_is_released_on_every_terminal_path(tmp_path, harness):
         if install:
             real = namespace["_install_audio_job"]
 
-            def capture(job):
+            def capture(invocation_id, job):
                 install(runner, job)
-                return real(job)
+                return real(invocation_id, job)
             namespace["_install_audio_job"] = capture
         try:
             _run_batch(namespace, tmp_path / "rec", tmp_path / "out")
@@ -1438,10 +1461,10 @@ def test_a_cancelled_batch_still_offers_the_clips_it_kept(tmp_path, harness):
     namespace = harness(runner=runner)
     real_install = namespace["_install_audio_job"]
 
-    def capture(job):
+    def capture(invocation_id, job):
         runner.job = job
         runner.cancel_at = ("encode", 3)
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     namespace["_install_audio_job"] = capture
     frames, _sink = _run_batch(namespace, tmp_path / "rec", tmp_path / "out", ui=True)
@@ -1631,10 +1654,10 @@ def test_a_cancelled_batch_is_announced_as_CANCELLED_whatever_its_counts(tmp_pat
     namespace = harness(runner=runner)
     real_install = namespace["_install_audio_job"]
 
-    def capture(job):
+    def capture(invocation_id, job):
         runner.job = job
         runner.cancel_at = ("encode", 1)
-        return real_install(job)
+        return real_install(invocation_id, job)
 
     namespace["_install_audio_job"] = capture
     _run_batch(namespace, tmp_path / "rec", tmp_path / "out", ui=True)
@@ -1794,12 +1817,14 @@ def test_the_three_button_states_come_back_only_on_the_terminal_frame(tmp_path, 
     _media(tmp_path / "rec", "a.wav")
     namespace = harness(runner=FakeFFmpeg(silence_log=_THREE_CLIPS))
     frames, _sink = _run_batch(namespace, tmp_path / "rec", tmp_path / "out", ui=True)
+    # [FORK] R15-B R2/F1: the buttons moved from indices 4-6 to 5-7, because the per-session
+    # invocation id was appended as the FIFTH output, after the handoff record and before them.
     for frame in frames[:-1]:
-        count, start, cancel = frame[4], frame[5], frame[6]
+        count, start, cancel = frame[5], frame[6], frame[7]
         assert count == {"interactive": False}
         assert start == {"interactive": False}
         assert cancel == {"interactive": True}
-    count, start, cancel = frames[-1][4], frames[-1][5], frames[-1][6]
+    count, start, cancel = frames[-1][5], frames[-1][6], frames[-1][7]
     assert count == {"interactive": True}
     assert start == {"interactive": True}
     assert cancel == {"interactive": False}
@@ -1819,8 +1844,12 @@ def test_the_batch_writes_no_single_file_widget(harness):
                 and node.func.attr == "click")
     outputs = [_ast.unparse(item) for item
                in next(kw for kw in call.keywords if kw.arg == "outputs").value.elts]
+    # [FORK] R15-B R2/F1: eight, with `audio_batch_invocation_state` appended fifth. It is the one
+    # output that fix added, and the list stays pinned in full so a ninth -- in particular any
+    # Single File widget -- has to be argued for here.
     assert outputs == ["audio_batch_status", "audio_batch_summary", "audio_batch_progress",
-                       "audio_handoff_state", "audio_batch_count_btn",
+                       "audio_handoff_state", "audio_batch_invocation_state",
+                       "audio_batch_count_btn",
                        "audio_batch_start_btn", "audio_batch_cancel_btn"], outputs
     for forbidden in ("audio_cut_btn", "audio_analyze_btn", "audio_report", "audio_table",
                       "audio_plan", "status_output", "process_btn", "cut_run_btn"):

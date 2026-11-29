@@ -216,7 +216,18 @@ These apply in almost every session. Each has a scoped rule with the full contra
   **terminates and reaps the live FFmpeg child** rather than waiting it out, which is the one thing
   the Raw Cutter's boundary-only stop does not do. The review handoff is **R15-C's, untouched** — a
   `MODE_BATCH` record into the existing `audio_handoff_state`, so there is no second review surface
-  and no second source-discovery engine. → `.claude/rules/audio-batch.md`
+  and no second source-discovery engine.
+  **And the mutex is taken FIRST, before any probing (R2/F2).** V1 validated ahead of it — an
+  `-encoders` child, an FFprobe of the operator's file, a **full recursive folder scan** — so a
+  competing press whose scan spanned the active job's release was measured *acquiring the lock* and
+  running as a delayed second job. Only pure widget resolution may precede admission now; every
+  refusal message and the validation order are unchanged. **A Cancel names the batch it belongs to
+  (R2/F1):** `_AUDIO_BATCH_JOB` holds `(invocation_id, job)` and the id rides in that page's own
+  `gr.State`, because V1's argument-less handler let a stale press cancel the *next* batch and let a
+  second browser session both stop and **read the panel of** a batch it did not own. A page that
+  never ran a batch holds `''` and matches nothing, so cross-session refusal is structural — and a
+  **refused** competing Start can no longer overwrite or clear the running batch's panel facts. →
+  `.claude/rules/audio-batch.md`
 - **Cancellation (C3-R1A, extended into Stage 5 by FUN Stage-5 Cancel).** Exactly one
   `RenderLifecycle` per top-level render event — one Create Music Video click, or the **whole**
   2–4-candidate batch. FFmpeg-class children are terminated *and reaped* before `RenderCancelled`

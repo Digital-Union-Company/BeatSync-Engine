@@ -241,6 +241,84 @@ positionally — or writing `preferences.json` from inside a long-running job ha
 justified by a pre-filled text box; the reasoning is recorded in `src/beatsync_fork/user_prefs.py`
 where the key would have gone.
 
+### Fixed — 2026-11-29 (R15-B R2: the Audio Cutter's Cancel stopped the wrong job, and its admission could be outrun)
+
+Two findings against the V1 candidate (`36b6ae4c`), both **reproduced as observable behaviour before
+anything was changed** by driving the real shipped handler bodies. Added to the same draft PR #118.
+
+**F1 — a Cancel had no idea which job it belonged to.** `_on_audio_batch_cancel` took **no
+arguments** and reached the process-global `_AUDIO_BATCH_JOB` directly, so it was a stop aimed at
+whatever happened to be installed when the click landed. Three measured consequences:
+
+- a **delayed Cancel belonging to a batch that had already finished cancelled the NEXT batch** —
+  reproduced as `job_b.cancelled == True` after batch A's own press;
+- a **second browser session**, which had never started a batch, cancelled the owner's batch **and
+  received the owner's rendered panel in its own page** — another operator's source filename,
+  position and counts. The stop was the obvious half; the read was the worse one;
+- a **refused** competing Start still drives `_on_audio_batch_run_ui`, and its frames went to the
+  shared panel slot: first its own `Discovering files` frame with a **fresh `job_token` and
+  `job_ms: 0`**, then its terminal frame **cleared the slot outright** — after which the owner's
+  Cancel could not render a `Cancelling` frame at all. So a competing click destroyed the running
+  batch's panel facts.
+
+The fix is the mechanism this application already uses for renders (`_active_render_slot`), reused
+rather than reinvented. `_AUDIO_BATCH_JOB` holds `(invocation_id, job)`; the id is minted per
+admitted batch with `uuid4`, published into that page's own `gr.State` on the first running frame and
+cleared on the terminal one; and the Cancel registration's **one** input is that string. Every slot
+accessor is identity-scoped — `_clear_audio_job` takes the panel facts out with the token on the same
+guarded lines, `_publish_audio_panel` writes only when the **job** slot names the invocation, and
+`_audio_cancel_requested` cannot read another batch's flag. **Cross-session refusal is structural
+rather than a check:** a page that never ran a batch holds `''`, which matches nothing, so there is no
+session comparison to get wrong. Everything the V1 browser measurement established is preserved — the
+job token is reused and never minted, both clocks are recomputed at press time, and a press with
+nothing running answers `gr.skip()` rather than `''`.
+
+**F2 — slow preflight ran ahead of admission, so a conflicting click could become a second job.**
+V1 ran the whole preflight *before* taking `_AUDIO_CUT_LOCK`, on the argument that a refused batch
+should hold nothing. The argument was right about the goal and wrong about the cost: that preflight
+contains an `-encoders` child, two `realpath` resolutions and **a full recursive folder scan** —
+minutes on a real library — and the single cut's version runs a real FFprobe of the operator's file.
+Reproduced: a competing Start whose scan **began** during an active job and completed after that job
+released the lock went on to **acquire it**, creating a batch directory and publishing three clips
+where the press should have been refused. The non-blocking `acquire` is now the **first** thing both
+entry points do; only pure widget resolution stays outside it. Measured after the fix: the competing
+press never reaches discovery at all and launches **zero** children.
+
+Every refusal message and the validation order are unchanged in both modes, so the only behaviour
+that differs is which answer a *contended* press gets — the truthful busy refusal instead of a probe
+it was never going to be allowed to use. A refused batch still creates no directory and announces
+nothing; it now also holds the mutex for the few milliseconds the validation takes and gives it back
+from the preflight's own `finally`, including under `GeneratorExit`. **The batch body was not
+re-indented or re-ordered:** two scopes rather than one, so the loop, the storage clauses, the
+cancellation clauses and the single finalisation are untouched.
+
+**And a third, latent, closed by the same edit.** `validated` flips **after**
+`plan_item_directories` and `_audio_tools()`. V1 ran those two unprotected between
+`_install_audio_job` and its `try`, so a missing FFmpeg raised there, **stranded the mutex**, and
+locked the operator out of *both* Audio Cutter modes until the application was restarted.
+
+**Verification.** `tests/test_audio_batch_admission.py` is new (23 tests) and **19 of its 23 were
+proved to fail on the pristine `36b6ae4c` tree** before being relied on; the other four are
+preservation and new-structure guards that correctly pass on both. Two positive controls come first,
+because a fix that refuses everything is not a fix: the owning session's Cancel still lands, reuses
+its token and renders `00:07`; and an admitted batch still runs. The refusal case asserts the owner's
+facts are **byte-identical** before, during and after a competing press. Fifteen existing tests in
+`tests/test_audio_batch_loop.py` were updated to the new contract — the arity of the slot accessors,
+the Cancel input, and the button indices, which moved from 4–6 to 5–7 because the invocation id is
+the fifth output.
+
+**Residual, stated rather than swept.** A Cancel and the generator's terminal frame are two separate
+HTTP events, and the server does not control their delivery order. The identity check closes the
+stale, cross-session and already-finalised cases deterministically, but a press whose read lands in
+the sub-millisecond window before the terminal frame clears the facts can still be delivered after
+it. The render panel carries the same residual for the same reason.
+
+**What it does not change.** No cutting algorithm, output format, layout, manifest, checkpoint,
+storage classification, notification count or handoff behaviour. The mutex stays narrow and no second
+admission coordinator was introduced — unrelated render work is still not serialised. R15-A remains
+cancelled. It reaches no Stage-5 request, Qwen prompt, persisted record or cache identity, and grants
+no cleanup, deletion, migration or retention authority.
+
 ### Released — 2026-11-29 (UX-RENDER-ACTIVITY V1 + R2 merged and installed as `eecce21e`)
 
 PR #117 (head `fd49eb99`) merged into `main` as the ordinary two-parent merge commit

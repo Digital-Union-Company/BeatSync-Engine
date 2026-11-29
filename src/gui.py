@@ -14168,22 +14168,26 @@ def _on_audio_cut(source, output_folder, threshold, min_silence, pad, min_clip, 
     #: tab is gone and the only state a refusal still has to clear is the offer itself.
     blank = (None,)
 
-    mp3_problem = _audio_mp3_problem(settings['format'])
-    if mp3_problem:
-        return (f"❌ Nothing was written — {mp3_problem}", [], *blank)
-
-    info, refusal = _audio_probe(source)
-    if refusal:
-        return (refusal, [], *blank)
-
-    folder = (output_folder or '').strip().strip('"')
-    if not folder:
-        return ("❌ Choose an output folder first.", [], *blank)
-    # [FORK] Digital-Union (R15-B): ADMISSION. Everything above is instantaneous input
-    # validation -- an unsupported format, an unreadable source, no output folder -- and a
-    # press refused there holds nothing, creates nothing and announces nothing, which is the
-    # same discipline a refused Raw Cutter press follows. From here on the job does real work,
-    # so it takes the Audio Cutter's own mutex.
+    # [FORK] Digital-Union (R15-B R2/F2): ADMISSION IS FIRST, before any probing.
+    #
+    # V1 put the mutex below the three validations, on the argument that they were "instantaneous
+    # input validation". **Two of the three are not**: `_audio_mp3_problem` runs an `-encoders`
+    # child and `_audio_probe` runs a real FFprobe against the operator's file -- seconds on a
+    # large recording over a network path, and both were measured launching children on the V1
+    # tree while the mutex was already held by another audio job.
+    #
+    # That made the ordering a genuine admission defect rather than wasted work: a press whose
+    # probe BEGAN during an active job and finished after that job released the lock was
+    # **admitted as a delayed second job**, cutting against arguments captured before the first
+    # job had even finished. Reproduced end to end on the Folder Batch half, where the window is
+    # a whole folder scan wide. Taking the mutex first collapses the window to nothing: the
+    # non-blocking `acquire` is a test-and-set evaluated against the one authority, and nothing
+    # slow runs ahead of it.
+    #
+    # Only the PURE resolution above stays outside -- `_audio_settings` reads widget values and
+    # touches no disk and no process. Every validation below keeps its original order and its
+    # original wording, so the only behaviour that changed is which answer a *contended* press
+    # gets: the truthful busy refusal instead of a probe it was never going to be allowed to use.
     #
     # `_AUDIO_CUT_LOCK`, deliberately NOT `_RENDER_LOCK`: see that lock's declaration for why
     # serialising audio cutting against renders would be the wrong trade. One non-blocking
@@ -14192,13 +14196,26 @@ def _on_audio_cut(source, output_folder, threshold, min_silence, pad, min_clip, 
     if not _AUDIO_CUT_LOCK.acquire(blocking=False):
         return (_audio_busy_message(), [], *blank)
     try:
+        mp3_problem = _audio_mp3_problem(settings['format'])
+        if mp3_problem:
+            return (f"❌ Nothing was written — {mp3_problem}", [], *blank)
+
+        info, refusal = _audio_probe(source)
+        if refusal:
+            return (refusal, [], *blank)
+
+        folder = (output_folder or '').strip().strip('"')
+        if not folder:
+            return ("❌ Choose an output folder first.", [], *blank)
         try:
             silences, segments, failure = _audio_plan(info, settings)
         except Exception as failure:                      # noqa: BLE001
             # [FORK] R17-A: the analysis actually ran, so a failure here is a terminal outcome worth
-            # announcing. The three refusals above are instantaneous input validation -- an unsupported
-            # format, an unreadable source, no output folder -- and deliberately announce nothing, the
-            # same discipline that gives a refused Raw Cutter press no activity panel.
+            # announcing. The three refusals above are input validation -- an unsupported format, an
+            # unreadable source, no output folder -- and deliberately announce nothing, the same
+            # discipline that gives a refused Raw Cutter press no activity panel. (R15-B R2/F2 moved
+            # them INSIDE the mutex without reordering them or changing a single one of their
+            # messages; they are still the three answers that announce nothing.)
             _notify_audio_cut(request, failed_outright=True)
             return (f"❌ Analysis failed: {failure}", [], *blank)
         if failure:
@@ -14343,6 +14360,23 @@ _AUDIO_CUT_LOCK = threading.Lock()
 #:
 #: The `CutterJob` CLASS is reused (`audio_batch_export` imports it), because a second cancellation
 #: vocabulary is exactly what a caller's broad `except Exception` must not have to know about.
+#:
+#: **[FORK] R15-B R2/F1: the slot now holds `(invocation_id, job)`, never a bare job.** V1 held the
+#: token alone, and a Cancel event that carried no identity at all was therefore a signal to
+#: *whatever was installed at the moment it landed*. Measured on the V1 tree, that was two separate
+#: defects rather than one theoretical hazard:
+#:
+#:   * a delayed Cancel belonging to a batch that had **already finished** cancelled the NEXT
+#:     batch -- reproduced as `job_b.cancelled == True` after batch A's own press;
+#:   * a **second browser session**, which had never started a batch, cancelled the owner's batch
+#:     and received the owner's panel HTML in its own page -- a cross-session stop *and* a readout
+#:     of another operator's source names and counts.
+#:
+#: The fix is the one this application already uses for renders (`_active_render_slot`): the id is
+#: minted per admitted batch, published into that page's own `gr.State`, and compared here. A
+#: session that never ran a batch holds `''` and matches nothing, so cross-session refusal is
+#: structural rather than a check that could be forgotten. The module-level value stays exactly
+#: `None` -- `tests/test_r15c_audio_review_consolidation.py` pins that literal.
 _AUDIO_JOB_LOCK = threading.Lock()
 _AUDIO_BATCH_JOB = None
 
@@ -14374,35 +14408,91 @@ _AUDIO_BATCH_JOB = None
 _AUDIO_BATCH_PANEL = {}
 
 
-def _install_audio_job(job) -> None:
-    """Publish the running audio batch's token so Cancel Batch can reach it."""
+def _install_audio_job(invocation_id, job) -> None:
+    """Publish the admitted batch's token under its invocation id, so Cancel can match it.
+
+    Only ever called by the generator that already holds `_AUDIO_CUT_LOCK`, so an "install" never
+    races another install -- but the slot's own lock is still what a concurrent Cancel read
+    synchronises against. Exactly the division `_install_active_render` makes for renders.
+    """
     global _AUDIO_BATCH_JOB
     with _AUDIO_JOB_LOCK:
-        _AUDIO_BATCH_JOB = job
+        _AUDIO_BATCH_JOB = (str(invocation_id), job)
 
 
-def _clear_audio_job() -> None:
-    """Drop the token. Called from the batch's `finally`, before the mutex is released."""
+def _clear_audio_job(invocation_id) -> None:
+    """Drop the token **and the panel facts**, but ONLY if the slot still names this invocation.
+
+    Called from the batch's `finally`, before the mutex is released. The identity test is what
+    stops a stale finaliser -- an abandoned batch's delayed cleanup -- from clearing a NEWER
+    batch's slot; the check and the clear are one atomic step under the lock, the same property
+    `_clear_active_render` rests on.
+
+    **The panel goes out with the token, on the same guarded lines.** The two cannot then disagree
+    about which batch is live, which is what makes a Cancel pressed after the run answer "nothing
+    to cancel" instead of reviving a panel for a job that has finished. It also closes the
+    terminal-frame race in the direction that matters: the inner generator's `finally` runs before
+    the wrapper's terminal frame is composed, so by the time the real outcome is on screen there
+    are no facts left for a late Cancel to paint `Cancelling` over them with.
+    """
     global _AUDIO_BATCH_JOB
     with _AUDIO_JOB_LOCK:
-        _AUDIO_BATCH_JOB = None
+        if _AUDIO_BATCH_JOB is not None and _AUDIO_BATCH_JOB[0] == str(invocation_id):
+            _AUDIO_BATCH_JOB = None
+            _AUDIO_BATCH_PANEL.clear()
 
 
-def _publish_audio_panel(facts) -> None:
+def _publish_audio_panel(invocation_id, facts) -> None:
     """Record the panel facts the last running frame rendered, so Cancel can reuse them.
 
-    Plain primitives only, copied in. Cleared with an empty mapping at the terminal frame, which
-    is what makes a Cancel pressed when nothing is running publish nothing at all.
+    Plain primitives only, copied in, and **written only when the job slot still names this exact
+    invocation**.
+
+    [FORK] R15-B R2/F1: that guard is the fix for a measured defect, not belt-and-braces. V1's
+    publication was unconditional, and `_on_audio_batch_run_ui` publishes a frame for *every*
+    invocation it drives -- including one the mutex **refused**. So a competing Start while a batch
+    was running did two things to the running batch's panel, both reproduced on the V1 tree:
+
+      1. its own `Discovering files` frame landed in the shared slot carrying a FRESH `job_token`
+         and `job_ms: 0`, so a Cancel in that window would have reset the browser's clock anchor
+         and made a seven-second-old job look like one that had just started -- the very failure
+         R2/F2 corrected for the render panel;
+      2. its terminal frame then **cleared the slot outright**, after which the owner's Cancel
+         could no longer render a `Cancelling` frame at all.
+
+    A refused request holds no invocation id (it never reached admission), so it matches nothing
+    and both writes are now no-ops. The owner's facts survive its refusal untouched.
     """
+    if not invocation_id:
+        return
     with _AUDIO_JOB_LOCK:
+        slot = _AUDIO_BATCH_JOB
+        if slot is None or slot[0] != str(invocation_id):
+            return
         _AUDIO_BATCH_PANEL.clear()
-        _AUDIO_BATCH_PANEL.update(dict(facts or {}))
+        if facts:
+            _AUDIO_BATCH_PANEL.update(dict(facts))
+            # The owning invocation rides WITH the facts rather than in a fourth module-level name,
+            # the same way `_job_started` and `_phase_started` already do: `_audio_panel_facts`
+            # pops it, so nothing private ever reaches `AudioBatchActivityState(**facts)`.
+            _AUDIO_BATCH_PANEL['_invocation'] = str(invocation_id)
 
 
-def _audio_panel_facts() -> dict:
-    """A copy of those facts, or `{}` when no batch is running."""
+def _audio_panel_facts(invocation_id) -> dict:
+    """A copy of those facts, or `{}` unless they belong to this exact invocation.
+
+    `{}` covers every case a Cancel must not publish a panel for: no batch running, a batch that
+    has already finalised (the facts went out with the token), a batch that has not emitted its
+    first frame yet, and a batch belonging to somebody else.
+    """
+    if not invocation_id:
+        return {}
     with _AUDIO_JOB_LOCK:
-        return dict(_AUDIO_BATCH_PANEL)
+        if _AUDIO_BATCH_PANEL.get('_invocation') != str(invocation_id):
+            return {}
+        facts = dict(_AUDIO_BATCH_PANEL)
+    facts.pop('_invocation', None)
+    return facts
 
 
 def _audio_busy_message() -> str:
@@ -14434,7 +14524,7 @@ def _audio_batch_buttons(*, count: bool, start: bool, cancel: bool):
             gr.update(interactive=bool(cancel)))
 
 
-def _audio_batch_activity(clock, phase, *, key=None, **facts) -> str:
+def _audio_batch_activity(clock, phase, *, key=None, invocation='', **facts) -> str:
     """A RUNNING frame: declare the phase that is about to execute, then render it.
 
     The reading is `time.perf_counter()` -- monotonic, so a system clock adjustment mid-job cannot
@@ -14457,13 +14547,19 @@ def _audio_batch_activity(clock, phase, *, key=None, **facts) -> str:
     # `job_ms` can be seconds old -- a `Cancelling` panel reading `00:00` seven seconds into a run
     # was what the first measurement showed. Storing the readings lets the Cancel recompute both
     # figures at press time, from the same monotonic source, with no clock object held anywhere.
-    _publish_audio_panel(dict(fork_audio_activity.panel_facts(state),
+    #
+    # [FORK] R15-B R2/F1: scoped to the OWNING invocation. `invocation` is `''` for a request the
+    # mutex refused -- which still drives this renderer, because the wrapper publishes a frame for
+    # every invocation it drives -- and an empty id matches nothing, so a refused press can no
+    # longer overwrite the running batch's facts with its own zeroed clock.
+    _publish_audio_panel(invocation,
+                         dict(fork_audio_activity.panel_facts(state),
                               _job_started=now - state.job_ms / 1000.0,
                               _phase_started=now - state.phase_ms / 1000.0))
     return fork_audio_activity.activity_html(state)
 
 
-def _audio_batch_activity_final(clock, phase, status, **facts) -> str:
+def _audio_batch_activity_final(clock, phase, status, invocation='', **facts) -> str:
     """A TERMINAL frame: both timers freeze where the work actually left them.
 
     `data-running="0"`, so the browser writes these figures verbatim and stops advancing them. The
@@ -14473,7 +14569,14 @@ def _audio_batch_activity_final(clock, phase, status, **facts) -> str:
     """
     # The run is over, so the Cancel event must have nothing left to publish: a press afterwards
     # answers `gr.skip()` rather than reviving a panel for a job that has finished.
-    _publish_audio_panel({})
+    #
+    # [FORK] R15-B R2/F1: identity-scoped, and now **belt-and-braces rather than the mechanism**.
+    # The clearing that matters happens in `_clear_audio_job`, which the inner generator's
+    # `finally` has already run by the time this frame is composed -- so on the ordinary path the
+    # slot is empty and this call is a no-op. It is kept because it costs nothing and because a
+    # refused invocation's `''` makes it a no-op too, where V1's unconditional `{}` was exactly
+    # how a refused competing Start wiped the running batch's facts.
+    _publish_audio_panel(invocation, {})
     return fork_audio_activity.activity_html(
         fork_audio_activity.snapshot(clock, time.perf_counter(), status=status, running=False,
                                      phase=phase, **facts))
@@ -14572,10 +14675,27 @@ def _on_audio_batch_run(input_folder, recursive, output_folder, threshold, min_s
     Yields `(live_status, final_summary)`. The summary stays empty until the end, so the operator is
     never shown a half-built report as if it were the result.
 
-    **Validation order is deliberate and all of it happens BEFORE the mutex is taken**, so a refused
-    batch creates no directory, holds no lock and announces nothing: the MP3 encoder check once for
-    the whole run, then the two roots resolved and checked for nesting, then discovery, then the
-    capacity floor. Only then is admission attempted.
+    **[FORK] R15-B R2/F2: ADMISSION IS FIRST, and every validation happens INSIDE the mutex.**
+
+    V1 ran the whole preflight before acquiring the lock, on the argument that a refused batch
+    should hold nothing. The argument was right about the goal and wrong about the cost: that
+    preflight contains an `-encoders` child, two `realpath` resolutions and a **full recursive
+    folder scan**, which on a real library is minutes of work. A competing Start whose scan began
+    during an active job and finished after that job released the lock therefore *acquired it* and
+    ran as a delayed second job -- reproduced on the V1 tree, which admitted it, created a batch
+    directory and published three clips where the press should have been refused outright.
+
+    So the non-blocking `acquire` is now the first thing that happens, and the validation order
+    below is otherwise unchanged: the MP3 encoder check once for the whole run, then the two roots
+    resolved and checked for nesting, then discovery, then the measured capacity floor. A batch
+    refused by any of them still creates no directory and still announces nothing -- it now also
+    holds the mutex for the few milliseconds that takes, and releases it from the `finally` on
+    every one of those paths.
+
+    The job token is installed **after** the preflight, exactly as in V1: during discovery there is
+    no child to terminate, so a Cancel pressed then is truthfully told nothing is running. What is
+    new is that the token is installed under a minted invocation id, which is what lets a Cancel
+    name the batch it belongs to (see `_AUDIO_BATCH_JOB`).
 
     `sink` is an OPTIONAL output-only dict for the presentation wrapper. It defaults to a throwaway,
     so this function stays callable with its nine arguments alone -- which is what lets the test
@@ -14592,58 +14712,102 @@ def _on_audio_batch_run(input_folder, recursive, output_folder, threshold, min_s
         pad=resolved['pad'], min_clip=resolved['min_clip'], fmt=resolved['format'],
         fade_edges=resolved['fade_edges'], recursive=bool(recursive))
 
-    # Asked ONCE for the whole batch rather than per source, which is the only sensible place for it:
-    # a missing `libmp3lame` would otherwise be discovered as every clip of every source failing with
-    # an FFmpeg error the operator has no way to read. The single cut asks the same question through
-    # the same helper.
-    mp3_problem = _audio_mp3_problem(settings.fmt)
-    if mp3_problem:
-        yield f"❌ Nothing was written — {mp3_problem}", ''
-        return
-
-    source_root, output_root, error = audio_export.resolve_batch_roots(input_folder, output_folder)
-    if error:
-        yield f"❌ {error}", ''
-        return
-
-    found = audio_export.discover_batch_sources(source_root, recursive)
-    if not found.ok:
-        yield f"❌ {found.error}", ''
-        return
-    if not found.paths:
-        yield fork_audio_batch.discovery_text(0, found.root, bool(recursive)), ''
-        return
-
-    # The input list is FROZEN here, before anything is written: the manifest, the output layout, the
-    # progress counter and the identity comparison all refer to this exact ordered tuple.
-    sources = found.paths
-    frozen_identities = found.identities
-    total = len(sources)
-
-    # The capacity preflight. It sits inside the pre-mutex validation block -- after the roots are
-    # resolved and the list is frozen, before admission -- so a refused batch holds nothing and,
-    # unlike a check placed after `prepare_batch_directory`, leaves no empty batch folder behind to
-    # be mistaken for an attempted run.
-    #
-    # `output_root` is already `realpath`-resolved, so the volume measured is the one the clips will
-    # really land on even when the output folder is a junction. No source has been probed yet, so
-    # there is no duration to estimate from: this is the measured floor check alone, which is the
-    # only one that can honestly refuse before any audio has been looked at.
-    capacity = audio_export.capacity_for_export(output_root)
-    if not capacity.ok:
-        yield f"❌ {capacity.refusal}", ''
-        return
-
+    # ADMISSION FIRST (R15-B R2/F2). Nothing above this line touches a disk or starts a process:
+    # `_audio_settings` and `BatchSettings` are pure widget resolution. Everything below it does,
+    # which is exactly why it may not run ahead of the one admission authority.
     if not _AUDIO_CUT_LOCK.acquire(blocking=False):
         yield _audio_busy_message(), ''
         return
-    job = audio_export.CutterJob()
-    _install_audio_job(job)
 
-    clock_started = time.perf_counter()
-    started_at = datetime.datetime.now()
-    layout = fork_audio_batch.plan_item_directories(sources, found.root)
-    ffmpeg, ffprobe = _audio_tools()
+    # The preflight runs under the mutex, and the mutex is released again on every one of its
+    # refusal paths -- including the abandoned-stream path, where `GeneratorExit` unwinds through
+    # this same `finally`. `validated` flips only on the path that goes on to do real work, which
+    # is the one path that must NOT release here: from there the batch's own `try/finally` below
+    # owns the mutex until the work and its children have genuinely finished.
+    #
+    # Two scopes rather than one, deliberately: the batch body keeps its original `try/finally`
+    # untouched, so moving admission did not re-indent, re-order or otherwise disturb the loop,
+    # the storage clauses, the cancellation clauses or the single finalisation.
+    #
+    # `invocation_id` is bound to `''` BEFORE the `try`, so the `finally` can name it on a path
+    # that failed before the token was minted. An empty id matches nothing, which is what makes
+    # the cleanup call there safe rather than conditional on a second flag.
+    validated = False
+    invocation_id = ''
+    try:
+        # Asked ONCE for the whole batch rather than per source, which is the only sensible place
+        # for it: a missing `libmp3lame` would otherwise be discovered as every clip of every
+        # source failing with an FFmpeg error the operator has no way to read. The single cut asks
+        # the same question through the same helper.
+        mp3_problem = _audio_mp3_problem(settings.fmt)
+        if mp3_problem:
+            yield f"❌ Nothing was written — {mp3_problem}", ''
+            return
+
+        source_root, output_root, error = audio_export.resolve_batch_roots(input_folder,
+                                                                           output_folder)
+        if error:
+            yield f"❌ {error}", ''
+            return
+
+        found = audio_export.discover_batch_sources(source_root, recursive)
+        if not found.ok:
+            yield f"❌ {found.error}", ''
+            return
+        if not found.paths:
+            yield fork_audio_batch.discovery_text(0, found.root, bool(recursive)), ''
+            return
+
+        # The input list is FROZEN here, before anything is written: the manifest, the output
+        # layout, the progress counter and the identity comparison all refer to this exact ordered
+        # tuple.
+        sources = found.paths
+        frozen_identities = found.identities
+        total = len(sources)
+
+        # The capacity preflight. It sits at the end of the validation block -- after the roots are
+        # resolved and the list is frozen -- so a refused batch creates nothing and, unlike a check
+        # placed after `prepare_batch_directory`, leaves no empty batch folder behind to be
+        # mistaken for an attempted run.
+        #
+        # `output_root` is already `realpath`-resolved, so the volume measured is the one the clips
+        # will really land on even when the output folder is a junction. No source has been probed
+        # yet, so there is no duration to estimate from: this is the measured floor check alone,
+        # which is the only one that can honestly refuse before any audio has been looked at.
+        capacity = audio_export.capacity_for_export(output_root)
+        if not capacity.ok:
+            yield f"❌ {capacity.refusal}", ''
+            return
+        # Admitted, validated, and about to do real work: mint this batch's identity and publish
+        # its token. `uuid4` for the same reason the render's `invocation_id` uses it -- it has to
+        # be unique against every batch this process ever runs, not merely against the current one,
+        # because the whole point is that a Cancel minted for a FINISHED batch must fail to match.
+        invocation_id = str(uuid.uuid4())
+        job = audio_export.CutterJob()
+        _install_audio_job(invocation_id, job)
+        # Published for the wrapper, which threads it into every panel publication and into this
+        # page's own `gr.State` so Cancel Batch can name the batch it belongs to. Written BEFORE
+        # the first frame is yielded, so no frame the wrapper renders is ever missing its owner.
+        sink['invocation'] = invocation_id
+
+        clock_started = time.perf_counter()
+        started_at = datetime.datetime.now()
+        layout = fork_audio_batch.plan_item_directories(sources, found.root)
+        ffmpeg, ffprobe = _audio_tools()
+        # LAST, deliberately. Everything above can still raise -- `plan_item_directories` on a
+        # pathological name, `_audio_tools` when FFmpeg is missing -- and until this flag is set the
+        # `finally` below hands the mutex and the token back. V1 had the same gap between its
+        # `_install_audio_job` and its `try`, where a raise there stranded the mutex and locked the
+        # operator out of both Audio Cutter modes until a restart; moving admission earlier is the
+        # edit that gets to close it, so it does.
+        validated = True
+    finally:
+        if not validated:
+            # `_clear_audio_job` is identity-scoped, so this is a no-op when the token was never
+            # installed (`invocation_id` is still `''`, which matches nothing) and an exact
+            # unregistration when it was. The mutex release stays last.
+            _clear_audio_job(invocation_id)
+            _AUDIO_CUT_LOCK.release()
 
     items: List[Any] = []
     batch_directory = ''
@@ -15142,7 +15306,12 @@ def _on_audio_batch_run(input_folder, recursive, output_folder, threshold, min_s
                     print(f"[audio-batch] {leftover}")
         except Exception:                             # noqa: BLE001 - cleanup must still run
             pass
-        _clear_audio_job()
+        # [FORK] R15-B R2/F1: cleared BY IDENTITY, and the panel facts go with it on the same
+        # guarded lines. An abandoned batch's delayed finaliser can therefore never clear a newer
+        # batch's token, and a Cancel pressed after this point finds no slot and says so instead of
+        # reviving a finished job's panel. The mutex release stays the last top-level statement of
+        # this `finally`: stranding it would lock the operator out of both Audio Cutter modes.
+        _clear_audio_job(invocation_id)
         _AUDIO_CUT_LOCK.release()
 
 
@@ -15163,6 +15332,13 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
 
     The bar counts **sources whose outcome has been recorded**, never sources started, so it cannot
     run ahead of what the manifest will say.
+
+    [FORK] R15-B R2/F1: it also publishes the batch's **invocation id** into this page's own
+    `gr.State` -- set on the first running frame, cleared on the terminal one -- and threads that id
+    into every panel publication. A press the mutex REFUSED still drives this wrapper, and before
+    the id existed its frames overwrote and then cleared the *running* batch's panel facts. Now a
+    refused press carries `''`, which reaches neither the panel slot nor the cancellation flag, so
+    the running batch's facts survive a competing click untouched.
     """
     sink: Dict[str, Any] = {}
     busy = _audio_batch_buttons(count=False, start=False, cancel=True)
@@ -15184,6 +15360,11 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
         total = sink.get('total')
         raw_phase = sink.get('phase', '')
         position = sink.get('position')
+        # [FORK] R15-B R2/F1: this batch's own identity, published by the generator at admission.
+        # `''` for a press the mutex REFUSED -- which still reaches this loop, because the wrapper
+        # renders a frame for every invocation it drives -- and an empty id reaches neither the
+        # panel slot nor the cancellation flag.
+        invocation = sink.get('invocation', '')
         detail = (f"Source {position} of {total}: {sink.get('name', '')} — {raw_phase}"
                   if total else '')
         # Cleared on every running frame, so a batch that is still working cannot leave the
@@ -15198,8 +15379,9 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
                        clock,
                        fork_audio_activity.batch_phase_label(raw_phase),
                        key=f'{position}:{raw_phase}',
+                       invocation=invocation,
                        status=(fork_audio_activity.STATUS_CANCELLING
-                               if _audio_cancel_requested()
+                               if _audio_cancel_requested(invocation)
                                else fork_audio_activity.STATUS_RUNNING),
                        source=sink.get('name', ''),
                        position=position, position_total=total,
@@ -15210,7 +15392,7 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
                        indeterminate=fork_audio_activity.phase_is_indeterminate(raw_phase),
                        ffmpeg=fork_audio_activity.batch_ffmpeg_active(raw_phase),
                        encoding=encoding)),
-               None) + busy
+               None, invocation) + busy
 
     # One final frame: the controls come back and the panel states the terminal outcome.
     #
@@ -15270,34 +15452,47 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
                                           - int(sink.get('finished') or 0)))
     # Both timers freeze here: the panel is emitted with `data-running="0"`, which is what stops the
     # browser interval advancing a job that is over.
+    #
+    # [FORK] R15-B R2/F1: the invocation id is cleared from this page's state on the SAME frame that
+    # puts the real outcome on screen. From here the page holds `''`, so a Cancel pressed afterwards
+    # is told nothing is running rather than reaching whatever batch started next. This mirrors the
+    # render's terminal yield, which clears `render_invocation_state` for the same reason.
     yield (status, summary + (f"\n\n{offer}" if offer else ''),
            _cut_progress_html(
                title, '', done=sink.get('finished'), total=sink.get('total'), tone=tone,
                elem_prefix='audio-batch-progress',
                activity=_audio_batch_activity_final(
                    clock, act_phase, act_status,
+                   invocation=sink.get('invocation', ''),
                    position_total=sink.get('total'),
                    completed=sink.get('completed'), skipped=sink.get('skipped'),
                    failed=sink.get('failed'), no_clips=sink.get('no_clips'),
                    clips_published=sink.get('clips'),
                    ffmpeg=False, encoding=encoding)),
-           handoff) + idle
+           handoff, '') + idle
 
 
-def _audio_cancel_requested() -> bool:
-    """Has Cancel been pressed on the running audio batch? Diagnostic only.
+def _audio_cancel_requested(invocation_id) -> bool:
+    """Has Cancel been pressed on **this** audio batch? Diagnostic only.
 
     Read solely so the activity panel can say **Cancelling** while the batch finishes the step it is
     in. It is never an admission or cancellation authority -- the token itself is -- and nothing
     branches on it.
+
+    [FORK] R15-B R2/F1: scoped to the invocation, so a wrapper driving a REFUSED press (which holds
+    no id) can never read another batch's cancellation flag and label its own frame `Cancelling`.
     """
+    if not invocation_id:
+        return False
     with _AUDIO_JOB_LOCK:
-        job = _AUDIO_BATCH_JOB
-    return bool(job is not None and job.cancelled)
+        slot = _AUDIO_BATCH_JOB
+    if slot is None or slot[0] != str(invocation_id):
+        return False
+    return bool(slot[1].cancelled)
 
 
-def _on_audio_batch_cancel():
-    """Signal the running audio batch. Writes the status line and **one `Cancelling` panel**.
+def _on_audio_batch_cancel(invocation_id=''):
+    """Signal **this page's own** audio batch. Writes the status line and one `Cancelling` panel.
 
     It reports **requested**, never "cancelled": the running generator announces the real terminal
     state once the work has actually stopped, which is the only moment anyone knows what was kept.
@@ -15318,13 +15513,35 @@ def _on_audio_batch_cancel():
     its interval on that — so a stop would reset the clock to zero and look like a job that had just
     started. A Cancel pressed with nothing running publishes `gr.skip()`, never `''`: an empty
     string blanks a `gr.HTML`.
+
+    **[FORK] R15-B R2/F1: it now takes the invocation id and signals only a MATCHING batch.** V1
+    took no arguments at all and reached the process-global token directly, which made it a stop
+    aimed at whatever happened to be installed when it landed. Three cases were reproduced on that
+    tree, and the id closes all three with one comparison:
+
+    * a **stale** press belonging to a batch that had already finished cancelled the *next* batch;
+    * a **second browser session** that had never started a batch cancelled the owner's -- and
+      received the owner's panel HTML, i.e. another operator's source names and counts, in its own
+      page. A page that never ran a batch holds `''`, which matches nothing, so this is now
+      structural rather than a check;
+    * a **refused** competing Start never mints an id at all, so it cannot reach the slot either.
+
+    `invocation_id` is this page's own `gr.State` string and nothing more: read, compared and
+    discarded. It is never written, never an admission input, and an empty or stale value only ever
+    leads to the harmless "nothing to cancel" answer -- the safe direction, exactly as
+    `_on_cancel_render_click` argues for the render.
     """
-    with _AUDIO_JOB_LOCK:
-        job = _AUDIO_BATCH_JOB
-    if job is None:
+    if not invocation_id:
         return AUDIO_BATCH_CANCEL_IDLE, gr.skip()
-    job.cancel()
-    facts = _audio_panel_facts()
+    with _AUDIO_JOB_LOCK:
+        slot = _AUDIO_BATCH_JOB
+    if slot is None or slot[0] != str(invocation_id):
+        return AUDIO_BATCH_CANCEL_IDLE, gr.skip()
+    slot[1].cancel()
+    # Read back under the same identity. `{}` here means the batch finalised between the match
+    # above and this line -- its `finally` clears token and facts together -- so there is nothing
+    # left to paint and a late `Cancelling` frame cannot replace the terminal one.
+    facts = _audio_panel_facts(invocation_id)
     if not facts:
         # The job exists but has published no frame yet (it is still inside discovery). There is no
         # elapsed figure to preserve, so nothing is published rather than a zeroed panel.
@@ -18823,6 +19040,25 @@ def create_ui() -> gr.Blocks:
                     # enters it.
                     audio_handoff_state = gr.State(None)
 
+                    # [FORK] Digital-Union (R15-B R2/F1): the running Folder Batch's invocation id,
+                    # as a PLAIN STRING, per browser session.
+                    #
+                    # It is what makes Cancel Batch name the batch it belongs to. V1's Cancel took
+                    # no inputs and reached the process-global token directly, so a stale press
+                    # cancelled the *next* batch and a second browser session could cancel -- and
+                    # read the panel of -- a batch it did not own. Both were reproduced.
+                    #
+                    # Per-session is the entire mechanism, not a detail: a page that never started
+                    # a batch holds `''` and therefore matches nothing, so cross-session refusal is
+                    # structural. The batch writes it on its first frame and clears it on its
+                    # terminal one, exactly as `render_invocation_state` does for a render.
+                    #
+                    # **Nothing live goes in here** -- no `CutterJob`, no lock, no handle. Only the
+                    # id string, which is read, compared and discarded by the Cancel handler and is
+                    # never an admission authority: `_AUDIO_CUT_LOCK` remains the only thing that
+                    # decides whether an audio job may start.
+                    audio_batch_invocation_state = gr.State('')
+
                 gr.Markdown(INFO_AUDIO_LAYERS_TIP)
 
             with gr.Tab(LABEL_TAB_AUDIO_MIX, id='tab-audio-mix'):
@@ -20262,13 +20498,19 @@ def create_ui() -> gr.Blocks:
             inputs=[audio_batch_folder, audio_batch_recursive, audio_output,
                     audio_threshold, audio_min_silence, audio_pad, audio_min_clip,
                     audio_format, audio_fade_edges],
-            # Seven: the two read-outs, the panel, the handoff record, and the three button states.
+            # Eight: the two read-outs, the panel, the handoff record, the invocation id, and the
+            # three button states.
             # `audio_handoff_state` is the EXISTING state the single cut writes, and the existing
             # `audio_open_preview_btn` reads it unchanged -- so the batch needs no second review
             # surface, no second button and no change to `_on_audio_open_in_library`, which is
             # exactly what the scope's "do not create a second review engine" asks for.
+            #
+            # [FORK] R15-B R2/F1: `audio_batch_invocation_state` is the EIGHTH output, appended
+            # after the handoff and before the three buttons -- which is also the order the
+            # wrapper yields them in. It is the only output this fix adds, it is a plain string,
+            # and it is this page's sole route to naming its own batch when Cancel is pressed.
             outputs=[audio_batch_status, audio_batch_summary, audio_batch_progress,
-                     audio_handoff_state,
+                     audio_handoff_state, audio_batch_invocation_state,
                      audio_batch_count_btn, audio_batch_start_btn, audio_batch_cancel_btn],
             concurrency_limit=None,
         ).then(
@@ -20279,7 +20521,12 @@ def create_ui() -> gr.Blocks:
         )
         audio_batch_cancel_btn.click(
             fn=_on_audio_batch_cancel,
-            inputs=[],
+            # [FORK] R15-B R2/F1: the ONE input, and it is what makes this a stop aimed at a
+            # specific batch instead of at whatever was installed when the click landed. A page
+            # that never ran a batch submits `''`; a page whose batch has finished submits `''`
+            # too, because the terminal frame cleared it. Both match nothing and are answered
+            # truthfully with "nothing to cancel". It is read and compared, never written.
+            inputs=[audio_batch_invocation_state],
             # The status line and the panel, and nothing else. Cancel writes no report, no handoff
             # and no button state: the running generator owns all of those and announces the real
             # terminal state once the work has actually stopped.

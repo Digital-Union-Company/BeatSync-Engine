@@ -277,14 +277,92 @@ audio Cancel stop a video batch — two controls each able to terminate a job it
 one-slot shape is sound for the same reason the Raw Cutter's is: the mutex admits one audio job at a
 time.
 
-**All validation happens BEFORE the mutex is taken** — the MP3 encoder check once for the whole run,
-the two roots resolved and checked for nesting, discovery, then the measured capacity floor. A
-refused batch therefore holds no lock, creates no directory and **announces nothing**, the same
-discipline a refused Raw Cutter press follows.
+### R2/F2 — ADMISSION IS FIRST, and the V1 ordering was a defect
+
+> **V1 said: "All validation happens BEFORE the mutex is taken … a refused batch therefore holds no
+> lock, creates no directory and announces nothing." That claim was right about the goal and wrong
+> about the cost, and it is superseded.**
+
+The preflight it put ahead of admission is not instantaneous: it contains an `-encoders` child, two
+`realpath` resolutions and **a full recursive folder scan**, which on a real library is minutes.
+Measured on the V1 tree: a competing Start whose scan **began** during an active job and finished
+after that job released the lock went on to **acquire it** — admitted as a delayed second job,
+which created a batch directory and published three clips where the press should have been refused
+outright. The single cut had the same shape one step smaller, with a real FFprobe of the operator's
+file ahead of the lock.
+
+So the non-blocking `acquire` is now the **first** thing both entry points do, and nothing slow runs
+ahead of it:
+
+- **Only pure resolution stays outside** — `_audio_settings` and `BatchSettings`, which read widget
+  values and touch no disk and no process. *Pure and inexpensive validation may remain outside
+  admission; probing, scanning and encoder checks may not.*
+- **The validation order and every refusal message are unchanged**, in both modes. The only
+  behaviour that differs is which answer a *contended* press gets: the truthful busy refusal instead
+  of a probe it was never going to be allowed to use.
+- A refused batch still **creates no directory and still announces nothing**. It now also holds the
+  mutex for the few milliseconds the validation takes, and gives it back from the preflight's own
+  `finally` on every one of those paths — including the abandoned-stream one, where `GeneratorExit`
+  unwinds through it.
+- **Two scopes, not one.** The batch body keeps its original `try/finally` untouched, so moving
+  admission re-indented, re-ordered and disturbed nothing in the loop, the storage clauses, the
+  cancellation clauses or the single finalisation.
+- **`validated` flips LAST**, after `plan_item_directories` and `_audio_tools()`. V1 ran those two
+  unprotected between `_install_audio_job` and its `try`, so a missing FFmpeg raised there and
+  **stranded the mutex** — locking the operator out of both modes until a restart. Moving admission
+  is the edit that gets to close that gap, so it does.
+- **Do not add a second admission coordinator**, and do not widen this to serialise unrelated render
+  work: the narrow mutex is still correct for the reasons above, and the accepted scope still forbids
+  globally serialising operations that do not conflict.
 
 **The mutex is released on every terminal path**, including the abandoned-stream one, from a
-`finally` whose two cleanup calls stay top-level statements: stranding it would lock the operator out
+`finally` whose cleanup calls stay top-level statements: stranding it would lock the operator out
 of both Audio Cutter modes until the app was restarted.
+
+### R2/F1 — the job is OWNED, by an invocation and by a browser session
+
+V1's `_on_audio_batch_cancel` **took no arguments** and reached the process-global token directly,
+so it was a stop aimed at whatever happened to be installed when the click landed. Three
+consequences, all reproduced before anything was changed:
+
+| reproduced on V1 | now |
+|---|---|
+| a delayed Cancel belonging to a batch that had **already finished** cancelled the NEXT batch | refused |
+| a **second browser session** that never started a batch cancelled the owner's — **and received the owner's panel HTML**, i.e. another operator's source names and counts | refused, and nothing is published |
+| a **refused** competing Start published its own zeroed frame into the shared panel slot and then **cleared it**, after which the owner's Cancel could not render `Cancelling` at all | the owner's facts are byte-identical across the refusal |
+
+The mechanism is the one this application already uses for renders (`_active_render_slot`), reused
+rather than reinvented:
+
+- **`_AUDIO_BATCH_JOB` holds `(invocation_id, job)`**, never a bare job. The module-level value
+  stays exactly `None` — `test_no_new_coordinator_was_introduced` pins that literal.
+- **The id is minted per admitted batch** with `uuid.uuid4()`, published into that page's own
+  `gr.State` (`audio_batch_invocation_state`) on the first running frame and **cleared on the
+  terminal one**. It is the eighth output of the Start registration and the **one** input of the
+  Cancel registration.
+- **Cross-session refusal is structural, not a check.** A page that never ran a batch holds `''`,
+  which matches nothing. There is no session-hash comparison to get wrong.
+- **`_clear_audio_job` is identity-scoped and takes the panel facts with it, on the same guarded
+  lines.** A stale finaliser can therefore never unregister a newer batch, and the two can never
+  disagree about which batch is live.
+- **`_publish_audio_panel` writes only when the JOB slot names that invocation** — the job slot is
+  the authority, not the panel's own contents, so an id that was never admitted cannot seed it.
+  `_audio_panel_facts` answers `{}` for every case a Cancel must not paint: nothing running, already
+  finalised, no frame yet, or somebody else's.
+- **`_audio_cancel_requested` is scoped too**, so a wrapper driving a refused press cannot read
+  another batch's cancellation flag and label its own frame `Cancelling`.
+- **The owning invocation rides WITH the facts** under `_invocation`, exactly as `_job_started` and
+  `_phase_started` already do, and is popped before the mapping reaches
+  `AudioBatchActivityState(**facts)` — which takes no such keyword. No fourth module-level name.
+- **A late `Cancelling` frame cannot replace a terminal one.** The inner generator's `finally` runs
+  *before* the wrapper's terminal frame is composed, so by the time the real outcome is on screen the
+  facts are gone and a late press answers `gr.skip()`. **Residual, stated rather than swept:** the
+  two are separate HTTP events and the server does not control their delivery order, so a press
+  whose read lands in the sub-millisecond window before that clear can still be delivered after the
+  terminal frame. The render panel carries the same residual for the same reason.
+- Everything the V1 browser measurement established is **preserved**: the job token is reused and
+  never minted, both clocks are recomputed at press time from the stored monotonic readings, and a
+  press with nothing running answers `gr.skip()` rather than `''`.
 
 ## Roots, discovery and the re-ingestion loop
 
@@ -417,9 +495,11 @@ Honesty rules, which are the whole point:
   panel exists to replace.
 
   So `_on_audio_batch_cancel` publishes it, from `_AUDIO_BATCH_PANEL` — the last running frame's
-  facts, as plain primitives. This is the correction UX-RENDER-ACTIVITY R2/F2 made for the render
-  panel, for the same reason. Three properties, each of which the first attempt got wrong and a
-  browser caught:
+  facts, as plain primitives, **and only when the slot names the invocation the press carries**
+  (R2/F1, above: V1 published from that slot unconditionally, which is how a refused competing
+  Start wiped it and how a second browser session read it). This is the correction
+  UX-RENDER-ACTIVITY R2/F2 made for the render panel, for the same reason. Three properties, each
+  of which the first attempt got wrong and a browser caught:
 
   * **The job token is REUSED, never minted.** The browser anchors its interval on
     `data-job-token`, so a fresh one resets the clock to zero and makes a stop look like a job that

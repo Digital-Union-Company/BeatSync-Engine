@@ -1072,10 +1072,12 @@ automatically.
   against that resolver's own `Return` node.
 
   ```
-  _AUDIO_CUT_LOCK        a NEW narrow mutex, taken by _on_audio_cut AND _on_audio_batch_run
-  _AUDIO_BATCH_JOB       a one-slot CutterJob token, deliberately NOT _cutter_job
+  _AUDIO_CUT_LOCK        a NEW narrow mutex, taken FIRST by _on_audio_cut AND _on_audio_batch_run
+  _AUDIO_BATCH_JOB       (invocation_id, CutterJob) -- one slot, deliberately NOT _cutter_job
   _on_audio_batch_run    the loop; _on_audio_batch_run_ui is the presentation wrapper
   audio_handoff_state    the EXISTING R15-C state, written with MODE_BATCH
+  audio_batch_invocation_state   this page's own batch id (R2/F1); the Cancel registration's
+                                 ONE input, and the Start registration's EIGHTH output
   ```
 
   * **It is deliberately not `_RENDER_LOCK`.** That mutex exists because `create_music_video` clears
@@ -1090,8 +1092,21 @@ automatically.
     the pinned `gradio==6.19.0` — MEDIA-VERIFY-S2-A R3, then UX-RENDER-ACTIVITY R2 in this
     application over HTTP — a shared lane of 1 holds a competing click **undelivered** and then runs
     it in full. **The mutex can only refuse an event the queue actually delivers.**
-  * **All validation happens before the mutex**, so a refused batch holds no lock, creates no
-    directory and **publishes no notification** — the discipline a refused Raw Cutter press follows.
+  * **ADMISSION IS FIRST, in both modes (R2/F2 — V1's ordering was a defect).** V1 ran the whole
+    preflight before the mutex; that preflight holds an `-encoders` child, an FFprobe of the
+    operator's file and **a full recursive folder scan**, so a competing press whose scan spanned
+    the active job's release was measured being **admitted as a delayed second job**. Only pure
+    widget resolution stays outside the lock now. Every refusal message and the validation order are
+    unchanged, a refused batch still creates no directory and **publishes no notification**, and the
+    mutex is handed back from the preflight's own `finally` — including under `GeneratorExit`.
+    `validated` flips after `_audio_tools()`, which also closes a V1 gap where a missing FFmpeg
+    stranded the mutex and locked the operator out of both modes.
+  * **Cancel Batch names the batch it belongs to (R2/F1).** V1's handler took **no inputs** and
+    reached the process-global token, so a stale press cancelled the *next* batch and a second
+    browser session could cancel — and read the panel of — a batch it did not own. The slot now
+    holds `(invocation_id, job)`, the id lives in per-session `gr.State`, and a page that never ran
+    a batch holds `''` and matches nothing. A refused competing Start can no longer overwrite or
+    clear the running batch's panel facts. Same shape as `_active_render_slot`, reused not reinvented.
   * **The handoff is R15-C's, untouched.** The batch writes `audio_handoff_state` and the existing
     `audio_open_preview_btn` / `_on_audio_open_in_library` read it unchanged, so there is no second
     review surface and no second source-discovery engine. Every running and refused frame writes
