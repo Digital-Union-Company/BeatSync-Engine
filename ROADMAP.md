@@ -2825,7 +2825,26 @@ Re-set by the owner after the V3 playtest: **practical usability first, one feat
    audio, clean decode) and a real **two-candidate Variant Lab** batch (3× per candidate, one
    terminal notification envelope, a manual slider at 7 ignored, a shared impossible placement
    stopping the batch with one candidate not attempted). The native *Add tracks* dialog remains
-   unverified. One pre-existing, non-deterministic one-frame shortfall was observed and left open.
+   unverified.
+   **R3 (also source only, same branch) bounded the first write and gave a geometry two
+   instruments.** R2's gate predicts a *length*, and the first PCM write is the one boundary with no
+   trustworthy length yet — so an **unusable** estimate made it vacuous (`master_bytes(0.0)` is 0, a
+   zero requirement skips the space comparison, and `gui.py` passes exactly that whenever
+   `audio_duration` is missing) and an **underestimate** wrote 11.83× its own admitted budget. Both
+   reproduced on the R2 tree before anything changed. The decode now also carries
+   `decode_write_bound` as FFmpeg's own `-fs`, and **reaching that bound is a refusal**, because
+   `-fs` exits **0** and FFmpeg rewrites the WAV header to match what it wrote: a 12.0 s source under
+   a 1 MB limit produced a self-consistent 3.669333 s file that R2's format, truncation *and*
+   header-versus-probe checks all accepted as complete. An unmeasured volume still bounds nothing
+   beyond the format ceiling, so a valid input is never rejected for want of an estimate. The
+   playlist's per-track decode had the identical exposure and took the identical bound. Separately,
+   an unreadable header is no longer permission to skip the exact sample-count check: ffprobe is
+   tried second (R16's own instrument, its reading rule now shared) and a genuine double failure
+   refuses. **The 1349-frame finding is classified, not fixed** — the artifact was recovered
+   (1349 frames / 53.960000 s video / 54.000000 s audio), twelve fresh renders all produced 1350 with
+   **one** video checksum across automatic and manual 3× alike, and every frame-producing module is
+   byte-identical to the installed baseline; it is a pre-existing accepted limitation whose one new
+   observation is that the accepting branch emits **no diagnostic**, left to its own task.
    Full contract: [`.claude/rules/auto-repeat.md`](.claude/rules/auto-repeat.md) and
    [`.claude/rules/audio-capacity.md`](.claude/rules/audio-capacity.md).
 7b. **R11 — Raw Cutter → "Review these clips".** **Merged and deployed** (PR #85, main

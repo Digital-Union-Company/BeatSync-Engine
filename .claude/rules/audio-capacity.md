@@ -93,6 +93,68 @@ figure, and it changes nothing else about the wording.
   an unusable duration — each means *this instrument could not read it*, and an unmeasured quantity
   is never a verdict. The same standing rule `frame_lock.FrameCountVerdict` records.
 
+## A gate predicts; a bound is a fact about the write (R3 / F1)
+
+A verdict reasons about a **length**, and the first PCM write is the one boundary where no
+trustworthy length exists yet — the entire purpose of decoding is to measure the cycle so a repeat
+count can be *chosen*. R2 guarded it with an estimate, which leaves two holes an estimate cannot
+close, both **measured on the R2 tree** before being changed:
+
+* an **unusable** estimate makes the gate vacuous. `master_bytes(0.0)` is `0`, a zero requirement
+  skips the space comparison entirely (`free >= 0 and peak and …`), and the verdict returns `ok`
+  having compared nothing. `gui.py` passes exactly that — `float(beat_info.get('audio_duration') or
+  0.0)` — whenever the key is missing, and `0.0` is not `None`, so R2's `is not None` test armed a
+  gate that protected nothing;
+* an **underestimate** admits a write larger than the figure it was admitted on. A one-second
+  estimate on a 292 096-byte allowance decoded 3 456 102 bytes — 11.83×.
+
+So `decode_write_bound` returns the largest a single decoded master may **physically** be — the
+smaller of the format ceiling and `free − reserve` — and it rides the decode as FFmpeg's own `-fs`.
+The ceiling applies even when the volume cannot be measured, because a 32-bit `data` size is a
+property of the format, not of a disk. An unmeasured volume still bounds nothing beyond the ceiling,
+so **a valid input is never rejected for want of an estimate**; it is rejected only on a figure that
+was measured. That is the distinction between an *unavailable measurement* and a *measured
+insufficiency*, and the two produce different outcomes.
+
+**The bound alone would be worse than nothing, because `rc=0` cannot report it.** FFmpeg honours
+`-fs` by stopping and exiting **0**, and it then rewrites the WAV header to match what it actually
+wrote — so the short file's header, declared payload length and probed duration all agree with each
+other and disagree only with the source. Measured: a 12.0 s source under a 1 000 000-byte limit
+produced 1 056 870 bytes declaring 3.669333 s, and R2's format, truncation and header-versus-probe
+checks accepted all three as a complete canonical cycle. Silently shortening the operator's music is
+a worse failure than refusing.
+
+Hence `WriteBound.reached_by(produced)`: FFmpeg overshoots the limit by at most the packet it was
+writing, and a decode that finishes naturally stops at its own true size, so `produced >= limit`
+holds exactly when the artifact was at least as large as the bound. One comparison, no tolerance.
+A reached bound is refused and the partial file is discarded.
+
+The **playlist** per-track decode carries the identical exposure — `_refuse_impossible_sizes` sums
+the tracks' *container* durations — and takes the identical bound. Both callers resolve the
+free-space figure **once** and hand it to the gate and the bound together; measuring twice would let
+the two disagree about one volume inside one call.
+
+## Two instruments, or refuse (R3 / F2)
+
+A geometry that cannot be read is not permission to skip the check that needed it. `parse_wav_header`
+is free and answers for every file FFmpeg normally writes; `parse_probe_geometry` reads ffprobe's
+`duration_ts` in a `1/sample_rate` time base, which **is** the sample count rather than a duration
+that would have to be multiplied back out and rounded. The time base is checked, never assumed.
+
+Both live here for the reason the calculator does: R16 established the approach for the joined
+playlist master, and R3 needs the identical rule for the decoded cycle and the repeated master, in a
+module that may not import one named for playlists. `music_playlist_builder.probe_frame_count`
+delegates its reading here; only the invocation stays with each caller, because a process handle
+belongs to the frame that creates it.
+
+`PROBE_GEOMETRY_ENTRIES` sits beside the parser because the query and the parse are **one contract**:
+a field dropped from the query becomes a `KeyError` in the parse, and the measurement would
+degrade silently to "unmeasured". Reference the constant; never retype the query.
+
+An unmeasured count remains *never a refusal on the measurement itself* — but it is also never
+evidence of success. Where an exact equality is the whole point, a double instrument failure
+**refuses truthfully** rather than reporting an unperformed check as a passed one.
+
 ## Two refusals, deliberately distinguished
 
 `REFUSAL_FORMAT` is a fact about what was **requested** — `N × cycle` cannot be one WAV on any

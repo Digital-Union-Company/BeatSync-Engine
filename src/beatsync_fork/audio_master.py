@@ -247,6 +247,62 @@ def parse_wav_header(header: Any):
     return None
 
 
+#: How a geometry was established. One vocabulary, because R3 gives the decoded cycle and the
+#: repeated master the same two-instrument treatment R16 gave the joined playlist master, and three
+#: modules reporting "header" or "probe" in their own spellings is three vocabularies waiting to
+#: disagree. The values are R16's own, unchanged.
+MEASURED_BY_HEADER = "header"
+MEASURED_BY_PROBE = "probe"
+
+#: What ``-show_entries`` a sample-accurate frame-count probe asks for. Stated here, beside the
+#: parser that reads its output, because the two are one contract: a field dropped from the query
+#: becomes a ``KeyError`` in the parser, and the whole measurement silently degrades to
+#: "unmeasured".
+PROBE_GEOMETRY_ENTRIES = "stream=duration_ts,time_base,sample_rate,channels"
+
+
+def parse_probe_geometry(stdout: Any, bits_per_sample: int):
+    """:class:`WavGeometry` from an ffprobe ``default=noprint_wrappers=1`` block, or ``None``.
+
+    [FORK] Auto Repeat to Fit R3 / F2. The **second** instrument, and the one definition of how its
+    output is read. R16 established the approach and proved it against a real 288 000-frame master:
+    for a PCM stream the ``time_base`` is ``1/sample_rate``, so ``duration_ts`` **is** the sample
+    count — not a duration in seconds that would have to be multiplied back out and rounded, which
+    is the one thing an *exact* equality check cannot tolerate.
+
+    It lived in :mod:`music_playlist_builder`. R3 needs the identical rule for the decoded cycle and
+    the repeated master, and :mod:`music_repeater` may not import a module named for playlists — the
+    same reason, and the same remedy, as the capacity calculator above. The invocation stays with
+    each caller, because a process handle belongs to the frame that creates it; only the **reading**
+    is shared, which is what stops the time-base check from being re-derived and getting it wrong.
+
+    The time base is **checked, not assumed**: anything other than ``1/sample_rate`` is reported as
+    unmeasured rather than silently converted. ``None`` means *this instrument could not read it*,
+    never "zero frames" — the standing rule this whole module is built on.
+    """
+    if not isinstance(stdout, str):
+        return None
+    fields: dict = {}
+    for line in stdout.splitlines():
+        if "=" in line:
+            key, _, value = line.partition("=")
+            fields[key.strip()] = value.strip()
+    try:
+        duration_ts = int(fields["duration_ts"])
+        sample_rate = int(fields["sample_rate"])
+        channels = int(fields["channels"])
+        numerator, _, denominator = fields["time_base"].partition("/")
+        numerator, denominator = int(numerator), int(denominator)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if duration_ts <= 0 or sample_rate <= 0 or channels <= 0:
+        return None
+    if numerator != 1 or denominator != sample_rate:
+        return None                                # not a sample-accurate time base; say so
+    return WavGeometry(channels=channels, sample_rate=sample_rate,
+                       bits_per_sample=int(bits_per_sample), frames=duration_ts)
+
+
 # ---------------------------------------------------------------------------
 # refusal codes and the verdict
 # ---------------------------------------------------------------------------
@@ -474,6 +530,100 @@ def stage_wording(base: CapacityWording, requirement: Any) -> CapacityWording:
 
 
 # ---------------------------------------------------------------------------
+# the physical bound — what a gate cannot do
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class WriteBound:
+    """The largest a single decoded master may physically be, and **which limit says so**.
+
+    [FORK] Auto Repeat to Fit R3 / F1. Every verdict above reasons about a *length*, and the first
+    PCM write is the one boundary where no trustworthy length exists yet — the whole purpose of
+    decoding is to measure the cycle so a repeat count can be chosen. R2 guarded it with an
+    estimate, which leaves two holes an estimate cannot close:
+
+    * an **unusable** estimate (absent, zero, ``NaN``) makes the gate vacuous. ``master_bytes(0.0)``
+      is ``0``, a zero requirement skips the space comparison entirely, and the verdict passes while
+      having reasoned about nothing;
+    * an **underestimate** admits a write larger than the figure it was admitted on. Measured on the
+      R2 tree: a one-second estimate admitted on a 292 096-byte budget decoded 3 456 102 bytes.
+
+    So the artifact is bounded as well as predicted. A gate is a *prediction* and can refuse the
+    obviously impossible before paying for a decode; a bound is a *fact about the write itself* and
+    holds whatever the prediction was worth. The two are complementary and both are kept.
+
+    ``from_ceiling`` and ``from_space`` record which limit is binding, because the refusal they
+    produce is classified differently: the format ceiling is frozen for a whole Variant Lab batch
+    (every candidate hits it identically) and a volume's free space is one instant.
+    """
+
+    limit_bytes: int = 0
+    from_ceiling: bool = False
+    from_space: bool = False
+
+    @property
+    def bounded(self) -> bool:
+        """True when a limit applies at all. The ceiling always applies, so this is normally True."""
+        return self.from_ceiling or self.from_space
+
+    @property
+    def impossible(self) -> bool:
+        """No room for any artifact at all — refuse before starting, not after writing nothing."""
+        return self.bounded and self.limit_bytes <= 0
+
+    def reached_by(self, produced_bytes: Any) -> bool:
+        """Did a write of ``produced_bytes`` hit this bound?
+
+        **This is the question an exit code cannot answer.** FFmpeg's ``-fs`` stops writing and
+        exits **0**, then rewrites the WAV header to match what it actually wrote — so the result is
+        a perfectly self-consistent short file whose header, payload length and probed duration all
+        agree with each other and disagree only with the source. Measured on the R2 tree: a 12.0 s
+        source under a 1 000 000-byte limit produced 1 056 870 bytes declaring 3.669333 s, and
+        R2's format, truncation and header-versus-probe checks accepted all three.
+
+        FFmpeg overshoots the limit by at most the packet it was writing when it stopped, and a
+        decode that finishes naturally stops at its own true size. So ``produced >= limit`` holds
+        exactly when the true artifact was at least as large as the bound — which is both "it was
+        cut short" and "it would not have fitted anyway". One comparison, no tolerance.
+        """
+        if not self.bounded or self.limit_bytes <= 0:
+            return False
+        return usable_int(produced_bytes) >= self.limit_bytes
+
+
+def decode_write_bound(free_bytes: Any, *, min_free_bytes: int = MIN_FREE_SCRATCH_BYTES,
+                       ceiling_bytes: int = MAX_MASTER_BYTES) -> WriteBound:
+    """How large one decoded master may be, here and now. The one definition.
+
+    [FORK] Auto Repeat to Fit R3 / F1. Two independent limits, and the smaller binds:
+
+    * **the format's own ceiling** — a master above :data:`MAX_MASTER_BYTES` cannot be one WAV on
+      any volume, ever, because the ``data`` chunk size is a 32-bit field. This applies whether or
+      not the volume could be measured, which is why an unmeasured volume still returns a bound;
+    * **this volume, right now** — the free space actually measured, less the caller's reserve.
+
+    ``free_bytes`` of ``None`` or a negative value is **unmeasured**, and unmeasured is never a
+    refusal: the space limit is simply not applied and the ceiling stands alone. That is the same
+    rule :func:`capacity_verdict` follows, and it is what keeps "do not reject a valid input because
+    an uncertain estimate is unavailable" true — a bound that cannot be computed does not reject
+    anything, and a bound that *can* be computed rejects only on a figure that was measured.
+
+    A non-positive allowance is :attr:`WriteBound.impossible`: there is no room for any artifact, so
+    the caller refuses instead of starting an FFmpeg that could only fail.
+    """
+    ceiling = max(0, int(ceiling_bytes))
+    if not as_measured(free_bytes):
+        return WriteBound(limit_bytes=ceiling, from_ceiling=True)
+    allowance = usable_int(free_bytes) - max(0, int(min_free_bytes))
+    if allowance <= 0:
+        return WriteBound(limit_bytes=0, from_space=True)
+    if allowance < ceiling:
+        return WriteBound(limit_bytes=allowance, from_space=True)
+    return WriteBound(limit_bytes=ceiling, from_ceiling=True)
+
+
+# ---------------------------------------------------------------------------
 # the one calculator
 # ---------------------------------------------------------------------------
 
@@ -546,9 +696,12 @@ def capacity_verdict(cycle_seconds: Any, count: Any, free_bytes: Any = None, *,
 __all__ = [
     "MASTER_BYTES_PER_SECOND",
     "MAX_MASTER_BYTES",
+    "MEASURED_BY_HEADER",
+    "MEASURED_BY_PROBE",
     "MIN_FREE_SCRATCH_BYTES",
     "MIXDOWN_WORDING",
     "PLAYLIST_WORDING",
+    "PROBE_GEOMETRY_ENTRIES",
     "REFUSAL_FORMAT",
     "REFUSAL_NONE",
     "REFUSAL_SPACE",
@@ -558,10 +711,13 @@ __all__ = [
     "CapacityWording",
     "StageRequirement",
     "WavGeometry",
+    "WriteBound",
     "as_measured",
     "capacity_verdict",
+    "decode_write_bound",
     "format_bytes",
     "master_bytes",
+    "parse_probe_geometry",
     "parse_wav_header",
     "repeat_output_bytes",
     "repeat_render_peak_bytes",

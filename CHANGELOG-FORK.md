@@ -20,6 +20,70 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### Auto Repeat to Fit R3 — the first write is bounded, and a geometry has two instruments — 2026-11-29 (**source only, not released**)
+
+R3 of roadmap item 7a, a bounded final gate. R2's resolver, rendering behaviour, voice placement and
+accepted GUI presentation are preserved exactly; **no timeline, extraction or assembly module is
+touched** — `video_processor.py`, `ffmpeg_processing.py`, `frame_lock.py`, `stage6_av_planner.py` and
+`music_repeat.py` are byte-identical to the installed baseline `c369934a`.
+
+**A gate predicts a length; the first PCM write is the one boundary with no trustworthy length yet.**
+R2 guarded it with an estimate, and two holes an estimate cannot close were reproduced on the R2 tree
+before anything was changed:
+
+- an **unusable** estimate made the gate vacuous. `master_bytes(0.0)` is `0`, a zero requirement
+  skips the space comparison entirely, and the verdict returned `ok` having compared nothing — and
+  `gui.py` passes exactly that, `float(beat_info.get('audio_duration') or 0.0)`, whenever the key is
+  missing. `0.0` is not `None`, so R2's `is not None` test armed a gate that protected nothing;
+- an **underestimate** admitted a write larger than its own budget: a 1 s estimate on a
+  292 096-byte allowance decoded 3 456 102 bytes, 11.83×.
+
+So the artifact is now **bounded as well as predicted**. `audio_master.decode_write_bound` returns
+the smaller of the WAV format ceiling and `free − reserve`, and it rides both decodes as FFmpeg's own
+`-fs`. The ceiling applies even when the volume cannot be measured, because a 32-bit `data` size is a
+property of the format rather than of a disk; an unmeasured volume therefore bounds nothing further,
+so **a valid input is never rejected for want of an estimate** — only on a figure that was measured.
+An unavailable measurement and a measured insufficiency stay different answers.
+
+**The bound alone would be worse than no bound, and that is measured.** FFmpeg honours `-fs` by
+stopping and exiting **0**, then rewrites the WAV header to match what it actually wrote — so the
+short file's header, declared payload and probed duration all agree with each other and disagree
+only with the source. A 12.0 s source under a 1 000 000-byte limit produced 1 056 870 bytes declaring
+3.669333 s, and R2's format, truncation and header-versus-probe checks **accepted all three** as a
+complete canonical cycle. `WriteBound.reached_by` compares the produced size against the limit
+instead, before any geometry is read; FFmpeg overshoots by at most one packet and a natural finish
+stops at its own true size, so `produced >= limit` is an exact discriminator. Silently shortening the
+operator's music is a worse failure than refusing.
+
+The **playlist** per-track decode carried the identical exposure — `_refuse_impossible_sizes` sums
+the tracks' *container* durations — and takes the identical bound and refusal. Both callers resolve
+the free-space figure **once** and hand it to the gate and the bound together.
+
+**An unreadable header is no longer permission to skip the exact check.** R2 returned early when the
+cycle's frame count or the master's header could not be read, leaving the sample-count equality
+unperformed while the render continued as though it had passed — and one dropped sample is 0.021 ms,
+well inside the 1 ms duration tolerance that was then the only authority. R16 already had a second
+instrument; R3 gives this module the same one. `measure_cycle_geometry` tries the bounded RIFF parse
+and then ffprobe's `duration_ts` in a `1/sample_rate` time base, and a genuine double failure
+**refuses** — for the decoded cycle and the repeated master alike. The reading rule moved to
+`audio_master.parse_probe_geometry` (with `PROBE_GEOMETRY_ENTRIES` beside it, because the query and
+the parse are one contract) and `music_playlist_builder.probe_frame_count` delegates to it: moved,
+not copied, for the same reason the calculator was in R2 — `music_repeater` may not import a module
+named for playlists, and a test guards that by substring.
+
+**The 1349-frame finding R2 left open is classified, not fixed.** One Variant Lab candidate published
+1349 frames against 54.000 s of audio. The artifact was recovered and measured (1349 frames,
+53.960000 s video, 54.000000 s audio) and the same recipe's three later runs published 1350 at
+54.000000. Twelve fresh renders — six automatic, six manual 3× — all produced **1350**, video equal
+to audio, clean decode, and **one** video checksum across all twelve: an automatic repeat is
+pixel-identical to a manual one, so automatic mode is not the variable. The only code path able to
+accept a short segment is `ffmpeg_processing`'s explicit `verdict.exact or not verdict.measured`
+branch, which the root `CLAUDE.md` already records as deliberate and which exists verbatim in the
+installed baseline. Classified as a **pre-existing, previously accepted baseline limitation**, with
+one new observation: that branch emits **no diagnostic**, which is why the specific occurrence cannot
+be attributed from the retained evidence. Making it observable is a rendering-core change and is
+deliberately left to its own task.
+
 ### Auto Repeat to Fit R2 — capacity and integration hardening — 2026-11-29 (**source only, not released**)
 
 R2 of roadmap item 7a. V1's resolver, rendering behaviour and accepted GUI presentation are

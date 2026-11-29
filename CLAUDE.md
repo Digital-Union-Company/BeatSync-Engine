@@ -236,6 +236,28 @@ These apply in almost every session. Each has a scoped rule with the full contra
   **exact sample count**, and both phases plus the mixdown clean up on *every* exception rather than
   on two anticipated types. An **unmeasured** quantity is still never a refusal. →
   `.claude/rules/audio-capacity.md`, `.claude/rules/auto-repeat.md`
+- **And a gate PREDICTS, so the first write is also BOUNDED (R3).** A verdict reasons about a
+  *length*, and the first PCM write is the one boundary with no trustworthy length yet. Two holes an
+  estimate cannot close, both measured on the R2 tree first: an **unusable** estimate made the gate
+  vacuous — `master_bytes(0.0)` is 0, a zero requirement skips the space comparison, and `gui.py`
+  passes exactly that whenever `beat_info['audio_duration']` is missing, so `is not None` armed a
+  gate that protected nothing — and an **underestimate** admitted 3 456 102 bytes on a 292 096-byte
+  allowance. So `audio_master.decode_write_bound` (the smaller of the format ceiling and
+  `free − reserve`) rides both the cycle decode and the playlist's per-track decode as FFmpeg's own
+  `-fs`. **Reaching the bound is a refusal, because `rc=0` cannot report it**: `-fs` stops FFmpeg,
+  exits **0**, and FFmpeg then rewrites the WAV header to match what it wrote, so a 12.0 s source
+  under a 1 MB limit produced a self-consistent 3.669333 s file that R2's format, truncation *and*
+  header-versus-probe checks all accepted as a complete cycle — silently shortening the operator's
+  music, the one outcome worse than refusing. `produced >= limit` is exact (FFmpeg overshoots by at
+  most one packet; a natural finish stops at its true size) and is checked **before** any geometry is
+  read. An unmeasured volume bounds nothing beyond the ceiling, so a valid input is never rejected
+  for want of an estimate — **an unavailable measurement and a measured insufficiency are different
+  answers.** Separately, an unreadable header is no longer permission to skip the **exact**
+  sample-count check: ffprobe's `duration_ts` in a `1/sample_rate` time base is tried second (R16's
+  own instrument, its reading rule now shared from `audio_master`), and a genuine double failure
+  **refuses** for the decoded cycle and the repeated master alike. R3 changed **no** timeline,
+  extraction or assembly module. → `.claude/rules/audio-capacity.md`,
+  `.claude/rules/music-repeat.md`
 - **The Audio Cutter Folder Batch (R15-B) is the shipped single cut applied to many files, and
   nothing more.** `audio_cutter` is called unchanged once per source;
   `audio_batch.BatchSettings.as_settings()` returns the **exact** dict `gui._audio_settings`

@@ -1702,6 +1702,56 @@ def _writing(seconds=1.0, **kwargs):
     return write
 
 
+def _probing(seconds=1.0, *, on_write=None, rate=48_000, channels=2, probe_rc=0):
+    """[R3 / F2] An `_run` stand-in that answers a GEOMETRY probe in real ffprobe's own format.
+
+    `probe_cycle_geometry` hands its stdout to the **shared** parser, which reads `duration_ts` in a
+    `1/sample_rate` time base. Faking the parsed result would test nothing; emitting the text real
+    ffprobe emits is what puts `audio_master.parse_probe_geometry` under test, including its
+    time-base check.
+
+    `probe_rc` non-zero is a probe that failed outright — the other half of "neither instrument
+    could read it".
+    """
+    frames = int(round(seconds * rate))
+    block = (f"duration_ts={frames}\ntime_base=1/{rate}\n"
+             f"sample_rate={rate}\nchannels={channels}\n")
+
+    def run(command, timeout, lifecycle=None):
+        import subprocess                                          # noqa: PLC0415
+        if "-show_entries" in command and "stream=duration_ts" in " ".join(command):
+            return subprocess.CompletedProcess(command, probe_rc, block, "")
+        if on_write is not None:
+            on_write(list(command))
+        return subprocess.CompletedProcess(command, 0, "", "")
+    return run
+
+
+def _wav_with_data_past_the_bounded_read(path: str, seconds: float = 1.0, *, rate: int = 48_000,
+                                         channels: int = 2, bits: int = 24) -> str:
+    """[R3 / F2] A COMPLETE canonical WAV whose `data` chunk sits past the bounded header read.
+
+    The real shape R16 documented and measured: FFmpeg writes a `LIST INFO` chunk before `data`, and
+    a long enough one pushes `data` beyond `WAV_HEADER_PROBE_BYTES`. The file is **not** truncated
+    and **not** malformed — the first instrument simply cannot see far enough, which is precisely
+    the case the ffprobe fallback exists for and the one a truncation check must not confuse with a
+    short write.
+    """
+    width = bits // 8
+    frames = int(round(seconds * rate))
+    data = b"\x00" * (frames * channels * width)
+    fmt = struct.pack("<HHIIHH", 1, channels, rate, rate * channels * width,
+                      channels * width, bits)
+    junk = b"\x20" * 9000                                  # > WAV_HEADER_PROBE_BYTES (8192)
+    body = (b"fmt " + struct.pack("<I", len(fmt)) + fmt
+            + b"LIST" + struct.pack("<I", len(junk)) + junk
+            + b"data" + struct.pack("<I", len(data)) + data)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + body)
+    return path
+
+
 @pytest.fixture
 def session(tmp_path):
     folder = tmp_path / "session"
@@ -1737,19 +1787,79 @@ def test_f2_the_first_pcm_write_is_refused_before_it_starts_when_space_is_short(
     assert os.listdir(session) == []
 
 
-def test_f2_the_cycle_guard_is_SKIPPED_when_no_estimate_is_supplied(
+def test_f1_r3_no_estimate_with_an_UNMEASURED_volume_still_proceeds(
         repeater, monkeypatch, session, music):
-    """Pre-R2 behaviour is preserved exactly for a caller that cannot supply a length.
+    """"Do not reject a valid input because an uncertain estimate is unavailable" — **preserved**.
 
-    "Do not turn uncertain estimates into unjustified hard refusals" cuts both ways: with no
-    estimate there is no number to reason from, so the honest answer is to proceed rather than to
-    invent one and refuse on it. The identical call that refuses above succeeds here.
+    [R3 / F1] R2 skipped the gate whenever no estimate was supplied, which protected exactly this
+    case and nothing else. R3 keeps the case intact: with no estimate *and* no usable free-space
+    figure there is nothing measured to reason from, so the decode proceeds under the format ceiling
+    alone. An instrument that could not read still never becomes a verdict.
     """
     monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(1.0)))
     monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
-    prepared = repeater.prepare_cycle(music, session, free_bytes=1, min_free_bytes=0)
+    prepared = repeater.prepare_cycle(music, session, free_bytes=-1, min_free_bytes=0)
     assert prepared.cycle_seconds == 1.0
     assert prepared.frames == 48_000
+
+
+def test_f1_r3_no_estimate_no_longer_means_no_protection(
+        repeater, monkeypatch, session, music):
+    """[R3 / F1] **THE closed gap.** R2 left the first PCM write entirely unguarded whenever no
+    estimate reached it — and `gui.py` reaches it with `0.0` whenever `beat_info['audio_duration']`
+    is missing, which is not None and so armed a gate that had reasoned about nothing.
+
+    The refusal here is **not** "the estimate is missing". It is "the free space that WAS measured
+    cannot hold this artifact" — a measured insufficiency, which is a different answer from an
+    unavailable measurement and is the distinction the task asks for. A 600 s decode against ~7 s of
+    room is refused after FFmpeg's own `-fs` stopped it, because `rc=0` cannot report that.
+    """
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(600.0)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 600.0)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session, free_bytes=2_000_000, min_free_bytes=0)
+    assert "Not enough temporary space to decode the music" in str(caught.value)
+    assert "stopped part-way" in str(caught.value)
+    assert os.listdir(session) == [], "the part-written cycle was left for something to read"
+
+
+def test_f1_r3_an_unusable_estimate_is_treated_as_an_ABSENT_one(repeater, session):
+    """[R3 / F1] The vacuous gate, isolated. `master_bytes(0.0)` is 0, a zero requirement skips the
+    space comparison, and the verdict comes back `ok` having compared nothing — so R2's
+    `estimated_seconds is not None` test admitted the write it was meant to guard."""
+    vacuous = repeater.cycle_capacity(0.0, session, free_bytes=1, min_free_bytes=0)
+    assert vacuous.ok and vacuous.peak_bytes == 0           # a pass that reasoned about nothing
+    # ...which is why the decision is now made on usability, not on `is not None`
+    body = _body(_REPEATER, "prepare_cycle")
+    assert "usable_seconds(estimated_seconds) is not None" in body
+    assert "if estimated_seconds is not None:" not in body
+
+
+def test_f1_r3_a_non_positive_allowance_refuses_BEFORE_any_ffmpeg_starts(
+        repeater, monkeypatch, session, music):
+    """A volume with no room at all cannot produce anything but a partial file, so no child is
+    started. Proven at the real position: a correct refusal leaves `calls` empty."""
+    fake = _FakeRun(on_write=_writing(1.0))
+    monkeypatch.setattr(repeater, "_run", fake)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session, free_bytes=0, min_free_bytes=0)
+    assert "keeps" in str(caught.value) and "in reserve" in str(caught.value)
+    assert fake.calls == [], "an FFmpeg was started on a volume with no room at all"
+    assert os.listdir(session) == []
+
+
+def test_f1_r3_the_bound_rides_the_decode_argv_and_is_absent_without_one(repeater_builders):
+    """`-fs` is an OUTPUT option, so it belongs with the output — and a caller that supplies no
+    bound must get the pre-R3 argv byte for byte, which is what keeps every pinned argv true."""
+    build = repeater_builders["build_decode_command"]
+    unbounded = build(r"C:\music\song.mp3", r"C:\tmp\cycle.wav")
+    assert "-fs" not in unbounded
+    bounded = build(r"C:\music\song.mp3", r"C:\tmp\cycle.wav", 1_234_567)
+    assert bounded[-3:] == ["-fs", "1234567", r"C:\tmp\cycle.wav"]
+    assert bounded[:-3] == unbounded[:-1]                  # nothing else moved
+    # a nonsense bound is no bound, never a crash in an argv builder
+    assert "-fs" not in build("a", "b", None)
+    assert "-fs" not in build("a", "b", float("inf"))
 
 
 def test_f2_an_unmeasured_volume_is_never_a_refusal(repeater, monkeypatch, session, music):
@@ -1816,20 +1926,71 @@ def test_f2_two_instruments_that_disagree_about_the_cycle_are_refused(
     assert "by its header but" in str(caught.value)
 
 
-def test_f2_an_unreadable_header_is_a_THIRD_answer_not_a_refusal(
+def test_f2_r3_an_unreadable_header_falls_back_to_ffprobe_rather_than_giving_up(
         repeater, monkeypatch, session, music):
-    """`read_cycle_geometry` returning `None` means *unmeasured*, which leaves the ffprobe duration
-    standing alone exactly as it stood alone before R2 - and `frames` records 0 so the exact
-    sample-count check downstream is skipped rather than run against a guess."""
+    """[R3 / F2] R2 treated an unreadable header as permission to skip the exact check. R16 already
+    had a second instrument; R3 gives this module the same one.
+
+    Driven on the **real** shape — a complete canonical WAV whose `data` chunk sits past the bounded
+    header read — because that is the file this fallback exists for, and it must be told apart from
+    a truncated write rather than lumped in with it.
+    """
+    def write_past_the_read(command):
+        _wav_with_data_past_the_bounded_read(command[-1], 1.0)
+    monkeypatch.setattr(repeater, "_run", _probing(1.0, on_write=write_past_the_read))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+
+    prepared = repeater.prepare_cycle(music, session)
+    assert repeater.read_cycle_geometry(prepared.path) is None   # the header really is unreadable
+    assert prepared.frames == 48_000                             # ...and ffprobe measured it exactly
+    geometry, instrument = repeater.measure_cycle_geometry(prepared.path)
+    assert instrument == "probe" and geometry.frames == 48_000
+
+
+def test_f2_r3_an_unmeasurable_cycle_is_REFUSED_not_waved_through(
+        repeater, monkeypatch, session, music):
+    """[R3 / F2] "If neither instrument can establish the geometry, refuse truthfully."
+
+    Both fail here: the file is not RIFF and the probe reports nothing usable. R2 proceeded with
+    `frames=0`, which left the exact sample-count equality unperformed while the render continued as
+    though it had passed — an unmeasured count reported as a successful verification, which is the
+    one thing the task rules out.
+    """
     def write_not_riff(command):
         with open(command[-1], "wb") as handle:
             handle.write(b"NOTAWAVEFILE" * 8)
     monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=write_not_riff))
     monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
-    prepared = repeater.prepare_cycle(music, session)
-    assert prepared.cycle_seconds == 1.0
-    assert prepared.frames == 0
-    assert repeater.read_cycle_geometry(prepared.path) is None
+
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session)
+    assert "Could not measure the decoded music cycle" in str(caught.value)
+    assert "neither the WAV header nor ffprobe" in str(caught.value)
+    assert os.listdir(session) == []
+
+
+def test_f2_r3_a_wrong_time_base_is_unmeasured_rather_than_converted(
+        repeater, monkeypatch, session, music):
+    """The fallback is only exact because `duration_ts` is in a `1/sample_rate` time base. A
+    millisecond base would make it a rounded duration, so it is reported as unmeasured — and with
+    the header also unreadable that is a double failure, hence a refusal rather than a guess."""
+    def write_past_the_read(command):
+        _wav_with_data_past_the_bounded_read(command[-1], 1.0)
+
+    def run(command, timeout, lifecycle=None):
+        import subprocess                                          # noqa: PLC0415
+        if "-show_entries" in command and "stream=duration_ts" in " ".join(command):
+            return subprocess.CompletedProcess(
+                command, 0, "duration_ts=1000\ntime_base=1/1000\n"
+                            "sample_rate=48000\nchannels=2\n", "")
+        write_past_the_read(list(command))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(repeater, "_run", run)
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session)
+    assert "Could not measure" in str(caught.value)
 
 
 # --- F2: cleanup on an UNEXPECTED exception ------------------------------------------------
@@ -1906,15 +2067,41 @@ def test_f2_an_exact_repeated_master_passes_and_keeps_the_measured_cycle(
     assert os.path.isfile(music)
 
 
-def test_f2_an_unmeasured_cycle_frame_count_skips_the_exact_check_only(
+def test_f2_r3_an_unmeasured_cycle_frame_count_is_refused_not_skipped(
         repeater, monkeypatch, session, music):
-    """`frames == 0` is "no instrument could read it", so the duration check stands alone - which
-    is precisely the pre-R2 contract, preserved rather than tightened into a refusal."""
+    """[R3 / F2] `frames == 0` leaves the exact equality with only one side, which makes it
+    **impossible** rather than unnecessary.
+
+    R2 returned and let the render continue on the 1 ms duration tolerance alone — 48 samples wide
+    at 48 kHz, so the one check able to catch a single dropped sample was exactly the one being
+    skipped. `prepare_cycle` can no longer produce such a cycle at all (it refuses first), so
+    reaching this is a caller that built the record by hand, and it is told so.
+    """
     cycle = repeater.PreparedCycle(path=music, cycle_seconds=1.0, prepare_seconds=0.0, frames=0)
-    monkeypatch.setattr(repeater, "_run", _FakeRun(
-        on_write=_writing(payload_frames=143_999, declared_frames=143_999)))
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(3.0)))
     monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 3.0)
-    assert repeater.repeat_prepared_cycle(cycle, 3, session, free_bytes=None).repeat == 3
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.repeat_prepared_cycle(cycle, 3, session, free_bytes=None)
+    assert "could not be verified" in str(caught.value)
+    assert os.listdir(session) == []
+
+
+def test_f2_r3_an_unmeasurable_repeated_master_is_refused(
+        repeater, monkeypatch, session, music):
+    """The master's own side of the equality. Both instruments fail on an artifact this module just
+    produced, so there is no exact verification to report and the render stops."""
+    cycle = repeater.PreparedCycle(path=music, cycle_seconds=1.0, prepare_seconds=0.0,
+                                   frames=48_000)
+
+    def write_not_riff(command):
+        with open(command[-1], "wb") as handle:
+            handle.write(b"NOTAWAVEFILE" * 8)
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=write_not_riff))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 3.0)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.repeat_prepared_cycle(cycle, 3, session, free_bytes=None)
+    assert "Could not measure the repeated music master" in str(caught.value)
+    assert os.listdir(session) == []
 
 
 # --- F1: the MANUAL single-track repeat finally has the protection ------------------------
@@ -1938,10 +2125,17 @@ def test_f1_the_manual_single_track_repeat_is_now_guarded_at_both_boundaries(
 
     # boundary 2: the concatenation. The decode is allowed through (no estimate), and the
     # concatenation is then refused from the MEASURED cycle.
+    #
+    # [R3 / F1] The room allowed is now what ISOLATES this boundary. One 600 s cycle is 172.8 MB, so
+    # 200 MB lets the decode finish within R3's write bound and leaves 4x (691.2 MB) impossible —
+    # which is the shape this gate exists for. R2's figure of 1 MB no longer reaches here at all,
+    # because a 600 s decode into 1 MB is now refused at boundary 1 rather than written in full and
+    # judged afterwards. The assertion is unchanged; only the arithmetic that isolates it moved.
     monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 600.0)
     monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(600.0)))
     with pytest.raises(repeater.MusicRepeatError) as caught:
-        repeater.build_repeated_music(music, 4, session, free_bytes=10 ** 6, min_free_bytes=0)
+        repeater.build_repeated_music(music, 4, session, free_bytes=200_000_000,
+                                      min_free_bytes=0)
     assert "Repeat Music 4x" in str(caught.value)
     assert "the repeated master has to be written" in str(caught.value)
     # nothing partial survives either refusal

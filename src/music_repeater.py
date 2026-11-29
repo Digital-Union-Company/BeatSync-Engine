@@ -182,6 +182,97 @@ def read_cycle_geometry(path: str):
         return None
 
 
+def probe_cycle_geometry(path: str, lifecycle=None):
+    """The exact sample count of one PCM artifact, from ffprobe. ``None`` when unmeasurable.
+
+    [FORK] Auto Repeat to Fit R3 / F2. The **second** instrument, and the reason this module no
+    longer has a path on which an exact verification is quietly skipped. The reading rule — that for
+    a PCM stream ``duration_ts`` in a ``1/sample_rate`` time base *is* the sample count, and that a
+    different time base means unmeasured rather than converted — is
+    :func:`audio_master.parse_probe_geometry`, shared with the only other module that needed it
+    rather than restated here.
+
+    Never raises for a measurement failure: an instrument that cannot read must not become a
+    verdict. It is the **caller** that decides a double failure is fatal, and since R3 it does.
+    """
+    if lifecycle is not None:
+        lifecycle.raise_if_cancelled()
+    command = [FFPROBE_PATH, "-v", "error", "-select_streams", "a:0",
+               "-show_entries", fork_capacity.PROBE_GEOMETRY_ENTRIES,
+               "-of", "default=noprint_wrappers=1", path]
+    try:
+        result = _run(command, _PROBE_TIMEOUT_SECONDS, lifecycle=lifecycle)
+    except subprocess.TimeoutExpired:
+        return None
+    if result.returncode != 0:
+        return None
+    return fork_capacity.parse_probe_geometry(result.stdout, CYCLE_BITS_PER_SAMPLE)
+
+
+def measure_cycle_geometry(path: str, lifecycle=None):
+    """``(geometry, instrument)`` for one PCM artifact, or ``(None, '')`` if neither could read it.
+
+    [FORK] Auto Repeat to Fit R3 / F2. The header parse is free and answers for every file FFmpeg
+    normally writes; ffprobe is the fallback and is exact. Two independent instruments is what lets
+    this module **require** a real sample count instead of treating an unreadable header as
+    permission to skip the only check that can catch a single dropped sample.
+
+    ``(None, '')`` is still distinguishable from a wrong answer, which is the whole point — the
+    caller refuses truthfully on it rather than reporting an unverified master as verified.
+    """
+    geometry = read_cycle_geometry(path)
+    if geometry is not None:
+        return geometry, fork_capacity.MEASURED_BY_HEADER
+    geometry = probe_cycle_geometry(path, lifecycle=lifecycle)
+    if geometry is not None:
+        return geometry, fork_capacity.MEASURED_BY_PROBE
+    return None, ""
+
+
+def _refuse_unmeasurable(what: str) -> None:
+    """Neither instrument could establish the geometry of an artifact THIS module just produced.
+
+    [FORK] Auto Repeat to Fit R3 / F2. R2 returned instead, which left the exact sample-count
+    equality unperformed while the render proceeded as though it had passed. An unmeasured count is
+    never a *refusal on the measurement* — but it is also never evidence of success, and the task is
+    explicit: do not treat an unmeasured sample count as successful exact verification. So the
+    render stops and says which artifact could not be measured, exactly as R16 already does for the
+    joined playlist master.
+    """
+    raise MusicRepeatError(
+        f"Could not measure {what}: neither the WAV header nor ffprobe reported a usable sample "
+        f"count, so it could not be verified. Nothing was rendered.")
+
+
+def _refuse_for_bound(bound, produced_bytes: int) -> None:
+    """Refuse a decode that reached its physical bound. ``rc=0`` is not proof of a complete decode.
+
+    [FORK] Auto Repeat to Fit R3 / F1. The classification mirrors :func:`_refuse_for_capacity`,
+    because it is the same two facts: the **format ceiling** is frozen for a whole Variant Lab batch
+    and every candidate would hit it identically, while **this volume right now** is one instant.
+
+    The message says the decode was *cut short*, never that the music is that length — which is the
+    precise lie a silent ``-fs`` would otherwise tell, since the truncated file's header, payload
+    and probed duration all agree with each other.
+    """
+    if not bound.reached_by(produced_bytes):
+        return
+    # `format_bytes` answers "0 MB" below a megabyte, which is the one figure this sentence must not
+    # print -- a nearly-full volume is exactly when an operator reads it. Presentation only, local
+    # to this message, and it defers to the shared formatter everywhere that formatter is legible.
+    limit = (fork_capacity.format_bytes(bound.limit_bytes) if bound.limit_bytes >= 1_000_000
+             else f"{bound.limit_bytes} bytes")
+    if bound.from_ceiling:
+        raise MusicRepeatRequestError(
+            f"This soundtrack is longer than one WAV file can hold ({limit}): decoding it reached "
+            f"that ceiling after {fork_capacity.format_bytes(produced_bytes)}, so only part of it "
+            f"was written and that part was discarded. Use a shorter soundtrack.")
+    raise MusicRepeatError(
+        f"Not enough temporary space to decode the music: the decode reached the {limit} this "
+        f"volume allows and was stopped part-way, so the partial audio was discarded. Free some "
+        f"space, or use a shorter soundtrack.")
+
+
 def _verify_cycle_geometry(path: str, geometry, cycle_seconds: float) -> None:
     """Refuse a decoded cycle that is not canonical, is truncated, or disagrees with ffprobe.
 
@@ -249,12 +340,15 @@ class PreparedCycle:
     path: str
     cycle_seconds: float
     prepare_seconds: float
-    #: [FORK] Auto Repeat to Fit R2 / F2: the cycle's **exact sample count**, from its own WAV
-    #: header, or ``0`` when no instrument could read it. Carried so the concatenation can be
-    #: verified by sample-count *equality* rather than only by a duration tolerance — a stream copy
-    #: of consecutive PCM runs either reproduced every sample or it did not. ``0`` is "unmeasured",
-    #: which skips the exact check and leaves the duration check standing alone, exactly as it
-    #: stood alone before R2.
+    #: [FORK] Auto Repeat to Fit R2 / F2: the cycle's **exact sample count**. Carried so the
+    #: concatenation can be verified by sample-count *equality* rather than only by a duration
+    #: tolerance — a stream copy of consecutive PCM runs either reproduced every sample or it did
+    #: not, and one dropped sample is 0.021 ms, well inside that tolerance.
+    #:
+    #: [FORK] Auto Repeat to Fit R3 / F2: **a cycle this module produces always carries a real
+    #: count.** The header is tried first and ffprobe second, and a double failure refuses rather
+    #: than returning 0 — so the default below is reachable only by a caller constructing the record
+    #: by hand, and :func:`_verify_repeated_frames` refuses on it rather than skipping the check.
     frames: int = 0
 
 
@@ -330,7 +424,7 @@ def repeated_master_path(session_dir: str) -> str:
     return os.path.join(session_dir, f"beatsync_repeat_{uuid.uuid4().hex}.wav")
 
 
-def build_decode_command(music_path: str, output_path: str) -> list:
+def build_decode_command(music_path: str, output_path: str, limit_bytes=0) -> list:
     """The step-1 argv: decode the operator's music to one canonical PCM cycle.
 
     ``-vn`` and ``-map 0:a:0`` together are what make this a decode of *the music* rather than of
@@ -340,7 +434,27 @@ def build_decode_command(music_path: str, output_path: str) -> list:
 
     ``-nostdin`` because this runs inside a GUI worker thread with no console to read from, and
     ``-y`` because the destination is a uuid path this process just minted.
+
+    [FORK] Auto Repeat to Fit R3 / F1. ``limit_bytes`` adds ``-fs``, FFmpeg's own output-size limit,
+    which is what makes the **physical** write bounded rather than merely predicted. It is an
+    *output* option and so is placed with the output, immediately before the destination.
+
+    ``0`` — the default — emits the pre-R3 argv unchanged, byte for byte, so a caller that supplies
+    no bound is in exactly the position it was before and every pinned argv still matches.
+
+    The bound alone is deliberately **not** the whole fix: FFmpeg honours ``-fs`` by stopping and
+    exiting **0**, so the caller must still ask whether the limit was reached. See
+    :meth:`audio_master.WriteBound.reached_by`.
+
+    The coercion is inline rather than ``fork_capacity.usable_int``: the argv builders are
+    deliberately **dependency-free** so the suite can execute them against a namespace holding
+    nothing but the format constants, and a module reference here would break that. It is a local
+    totality guard on one argument, not a second definition of any rule.
     """
+    try:
+        limit = int(limit_bytes)
+    except (TypeError, ValueError, OverflowError):
+        limit = 0
     return [
         FFMPEG_PATH, "-nostdin", "-y",
         "-i", music_path,
@@ -348,6 +462,7 @@ def build_decode_command(music_path: str, output_path: str) -> list:
         "-c:a", CYCLE_CODEC,
         "-ar", str(CYCLE_SAMPLE_RATE),
         "-ac", str(CYCLE_CHANNELS),
+        *(("-fs", str(limit)) if limit > 0 else ()),
         output_path,
     ]
 
@@ -492,8 +607,7 @@ def prepare_cycle(music_path: str, session_dir: str, lifecycle=None, *,
 
     * **the write is guarded before it starts** (:func:`cycle_capacity`). Pre-R2 this function
       decoded a full-length PCM master with no capacity or format check whatsoever — the gap the
-      task names. ``estimated_seconds`` of ``None`` skips the gate rather than guessing a length,
-      so a caller that cannot supply an estimate is exactly as unguarded as it was and never worse;
+      task names;
     * **the result is verified as a complete, canonical cycle**, not merely as a non-empty file
       (:func:`_verify_cycle_geometry`). ``getsize() > 0`` accepts a truncated decode, and a
       truncated cycle stream-copied ``N`` times is a master whose every later offset is wrong;
@@ -501,6 +615,32 @@ def prepare_cycle(music_path: str, session_dir: str, lifecycle=None, *,
       ``getsize``, a ``MemoryError``, a ``KeyboardInterrupt`` or any future failure left the
       partial decode behind; now nothing does. The exception itself is always re-raised unchanged —
       a cancellation stays a cancellation and an unexpected error keeps its real classification.
+
+    [FORK] Auto Repeat to Fit R3 / F1 + F2. R2's gate is a *prediction*, and the first PCM write is
+    the one boundary where no trustworthy length exists yet. Three consequences, all measured on the
+    R2 tree before being changed:
+
+    * **the write is BOUNDED, not only predicted** (:func:`audio_master.decode_write_bound`). An
+      unusable estimate made the gate vacuous — ``master_bytes(0.0)`` is ``0``, a zero requirement
+      skips the space comparison, and `gui.py` passes exactly that whenever
+      ``beat_info['audio_duration']`` is missing — and an underestimate admitted a write larger than
+      its own budget (a 1 s estimate on a 292 096-byte allowance decoded 3 456 102 bytes). The
+      ceiling and the measured reserve are now enforced on the artifact itself;
+    * **reaching the bound is a refusal, because an exit code cannot report it.** ``-fs`` stops
+      FFmpeg and exits **0**, and it then rewrites the WAV header to match what it wrote — so the
+      short file is internally consistent and R2's format, truncation and header-versus-probe checks
+      all passed it (measured: a 12.0 s source under a 1 000 000-byte limit produced 1 056 870 bytes
+      declaring 3.669333 s, accepted as a complete canonical cycle). :func:`_refuse_for_bound`
+      compares the produced size against the limit instead;
+    * **an unusable estimate is treated as ABSENT rather than as a pass.** ``0.0``, ``None`` and
+      ``NaN`` now take the same path, which is honest about having no number — and is never a
+      refusal on its own, because the bound protects the write regardless. A valid input is
+      therefore never rejected for want of an estimate; it is rejected only on a figure that was
+      actually measured, which is the distinction between an unavailable measurement and a measured
+      insufficiency.
+
+    The free-space figure is resolved **once** and shared by the gate and the bound. Measuring twice
+    would let the two disagree about the same volume in the same call.
     """
     if lifecycle is not None:
         lifecycle.raise_if_cancelled()
@@ -510,17 +650,33 @@ def prepare_cycle(music_path: str, session_dir: str, lifecycle=None, *,
     if not session_dir or not os.path.isdir(session_dir):
         raise MusicRepeatError(
             "The render session folder is unavailable, so no repeated master can be written.")
-    if estimated_seconds is not None:
+    measured_free = free_space(session_dir) if free_bytes is None else free_bytes
+    # An UNUSABLE estimate is an absent one. Arming the gate with 0.0 produced a verdict that had
+    # reasoned about nothing and reported it as a pass; the bound below is what actually protects
+    # this write when no length is known.
+    if fork_capacity.usable_seconds(estimated_seconds) is not None:
         _refuse_for_capacity(cycle_capacity(
-            estimated_seconds, session_dir, free_bytes=free_bytes,
+            estimated_seconds, session_dir, free_bytes=measured_free,
             min_free_bytes=min_free_bytes, ceiling_bytes=ceiling_bytes))
+    bound = fork_capacity.decode_write_bound(
+        measured_free, min_free_bytes=min_free_bytes,
+        ceiling_bytes=(fork_capacity.MAX_MASTER_BYTES if ceiling_bytes is None
+                       else ceiling_bytes))
+    if bound.impossible:
+        # No room for any artifact at all, on a figure that WAS measured. Refuse before starting an
+        # FFmpeg whose only possible outcome is a partial file.
+        raise MusicRepeatError(
+            f"Not enough temporary space to decode the music: "
+            f"{fork_capacity.format_bytes(fork_capacity.usable_int(measured_free))} is free and "
+            f"the render keeps {fork_capacity.format_bytes(min_free_bytes)} in reserve. Free some "
+            f"space, or use a shorter soundtrack.")
 
     started = time.perf_counter()
     cycle_path = os.path.join(session_dir,
                               f"beatsync_repeat_cycle_{uuid.uuid4().hex}.wav")
     try:
         try:
-            decoded = _run(build_decode_command(music_path, cycle_path),
+            decoded = _run(build_decode_command(music_path, cycle_path, bound.limit_bytes),
                            _DECODE_TIMEOUT_SECONDS, lifecycle=lifecycle)
         except subprocess.TimeoutExpired:
             raise MusicRepeatError("Timed out decoding the music for Repeat Music")
@@ -530,9 +686,14 @@ def prepare_cycle(music_path: str, session_dir: str, lifecycle=None, *,
                 f"{_tail(decoded.stderr) or 'FFmpeg failed'}")
         if not os.path.isfile(cycle_path) or os.path.getsize(cycle_path) <= 0:
             raise MusicRepeatError("Repeat Music produced no decoded audio to repeat")
+        # BEFORE any geometry is read: a bounded decode is self-consistent, so every later check
+        # would agree with it. This is the only place the truncation is visible.
+        _refuse_for_bound(bound, os.path.getsize(cycle_path))
 
         cycle_seconds = probe_duration(cycle_path, lifecycle=lifecycle)
-        geometry = read_cycle_geometry(cycle_path)
+        geometry, _instrument = measure_cycle_geometry(cycle_path, lifecycle=lifecycle)
+        if geometry is None:
+            _refuse_unmeasurable("the decoded music cycle")
         _verify_cycle_geometry(cycle_path, geometry, cycle_seconds)
     except BaseException:
         # EVERY exception discards the partial decode, not just the two this function raises
@@ -587,7 +748,7 @@ def repeat_capacity(cycle_seconds, repeat, session_dir: str, *, free_bytes=None,
         **kwargs)
 
 
-def _verify_repeated_frames(path: str, cycle_frames: int, count: int) -> None:
+def _verify_repeated_frames(path: str, cycle_frames: int, count: int, lifecycle=None) -> None:
     """The **exact** verification: the master's frame count *is* ``count × cycle_frames``.
 
     [FORK] Auto Repeat to Fit R2 / F2, and the same rule R16's own ``_verify_sample_counts``
@@ -595,14 +756,24 @@ def _verify_repeated_frames(path: str, cycle_frames: int, count: int) -> None:
     reproduced every sample or it did not, and a single dropped or duplicated sample is a defect
     that a millisecond tolerance would wave through.
 
-    It is additional to the duration check, never a replacement for it: an unreadable header skips
-    this and leaves the duration check as the only authority, exactly as it was before R2.
+    It is additional to the duration check, never a replacement for it.
+
+    [FORK] Auto Repeat to Fit R3 / F2. **There is no longer an answer that skips it.** R2 returned
+    early when the cycle's own frame count was unknown or the master's header was unreadable, which
+    left the one check able to catch a single dropped sample unperformed while the render continued
+    as though it had passed — and a dropped sample is 0.021 ms, far inside the duration tolerance
+    that was then the only authority. ffprobe is tried before giving up
+    (:func:`measure_cycle_geometry`), and a genuine double failure **refuses**, exactly as R16
+    already refuses for the joined playlist master.
     """
     if cycle_frames <= 0:
-        return
-    geometry = read_cycle_geometry(path)
+        # The cycle's own count is the other half of the equality, so an unknown one makes the
+        # verification impossible rather than unnecessary. `prepare_cycle` cannot produce this since
+        # R3 — it refuses first — so reaching here means a caller built a `PreparedCycle` by hand.
+        _refuse_unmeasurable("the decoded cycle this master was built from")
+    geometry, _instrument = measure_cycle_geometry(path, lifecycle=lifecycle)
     if geometry is None:
-        return
+        _refuse_unmeasurable("the repeated music master")
     expected = cycle_frames * count
     if geometry.frames != expected:
         raise MusicRepeatError(
@@ -687,8 +858,10 @@ def repeat_prepared_cycle(cycle: PreparedCycle, repeat, session_dir: str,
             raise MusicRepeatError(
                 f"Repeated audio is {produced:.3f}s but {count}x "
                 f"{cycle_seconds:.3f}s is {expected:.3f}s ({drift * 1000:.1f} ms drift)")
-        # [FORK] Auto Repeat to Fit R2 / F2: and the exact one, where a header can be read.
-        _verify_repeated_frames(master_path, int(getattr(cycle, "frames", 0) or 0), count)
+        # [FORK] Auto Repeat to Fit R2 / F2: and the exact one. R3: unconditionally, with ffprobe as
+        # the second instrument and a refusal where neither can read.
+        _verify_repeated_frames(master_path, int(getattr(cycle, "frames", 0) or 0), count,
+                                lifecycle=lifecycle)
     except BaseException:
         # EVERY exception discards the partial master, not just the two raised deliberately here: a
         # truncated WAV left in `session_dir` would be read by nothing today, and must not become
@@ -778,7 +951,9 @@ __all__ = [
     "cycle_capacity",
     "discard_repeated_master",
     "free_space",
+    "measure_cycle_geometry",
     "prepare_cycle",
+    "probe_cycle_geometry",
     "probe_duration",
     "read_cycle_geometry",
     "repeat_capacity",

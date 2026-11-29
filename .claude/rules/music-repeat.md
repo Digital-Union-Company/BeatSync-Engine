@@ -304,9 +304,7 @@ the two places that actually write:
 
 - `prepare_cycle(..., estimated_seconds=...)` → `cycle_capacity` guards the **first PCM write**.
   The length is an *estimate* (the artifact cannot be measured before it exists), so the verdict
-  says "about" and `estimated_seconds=None` skips the gate entirely rather than inventing a number
-  to refuse on — a caller that cannot supply a length is exactly as unguarded as before and never
-  worse.
+  says "about". **R3 replaced R2's `estimated_seconds is None` skip** — see below.
 - `repeat_prepared_cycle(...)` → `repeat_capacity` guards the **concatenation**, `guaranteed=True`,
   from the measured cycle. Every one of the four shapes — manual or automatic, single track or
   playlist — comes through this one gate.
@@ -323,6 +321,47 @@ deliberately: every pre-existing `except MusicRepeatError` still catches it, so 
 not learned the split keeps the conservative classification rather than losing the refusal. The
 `gui.py` handler is therefore ordered **before** the base clause, and a test pins that order —
 behind it, it would never run.
+
+
+## R3 — the first write is BOUNDED, and a geometry has two instruments
+
+R2's gate is a prediction about a length, and this is the one boundary with no trustworthy length
+yet. Two holes an estimate cannot close, both measured on the R2 tree before being changed:
+
+**An unusable estimate made the gate vacuous.** `master_bytes(0.0)` is `0`, a zero requirement skips
+the space comparison, and the verdict came back `ok` having compared nothing. `gui.py` reaches here
+with `float(beat_info.get('audio_duration') or 0.0)`, and `0.0` is not `None`, so R2's test armed a
+gate that protected nothing. `prepare_cycle` now decides on **usability**, not on `is not None`, so
+`0.0`, `None` and `NaN` all take the honest "no length known" path.
+
+**An underestimate wrote past its own budget** — a 1 s estimate on a 292 096-byte allowance decoded
+3 456 102 bytes. So the decode now also carries `audio_master.decode_write_bound(...)` as FFmpeg's
+own `-fs`, and `build_decode_command`'s third argument is that limit. `0` emits the pre-R3 argv byte
+for byte.
+
+**Reaching the bound is a refusal, because an exit code cannot report it.** `-fs` stops FFmpeg and
+exits **0**, and FFmpeg then rewrites the WAV header to match what it wrote — the short file is
+internally consistent and R2's three checks accepted it (a 12.0 s source under a 1 MB limit produced
+1 056 870 bytes declaring 3.669333 s, accepted as a complete cycle). `_refuse_for_bound` compares
+the produced size against the limit, **before** any geometry is read, because every later measurement
+agrees with the truncation. Silently shortening the operator's music is worse than refusing.
+
+An unavailable measurement and a measured insufficiency stay different answers: with no estimate and
+no readable free-space figure the decode proceeds under the format ceiling alone, so a valid input is
+never rejected for want of an estimate.
+
+**And an unreadable header is no longer permission to skip the exact check.** `measure_cycle_geometry`
+tries the bounded RIFF parse, then `probe_cycle_geometry` — ffprobe's `duration_ts` in a
+`1/sample_rate` time base, R16's own instrument, with the reading rule shared from `audio_master`
+rather than restated here. A genuine double failure **refuses**, for the decoded cycle and for the
+repeated master alike. R2 returned instead, leaving the sample-count equality unperformed while the
+render continued; one dropped sample is 0.021 ms, well inside the 1 ms duration tolerance that was
+then the only authority. A `PreparedCycle` this module produces therefore always carries a real
+`frames`, and `_verify_repeated_frames` refuses on a zero rather than skipping.
+
+R3 changed **no** timeline, extraction or assembly module — `video_processor.py`,
+`ffmpeg_processing.py`, `frame_lock.py`, `stage6_av_planner.py` and `music_repeat.py` are
+byte-identical to the installed baseline `c369934a`.
 
 ### The artifacts are verified, not merely non-empty
 

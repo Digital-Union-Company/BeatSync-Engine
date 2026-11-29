@@ -819,16 +819,153 @@ def test_two_independent_instruments_and_a_double_failure_is_a_REFUSAL():
 def test_the_secondary_measurement_checks_its_time_base_rather_than_assuming_it():
     """`duration_ts` is only the sample count when the time base IS `1/sample_rate`. Converting
     from any other base would reintroduce exactly the rounding this measurement exists to avoid,
-    so an unexpected base is reported as unmeasured instead."""
-    body = _code(_BUILDER, "probe_frame_count")
-    assert "duration_ts" in body and "time_base" in body
-    assert "numerator != 1 or denominator != sample_rate" in body
+    so an unexpected base is reported as unmeasured instead.
+
+    [FORK] Auto Repeat to Fit R3 / F2. The **reading** of ffprobe's output MOVED to
+    `audio_master.parse_probe_geometry`, because `music_repeater` needs the identical rule for the
+    decoded cycle and the repeated master and may not import a module named for playlists — the
+    same move, for the same reason, as R2 made for the capacity calculator. So this follows the rule
+    to where it now lives, and asserts it **behaviourally** on the pure module rather than by
+    substring: a sample-accurate base measures, and every other shape answers "unmeasured".
+    """
+    # One query, one parser: a field dropped from the query becomes a KeyError in the parse, so the
+    # two are one contract. The builder must REFERENCE the shared constant rather than retype the
+    # query, which is what stops the pair from drifting apart.
+    assert "duration_ts" in P.PROBE_GEOMETRY_ENTRIES and "time_base" in P.PROBE_GEOMETRY_ENTRIES
+    assert "sample_rate" in P.PROBE_GEOMETRY_ENTRIES and "channels" in P.PROBE_GEOMETRY_ENTRIES
+    probe = _code(_BUILDER, "probe_frame_count")
+    assert "PROBE_GEOMETRY_ENTRIES" in probe
+    assert "duration_ts" not in probe.replace("PROBE_GEOMETRY_ENTRIES", "")
+
+    exact = ("duration_ts=288000\ntime_base=1/48000\nsample_rate=48000\nchannels=2\n")
+    measured = P.parse_probe_geometry(exact, 24)
+    assert measured.frames == 288_000 and measured.sample_rate == 48_000
+    assert measured.channels == 2 and measured.bits_per_sample == 24
+
+    # a millisecond base is a ROUNDED duration, so it is unmeasured rather than converted
+    assert P.parse_probe_geometry(
+        "duration_ts=6000\ntime_base=1/1000\nsample_rate=48000\nchannels=2\n", 24) is None
+    # ...as is every other shape that cannot be trusted for an exact equality
+    for unusable in ("", "duration_ts=0\ntime_base=1/48000\nsample_rate=48000\nchannels=2\n",
+                     "time_base=1/48000\nsample_rate=48000\nchannels=2\n",
+                     "duration_ts=x\ntime_base=1/48000\nsample_rate=48000\nchannels=2\n",
+                     "duration_ts=10\ntime_base=N/A\nsample_rate=48000\nchannels=2\n"):
+        assert P.parse_probe_geometry(unusable, 24) is None, unusable
+    assert P.parse_probe_geometry(None, 24) is None
+
     # It never RAISES for a measurement failure -- that verdict belongs to the caller. Asserted
     # over the AST rather than the text, because `lifecycle.raise_if_cancelled()` is a *call*
     # whose name contains "raise" and a substring check would be satisfied by it.
     node = _func(_BUILDER, "probe_frame_count")
     assert not [n for n in ast.walk(node) if isinstance(n, ast.Raise)]
-    assert body.count("return None") >= 4
+    shared = os.path.join(_SRC, "beatsync_fork", "audio_master.py")
+    assert not [n for n in ast.walk(_func(shared, "parse_probe_geometry"))
+                if isinstance(n, ast.Raise)]
+
+
+# --- R3 / F1: the physical write bound, and what an exit code cannot tell you --------------
+
+
+def test_r3_the_decode_bound_is_the_smaller_of_the_ceiling_and_the_measured_room():
+    """[R3 / F1] A gate is a prediction; a bound is a fact about the write itself. Two limits, and
+    the smaller binds — with the ceiling applying even when the volume cannot be measured, because
+    a 32-bit `data` size is a property of the format rather than of any disk."""
+    ceiling = P.MAX_MASTER_BYTES
+
+    # unmeasured volume: the ceiling stands alone, and nothing is refused
+    for unmeasured in (None, -1, "not a number", object()):
+        bound = P.decode_write_bound(unmeasured, min_free_bytes=0)
+        assert bound.limit_bytes == ceiling
+        assert bound.from_ceiling and not bound.from_space and not bound.impossible
+
+    # a volume smaller than the ceiling binds, and the reserve is subtracted from it
+    bound = P.decode_write_bound(1_000_000_000, min_free_bytes=256 * 1024 * 1024)
+    assert bound.limit_bytes == 1_000_000_000 - 256 * 1024 * 1024
+    assert bound.from_space and not bound.from_ceiling
+
+    # a volume larger than the ceiling does not widen it
+    assert P.decode_write_bound(10 ** 13, min_free_bytes=0).limit_bytes == ceiling
+
+    # no room at all is IMPOSSIBLE -- refuse before starting a child that can only fail
+    for nothing in (0, 100, 256 * 1024 * 1024):
+        assert P.decode_write_bound(nothing, min_free_bytes=256 * 1024 * 1024).impossible
+
+
+def test_r3_reaching_the_bound_is_detected_by_SIZE_because_ffmpeg_exits_zero():
+    """[R3 / F1] The measured trap, pinned as a rule.
+
+    FFmpeg honours `-fs` by stopping and exiting **0**, then rewrites the WAV header to match what
+    it actually wrote — so the short file's header, payload length and probed duration all agree
+    with each other and disagree only with the source. Measured on the R2 tree: a 12.0 s source
+    under a 1 000 000-byte limit produced 1 056 870 bytes declaring 3.669333 s, and R2's format,
+    truncation and header-versus-probe checks accepted all three. Size against the limit is the
+    only question that separates them.
+    """
+    bound = P.decode_write_bound(2_000_000, min_free_bytes=0)
+    assert bound.limit_bytes == 2_000_000
+
+    # FFmpeg overshoots by at most the packet it was writing, so >= is the exact discriminator
+    assert bound.reached_by(2_000_000)
+    assert bound.reached_by(2_056_870)
+    assert not bound.reached_by(1_999_999)
+    assert not bound.reached_by(0)
+    # a totality helper, not a crash: an unmeasured size is not a reached bound
+    assert not bound.reached_by(None)
+    assert not bound.reached_by("x")
+
+    # an unbounded WriteBound never claims a write was cut short
+    assert not P.WriteBound().reached_by(10 ** 12)
+
+
+def test_r3_the_playlist_decode_is_bounded_too_and_refuses_on_reaching_it():
+    """[R3 / F1] "Inspect the playlist preparation path for the same directly applicable first-write
+    exposure." It has it: `_refuse_impossible_sizes` reasons about the sum of the tracks' own
+    **container** durations, and a container that under-reports admits a decode larger than the
+    figure it was admitted on. Same bound, same refusal, same reason."""
+    body = _code(_BUILDER, "build_playlist_master")
+    assert "track_bound = fork_playlist.decode_write_bound(" in body
+    assert "build_decode_command(path, target, track_bound.limit_bytes)" in body
+    # ...and the check lands BEFORE any measurement, because a bounded decode is self-consistent
+    assert body.index("track_bound.reached_by(") < body.index("measure_frames(")
+    assert "Ran out of room decoding" in body
+    # a build error, not an input error: it is this render's volume, not the operator's file
+    refusal = body.split("track_bound.reached_by(")[1].split("geometry, instrument")[0]
+    assert "PlaylistBuildError" in refusal and "PlaylistInputError" not in refusal
+
+
+def test_r3_a_volume_with_no_room_is_refused_before_any_decode_starts():
+    """[R3 / F1] `limit_bytes == 0` means "no room at all" to `WriteBound` and "no bound" to
+    `build_decode_command`, so the most hostile volume must never be the one that reaches an
+    unbounded decode.
+
+    Both guards are asserted, and in the order they actually fire: the **estimate** check refuses
+    first for every playlist (its `2 x soundtrack + reserve` requirement exceeds a non-positive
+    allowance at every duration, zero included), which is why the builder's own `impossible` branch
+    is deliberate defence in depth rather than a live path. Pinning the ordering is what stops a
+    later rearrangement from silently opening the inversion.
+    """
+    assert P.decode_write_bound(0, min_free_bytes=0).impossible
+    assert P.decode_write_bound(256 * 1024 * 1024,
+                                min_free_bytes=256 * 1024 * 1024).impossible
+
+    body = _code(_BUILDER, "build_playlist_master")
+    assert "if track_bound.impossible:" in body
+    assert body.index("_refuse_impossible_sizes(") < body.index("if track_bound.impossible:")
+    assert body.index("if track_bound.impossible:") < body.index("build_decode_command(")
+    # it RAISES rather than adjusting the bound, and as this render's own volume failure
+    guard = body.split("if track_bound.impossible:")[1].split("started =")[0]
+    assert "raise PlaylistBuildError" in guard
+
+    # The estimate check really does refuse first, at every duration including zero -- which is what
+    # makes the branch above defence in depth rather than a live path. Driven on the pure
+    # arithmetic, because `music_playlist_builder` imports the portable runtime and cannot be
+    # imported here (CLAUDE.md's stdlib-only harness rule).
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    for seconds in (0.0, 0.001, 1.0, 600.0):
+        needed = 2 * P.master_bytes(seconds) + reserve
+        assert reserve < needed or seconds == 0.0, seconds
+    # ...and at zero the requirement is the bare reserve, which a zero-free volume still fails
+    assert 0 < 2 * P.master_bytes(0.0) + reserve
 
 
 def test_the_builder_validates_the_whole_selection_and_never_returns_a_subset():
@@ -1142,7 +1279,11 @@ def test_the_estimate_reaches_the_builder_so_an_impossible_job_costs_no_decode()
     node = _func(_BUILDER, "build_playlist_master")
     assert "repeat" in [a.arg for a in node.args.args]
     body = _code(_BUILDER, "build_playlist_master")
-    assert "_refuse_impossible_sizes(estimated_total, session_dir, repeat=repeat)" in body
+    # [R3 / F1] The call now also hands over the free-space figure the per-track write bound is
+    # derived from, so the prediction and the bound cannot disagree about one volume in one call.
+    assert ("_refuse_impossible_sizes(estimated_total, session_dir, repeat=repeat, "
+            "measured_free=measured_free)" in body)
+    assert body.index("measured_free = free_space(") < body.index("_refuse_impossible_sizes(")
     # ...and it runs before the first decode
     assert body.index("_refuse_impossible_sizes") < body.index("build_decode_command")
     impl = _body(_GUI, "_process_video_impl")

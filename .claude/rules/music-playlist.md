@@ -187,6 +187,19 @@ four paths: a failing, timing-out, cancelled or empty-output decoder each left a
   before the operator commits. A soundtrack above `MAX_MASTER_BYTES` is refused outright: a WAV
   `data` size is a 32-bit field, so a longer one would be written with a wrapped header and would
   desynchronise.
+- **Each per-track decode is BOUNDED as well as predicted (R3 / F1).** `_refuse_impossible_sizes`
+  sums the tracks' own **container** durations, so a container that under-reports admits a decode
+  larger than the figure it was admitted on — the same exposure R3 found and closed on the decoded
+  cycle. `build_decode_command`'s third argument is `audio_master.decode_write_bound(...)`, applied
+  as FFmpeg's own `-fs`; `0` emits the pre-R3 argv unchanged. The prediction and the bound are given
+  the **same** free-space figure, resolved once, because measuring twice would let them disagree
+  about one volume inside one call. Reaching the bound is a `PlaylistBuildError` — this render's
+  volume, not the operator's file — raised **before** `measure_frames`, because `-fs` exits 0 and
+  FFmpeg rewrites the header to match what it wrote, so every later measurement agrees with the
+  truncation. The reading rule for the secondary instrument now lives in `audio_master`
+  (`parse_probe_geometry`, `PROBE_GEOMETRY_ENTRIES`) because `music_repeater` needs the identical
+  one; `probe_frame_count` delegates to it and keeps only the invocation. See
+  `.claude/rules/audio-capacity.md`.
 
 ## Repeat Playlist capacity and format limits (R2 / F3)
 
