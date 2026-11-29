@@ -1815,6 +1815,18 @@ gallery or classification callbacks remain.
 > and the terminal frame are separate HTTP events, so their delivery order is not the server's to
 > decide, and the render panel carries the same residual.
 >
+> **R3, 2026-11-29, on the same draft PR — one defect R2 itself introduced.** Found during the
+> delegated GUI acceptance run. R2's refused press published `''` into the per-session invocation
+> id, on the assumption that a refusal belongs to some other page. It does not: **a refusal is
+> delivered to a session that may have its own batch running**, and a rapid double-press on Start
+> was measured in a browser delivering the refusal's status line *and* its `not_run` panel into the
+> session whose batch was live — **disarming that session's Cancel for a batch still running**,
+> until the next running frame rewrote the id. One frame is ~1 s across many small sources, but the
+> whole `detecting silence` pass on one large recording. Fixed with the correction
+> `UX-RENDER-ACTIVITY R2/F1` had already made for `render_invocation_state`: a press holding no id
+> yields `gr.skip()`, and only an admitted batch may clear the slot. Eight lines, two new pinned
+> tests both proved to fail beforehand, no change to admission, cancellation or cutting.
+>
 > **What exists.** An explicit **Mode** radio on the existing Audio Cutter tab — Single File
 > (default) or Folder Batch — with its own input folder, Include subfolders, Count Files, Start
 > Folder Batch, Cancel Batch, a live activity panel and a batch result. **No new top-level tab**,

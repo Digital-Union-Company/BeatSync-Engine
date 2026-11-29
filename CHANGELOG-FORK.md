@@ -319,6 +319,42 @@ admission coordinator was introduced — unrelated render work is still not seri
 cancelled. It reaches no Stage-5 request, Qwen prompt, persisted record or cache identity, and grants
 no cleanup, deletion, migration or retention authority.
 
+### Fixed — 2026-11-29 (R15-B R3: a refused Start disarmed the Cancel of a batch that was still running)
+
+Found during the **delegated GUI acceptance run** against candidate `60571ae4`, while closing out
+the one admission concern a static review had raised. It is confirmed, not theoretical, and it is
+the defect R2 introduced while fixing a larger one.
+
+R2 made the Folder Batch's invocation id **per-session**, which was right. It then had a *refused*
+press publish `''` into that `gr.State`. The assumption was that a refusal belongs to some other
+page — but **a refusal is delivered to a session that may have its own batch running**. Measured in
+a browser on `60571ae4`: a rapid double-press on **Start Folder Batch** delivered the refusal's own
+frames — the *"An Audio Cutter job is already running"* status line **and** its `not_run` activity
+panel — into the very session whose batch was live. Blanking the id there **disarms that session's
+Cancel for a batch that is still running**, until the owning generator's next running frame happens
+to rewrite it.
+
+The window is one frame. Across many small sources that is about a second; on a **single large
+recording** it is the whole of the `detecting silence` pass — which is precisely when an operator
+reaches for Cancel.
+
+**The fix is the one this application had already made elsewhere.** `UX-RENDER-ACTIVITY R2/F1` hit
+the identical problem on `render_invocation_state` and resolved it by having refusals yield
+`gr.skip()`, recording the reason in those words: *"a refusal is DELIVERED while another render may
+be live in the same session, and blanking that string would disarm Cancel for a render still
+running."* R15-B did not inherit that correction. It does now: a press holding no invocation id
+yields `gr.skip()` for that output on every frame including its terminal one, and only an
+**admitted** batch may clear the slot.
+
+Two tests pin both directions, because a fix that wrote nothing at all would break Cancel outright:
+a refused press must write nothing, and an admitted batch must still publish its id on every
+running frame and still clear it on the terminal one. Both were **proved to fail on `60571ae4`**
+before being relied on.
+
+Scope: eight lines of `gui.py` in `_on_audio_batch_run_ui`. No admission, cancellation, cutting,
+layout, manifest, notification or handoff behaviour changed; the mutex is untouched; no second
+coordinator; R15-A remains cancelled.
+
 ### Released — 2026-11-29 (UX-RENDER-ACTIVITY V1 + R2 merged and installed as `eecce21e`)
 
 PR #117 (head `fd49eb99`) merged into `main` as the ordinary two-parent merge commit

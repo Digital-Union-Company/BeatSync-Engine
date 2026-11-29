@@ -15365,6 +15365,23 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
         # renders a frame for every invocation it drives -- and an empty id reaches neither the
         # panel slot nor the cancellation flag.
         invocation = sink.get('invocation', '')
+        # [FORK] R15-B R3/F1: and a refused press must not WRITE that `''` into the page's state.
+        #
+        # R2 made the id per-session, which was right, but left the refusal writing an empty
+        # string into `audio_batch_invocation_state`. A refusal IS delivered to a session that may
+        # have its own batch running -- measured in a browser: a rapid double-press on Start
+        # delivered the refusal's own frames (`already running` status AND its `not_run` panel)
+        # into the very session whose batch was live. Blanking the id there DISARMS CANCEL for a
+        # batch that is still running, until the owning generator's next running frame happens to
+        # rewrite it. That gap is one frame -- about a second across many small sources, but the
+        # whole of a long `detecting silence` pass on a single large recording, which is exactly
+        # when an operator reaches for Cancel.
+        #
+        # So a press holding no id leaves the slot alone. This is the identical correction
+        # UX-RENDER-ACTIVITY R2/F1 already made for `render_invocation_state` -- see
+        # `render_selected_variants`, whose refusals yield `gr.skip()` for the same reason in the
+        # same words. R15-B did not inherit it; it does now.
+        state_write = invocation if invocation else gr.skip()
         detail = (f"Source {position} of {total}: {sink.get('name', '')} — {raw_phase}"
                   if total else '')
         # Cleared on every running frame, so a batch that is still working cannot leave the
@@ -15392,7 +15409,7 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
                        indeterminate=fork_audio_activity.phase_is_indeterminate(raw_phase),
                        ffmpeg=fork_audio_activity.batch_ffmpeg_active(raw_phase),
                        encoding=encoding)),
-               None, invocation) + busy
+               None, state_write) + busy
 
     # One final frame: the controls come back and the panel states the terminal outcome.
     #
@@ -15457,6 +15474,12 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
     # puts the real outcome on screen. From here the page holds `''`, so a Cancel pressed afterwards
     # is told nothing is running rather than reaching whatever batch started next. This mirrors the
     # render's terminal yield, which clears `render_invocation_state` for the same reason.
+    #
+    # [FORK] R15-B R3/F1: but ONLY a press that was actually admitted may clear it. A refused press
+    # reaches this terminal frame too, and `''` here would wipe the id of a batch running in the
+    # same session -- the defect measured above. `sink['invocation']` exists only for an admitted
+    # batch, so it is the exact test for "is this mine to clear".
+    terminal_state = '' if sink.get('invocation') else gr.skip()
     yield (status, summary + (f"\n\n{offer}" if offer else ''),
            _cut_progress_html(
                title, '', done=sink.get('finished'), total=sink.get('total'), tone=tone,
@@ -15469,7 +15492,7 @@ def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, mi
                    failed=sink.get('failed'), no_clips=sink.get('no_clips'),
                    clips_published=sink.get('clips'),
                    ffmpeg=False, encoding=encoding)),
-           handoff, '') + idle
+           handoff, terminal_state) + idle
 
 
 def _audio_cancel_requested(invocation_id) -> bool:

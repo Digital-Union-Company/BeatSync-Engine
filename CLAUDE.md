@@ -226,7 +226,12 @@ These apply in almost every session. Each has a scoped rule with the full contra
   `gr.State`, because V1's argument-less handler let a stale press cancel the *next* batch and let a
   second browser session both stop and **read the panel of** a batch it did not own. A page that
   never ran a batch holds `''` and matches nothing, so cross-session refusal is structural — and a
-  **refused** competing Start can no longer overwrite or clear the running batch's panel facts. →
+  **refused** competing Start can no longer overwrite or clear the running batch's panel facts.
+  **A refused press also writes NOTHING to that `gr.State` (R3/F1)**: a refusal is *delivered* to a
+  session that may have its own batch running — a rapid double-press on Start was measured doing
+  exactly that — so publishing `''` there disarmed that session's Cancel until the next running
+  frame. It yields `gr.skip()`, and only an admitted batch may clear the slot; the same correction
+  `UX-RENDER-ACTIVITY R2/F1` already made for `render_invocation_state`. →
   `.claude/rules/audio-batch.md`
 - **Cancellation (C3-R1A, extended into Stage 5 by FUN Stage-5 Cancel).** Exactly one
   `RenderLifecycle` per top-level render event — one Create Music Video click, or the **whole**

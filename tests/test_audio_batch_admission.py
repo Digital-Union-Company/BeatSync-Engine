@@ -213,6 +213,61 @@ def test_a_stale_finaliser_cannot_clear_a_newer_batchs_slot(harness):
     assert new.cancelled is True and status == namespace["AUDIO_BATCH_CANCEL_REQUESTED"]
 
 
+def test_a_refused_press_never_writes_this_pages_invocation_state(tmp_path, harness):
+    """R15-B **R3/F1**: a refusal must leave `audio_batch_invocation_state` ALONE.
+
+    R2 made the id per-session, which was right, and then had the refusal write `''` into it.
+    That is not harmless, because **a refusal is delivered to a session that may have its own
+    batch running**: measured in a browser on build `60571ae4`, a rapid double-press on Start
+    delivered the refusal's own frames -- the `already running` status line *and* its `not_run`
+    panel -- into the very session whose batch was live. Blanking the id there disarms Cancel for
+    a batch that is still running, until the owning generator's next running frame rewrites it.
+
+    That gap is one frame: about a second across many small sources, but the **whole** of a long
+    `detecting silence` pass on a single large recording -- exactly when an operator reaches for
+    Cancel.
+
+    This is the identical correction `UX-RENDER-ACTIVITY R2/F1` already made for
+    `render_invocation_state`, whose refusals yield `gr.skip()` for the same reason. Pinned here
+    so R15-B cannot lose it again.
+    """
+    _media(tmp_path / "rec", "take01.wav")
+    namespace = harness(runner=FakeFFmpeg(silence_log=_THREE_CLIPS))
+
+    namespace["_AUDIO_CUT_LOCK"].acquire()
+    try:
+        frames = _drive(namespace, tmp_path / "rec", tmp_path / "out-refused", ui=True)
+    finally:
+        namespace["_AUDIO_CUT_LOCK"].release()
+
+    assert namespace["AUDIO_BATCH_BUSY_MESSAGE"] in str(frames[0][0]), "it was not refused"
+    assert frames, "the refusal yielded nothing"
+    for index, frame in enumerate(frames):
+        assert isinstance(frame[4], _SkipSentinel), (
+            f"frame {index} of a REFUSED press wrote {frame[4]!r} into the page's invocation "
+            f"state; it must be gr.skip()")
+
+
+def test_an_admitted_batch_still_publishes_then_clears_its_own_id(tmp_path, harness):
+    """The other half of R3/F1, because a fix that writes nothing at all would break Cancel.
+
+    An admitted batch must still put its id on every running frame (so Cancel can reach it) and
+    still clear it on the terminal frame (so a press afterwards is told nothing is running).
+    """
+    _media(tmp_path / "rec", "a.wav", "b.wav")
+    namespace = harness(runner=FakeFFmpeg(silence_log=_THREE_CLIPS))
+    frames = _drive(namespace, tmp_path / "rec", tmp_path / "out", ui=True)
+
+    running, terminal = frames[:-1], frames[-1]
+    assert running, "no running frame"
+    ids = {frame[4] for frame in running}
+    assert len(ids) == 1, f"the id changed mid-run: {ids!r}"
+    only = ids.pop()
+    assert isinstance(only, str) and only, f"a running frame published {only!r}"
+    assert not isinstance(terminal[4], _SkipSentinel), "the terminal frame must clear the id"
+    assert terminal[4] == '', f"the terminal frame wrote {terminal[4]!r}, expected ''"
+
+
 def test_a_refused_competing_start_leaves_the_owners_panel_facts_untouched(tmp_path, harness):
     """F1's third finding, and the one with two distinct halves on the V1 tree.
 
@@ -246,9 +301,12 @@ def test_a_refused_competing_start_leaves_the_owners_panel_facts_untouched(tmp_p
         assert namespace["AUDIO_BATCH_BUSY_MESSAGE"] in str(first[0]), "it was not refused"
         assert during == before, "the refusal's own frame overwrote the owner's facts"
         assert after == before, "the refusal's terminal frame cleared the owner's facts"
-        # And the refusal published an EMPTY invocation id into its own page's state, on every
-        # frame -- the fifth output. That `''` is what made both writes no-ops.
-        assert [frame[4] for frame in frames] == ['', '']
+        # And the refusal wrote NOTHING to its own page's invocation state -- the fifth output.
+        # R2 had it publish `''` here; R3/F1 made that `gr.skip()`, because a refusal delivered
+        # into a session whose own batch is running would otherwise disarm that session's Cancel.
+        # See `test_a_refused_press_never_writes_this_pages_invocation_state`.
+        assert all(isinstance(frame[4], _SkipSentinel) for frame in frames), \
+            [frame[4] for frame in frames]
 
         status, panel = namespace["_on_audio_batch_cancel"]("inv-owner")
         assert owner.cancelled is True and status == namespace["AUDIO_BATCH_CANCEL_REQUESTED"]

@@ -360,6 +360,22 @@ rather than reinvented:
   two are separate HTTP events and the server does not control their delivery order, so a press
   whose read lands in the sub-millisecond window before that clear can still be delivered after the
   terminal frame. The render panel carries the same residual for the same reason.
+- **A REFUSED press writes NOTHING to that state (R3/F1).** R2 made the id per-session, which was
+  right, and then had the refusal publish `''` into it. That is not harmless: a refusal is
+  **delivered to a session that may have its own batch running**. Measured in a browser on
+  `60571ae4`, a rapid double-press on Start delivered the refusal's own frames — the
+  *"already running"* status line **and** its `not_run` panel — into the very session whose batch
+  was live. Blanking the id there **disarms that session's Cancel for a batch that is still
+  running**, until the owning generator's next running frame happens to rewrite it. The gap is one
+  frame: about a second across many small sources, but the *whole* of a long `detecting silence`
+  pass on a single large recording — exactly when an operator reaches for Cancel.
+
+  So a press holding no invocation id yields `gr.skip()` for that output on **every** frame,
+  including its terminal one, and only an **admitted** batch may clear the slot (`sink['invocation']`
+  exists only for one). This is the identical correction `UX-RENDER-ACTIVITY R2/F1` already made for
+  `render_invocation_state` — `render_selected_variants`' refusals yield `gr.skip()` in the same
+  words and for the same reason. **R15-B did not inherit it; it does now.** Two tests pin both
+  directions, because a fix that wrote nothing at all would break Cancel outright.
 - Everything the V1 browser measurement established is **preserved**: the job token is reused and
   never minted, both clocks are recomputed at press time from the stored monotonic readings, and a
   press with nothing running answers `gr.skip()` rather than `''`.
