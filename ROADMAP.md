@@ -2845,6 +2845,28 @@ Re-set by the owner after the V3 playtest: **practical usability first, one feat
    **one** video checksum across automatic and manual 3× alike, and every frame-producing module is
    byte-identical to the installed baseline; it is a pre-existing accepted limitation whose one new
    observation is that the accepting branch emits **no diagnostic**, left to its own task.
+   **R4 (same branch) made the bound per-track rather than per-job, and measured the join before
+   running it.** R3 bounded each decode but derived that bound **once**, before the playlist's
+   decode loop — and every decoded track stays on disk until the join has read it, so the same
+   allowance was handed out again for each track. Reproduced on the R3 tree before editing: three
+   fixtures whose containers declared **0.2 s** each decoded to 5 184 102 bytes against a
+   2 216 102-byte allowance — **2.34×** — with every individual track passing the reached-bound
+   check honestly. The bound is now the **remaining** allowance: the one opening free-space
+   measurement less the **measured** sizes of what this invocation already wrote (measured once so
+   the budget cannot grow back mid-playlist, and subtracted rather than re-measured, because free
+   space already excludes what is on disk and doing both would count every finished track twice).
+   Also measured and also corrected: **`-fs` is a stop-when-exceeded, not a byte reservation** — R3's
+   "at most one packet" was wrong by three orders of magnitude, up to **259 366 bytes** over 31
+   bounded decodes spanning 50 kB–30 MB, and bounded in absolute terms rather than proportional
+   (it peaks near a 5 MB limit and *falls* to 154 854 at 30 MB), so the margin is a constant ~32× the
+   worst case. And because the decoded runs are exact by then, the **join** is checked before it runs
+   — its own WAV ceiling and the room left beside the tracks — by the same calculator, with no
+   estimate and no margin. One consequence is recorded rather than hidden: the builder's `impossible`
+   branch that R3 called unreachable **is now a live path**, and that comment is corrected. An
+   ordinary playlist is **byte-identical** (same SHA-256 as one built with no `-fs` anywhere), and
+   the accepted residual limitations — the single 1349-frame observation, the asserted sample width
+   on the ffprobe path, the unverified native dialogs and OS-visible notifications, and the absence
+   of an attended owner playtest — are carried into release by explicit owner authorisation.
    Full contract: [`.claude/rules/auto-repeat.md`](.claude/rules/auto-repeat.md) and
    [`.claude/rules/audio-capacity.md`](.claude/rules/audio-capacity.md).
 7b. **R11 — Raw Cutter → "Review these clips".** **Merged and deployed** (PR #85, main

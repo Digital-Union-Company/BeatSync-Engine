@@ -85,6 +85,7 @@ from beatsync_fork.music_repeat import MIN_REPEAT, normalize_repeat
 # merely imported from.
 from beatsync_fork import audio_master as _capacity
 from beatsync_fork.audio_master import (          # noqa: F401  (re-exported, see __all__)
+    FS_OVERSHOOT_MARGIN_BYTES,
     MASTER_BYTES_PER_SECOND,
     MAX_MASTER_BYTES,
     MEASURED_BY_HEADER,
@@ -757,6 +758,7 @@ __all__ = [
     "DEFAULT_MODE",
     "EMPTY",
     "EMPTY_PLAYLIST_MESSAGE",
+    "FS_OVERSHOOT_MARGIN_BYTES",
     "LONG_OUTPUT_WARNING_SECONDS",
     "MASTER_BYTES_PER_SECOND",
     "MAX_MASTER_BYTES",

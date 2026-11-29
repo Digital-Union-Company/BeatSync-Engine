@@ -1811,13 +1811,20 @@ def test_f1_r3_no_estimate_no_longer_means_no_protection(
 
     The refusal here is **not** "the estimate is missing". It is "the free space that WAS measured
     cannot hold this artifact" — a measured insufficiency, which is a different answer from an
-    unavailable measurement and is the distinction the task asks for. A 600 s decode against ~7 s of
-    room is refused after FFmpeg's own `-fs` stopped it, because `rc=0` cannot report that.
+    unavailable measurement and is the distinction the task asks for. A 600 s decode against ~5.6 s
+    of room is refused after FFmpeg's own `-fs` stopped it, because `rc=0` cannot report that.
+
+    [R4 / F1] The free figure moved from 2 MB to 10 MB, and the assertion is unchanged. R4 subtracts
+    the `-fs` overshoot margin from the allowance, so 2 MB is now a volume with no room for a
+    bounded decode *at all* and refuses one branch earlier, before any child is started — which
+    `test_f1_r3_a_non_positive_allowance_refuses_BEFORE_any_ffmpeg_starts` already owns. 10 MB
+    leaves a real bound (1 611 392 bytes) for a 600 s decode to be cut short by, which is the
+    boundary THIS test is about.
     """
     monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(600.0)))
     monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 600.0)
     with pytest.raises(repeater.MusicRepeatError) as caught:
-        repeater.prepare_cycle(music, session, free_bytes=2_000_000, min_free_bytes=0)
+        repeater.prepare_cycle(music, session, free_bytes=10_000_000, min_free_bytes=0)
     assert "Not enough temporary space to decode the music" in str(caught.value)
     assert "stopped part-way" in str(caught.value)
     assert os.listdir(session) == [], "the part-written cycle was left for something to read"

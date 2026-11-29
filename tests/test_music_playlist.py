@@ -676,6 +676,10 @@ def _exec_builder_functions(names, classes=()) -> dict:
         "FFMPEG_PATH": "ffmpeg.exe", "FFPROBE_PATH": "ffprobe.exe",
         "TRACK_CODEC": "pcm_s24le", "TRACK_SAMPLE_RATE": 48_000, "TRACK_CHANNELS": 2,
         "fork_playlist": P, "os": os, "dataclass": dataclass,
+        # [R4 / F1] The two capacity constants the module re-exports, so the refusals that cite them
+        # can be executed here. Same values, from the one definition.
+        "MIN_FREE_SCRATCH_BYTES": P.MIN_FREE_SCRATCH_BYTES,
+        "MAX_MASTER_BYTES": P.MAX_MASTER_BYTES,
     }
     # The real hierarchy, synthesised: `raise_for_capacity` picks between the two by type, so two
     # unrelated stand-ins would let a wrong choice pass unnoticed.
@@ -878,9 +882,11 @@ def test_r3_the_decode_bound_is_the_smaller_of_the_ceiling_and_the_measured_room
         assert bound.limit_bytes == ceiling
         assert bound.from_ceiling and not bound.from_space and not bound.impossible
 
-    # a volume smaller than the ceiling binds, and the reserve is subtracted from it
+    # a volume smaller than the ceiling binds, and the reserve is subtracted from it -- as is the
+    # `-fs` overshoot margin [R4 / F1], because `-fs` is a stop-when-exceeded and not a reservation
     bound = P.decode_write_bound(1_000_000_000, min_free_bytes=256 * 1024 * 1024)
-    assert bound.limit_bytes == 1_000_000_000 - 256 * 1024 * 1024
+    assert bound.limit_bytes == (1_000_000_000 - 256 * 1024 * 1024
+                                 - P.FS_OVERSHOOT_MARGIN_BYTES)
     assert bound.from_space and not bound.from_ceiling
 
     # a volume larger than the ceiling does not widen it
@@ -901,7 +907,9 @@ def test_r3_reaching_the_bound_is_detected_by_SIZE_because_ffmpeg_exits_zero():
     truncation and header-versus-probe checks accepted all three. Size against the limit is the
     only question that separates them.
     """
-    bound = P.decode_write_bound(2_000_000, min_free_bytes=0)
+    # `overshoot_margin_bytes=0` so this test stays about `reached_by` alone; the margin R4 adds is
+    # pinned by `test_r4_the_fs_overshoot_margin_is_subtracted_because_fs_is_not_a_reservation`.
+    bound = P.decode_write_bound(2_000_000, min_free_bytes=0, overshoot_margin_bytes=0)
     assert bound.limit_bytes == 2_000_000
 
     # FFmpeg overshoots by at most the packet it was writing, so >= is the exact discriminator
@@ -938,34 +946,243 @@ def test_r3_a_volume_with_no_room_is_refused_before_any_decode_starts():
     `build_decode_command`, so the most hostile volume must never be the one that reaches an
     unbounded decode.
 
-    Both guards are asserted, and in the order they actually fire: the **estimate** check refuses
-    first for every playlist (its `2 x soundtrack + reserve` requirement exceeds a non-positive
-    allowance at every duration, zero included), which is why the builder's own `impossible` branch
-    is deliberate defence in depth rather than a live path. Pinning the ordering is what stops a
-    later rearrangement from silently opening the inversion.
+    [R4 / F1] **R3 called this branch unreachable defence in depth, and it is now a live path** --
+    the half of this test that asserted unreachability is replaced by one that asserts the
+    opposite, because that is what the code now does. The opening allowance is reduced by the
+    `-fs` margin as well as the reserve, while `_refuse_impossible_sizes` still reasons about the
+    *containers'* durations, so a playlist whose containers under-report clears the estimate and
+    arrives here with less than the margin to spend. Measured end to end in
+    the R4 acceptance evidence (probe `A1_refused_before_any_ffmpeg_started`: three
+    fixtures declaring 0.2 s each, allowance 2 216 102, margin 8 388 608, zero `on_track` calls).
+
+    What is unchanged, and still pinned: the refusal is the builder's own, it RAISES rather than
+    adjusting the bound, and it lands before any `build_decode_command`.
     """
     assert P.decode_write_bound(0, min_free_bytes=0).impossible
     assert P.decode_write_bound(256 * 1024 * 1024,
                                 min_free_bytes=256 * 1024 * 1024).impossible
 
     body = _code(_BUILDER, "build_playlist_master")
-    assert "if track_bound.impossible:" in body
-    assert body.index("_refuse_impossible_sizes(") < body.index("if track_bound.impossible:")
-    assert body.index("if track_bound.impossible:") < body.index("build_decode_command(")
+    assert "if opening_bound.impossible:" in body
+    assert body.index("_refuse_impossible_sizes(") < body.index("if opening_bound.impossible:")
+    assert body.index("if opening_bound.impossible:") < body.index("build_decode_command(")
     # it RAISES rather than adjusting the bound, and as this render's own volume failure
-    guard = body.split("if track_bound.impossible:")[1].split("started =")[0]
+    guard = body.split("if opening_bound.impossible:")[1].split("started =")[0]
     assert "raise PlaylistBuildError" in guard
 
-    # The estimate check really does refuse first, at every duration including zero -- which is what
-    # makes the branch above defence in depth rather than a live path. Driven on the pure
-    # arithmetic, because `music_playlist_builder` imports the portable runtime and cannot be
-    # imported here (CLAUDE.md's stdlib-only harness rule).
+    # The estimate does not subsume this branch, because it never reasons about the margin. Exhibit
+    # the gap: for any playlist whose estimated `2 x soundtrack` is below the margin -- i.e. up to
+    # about 14.5 s of declared audio, which is exactly what an under-reporting container declares --
+    # a free figure exists that clears `2 x soundtrack + reserve` and still cannot fund one bounded
+    # decode. Driven on the pure arithmetic, because `music_playlist_builder` imports the portable
+    # runtime and cannot be imported here (CLAUDE.md's stdlib-only harness rule).
     reserve = P.MIN_FREE_SCRATCH_BYTES
-    for seconds in (0.0, 0.001, 1.0, 600.0):
-        needed = 2 * P.master_bytes(seconds) + reserve
-        assert reserve < needed or seconds == 0.0, seconds
-    # ...and at zero the requirement is the bare reserve, which a zero-free volume still fails
-    assert 0 < 2 * P.master_bytes(0.0) + reserve
+    for seconds in (0.001, 0.2, 1.0, 10.0):
+        estimated_peak = 2 * P.master_bytes(seconds) + reserve
+        assert 2 * P.master_bytes(seconds) < P.FS_OVERSHOOT_MARGIN_BYTES, seconds
+        # a volume that clears the estimate by a whisker...
+        free = estimated_peak + 1
+        # ...and is still unable to fund one bounded decode
+        assert P.decode_write_bound(free, min_free_bytes=reserve).impossible, seconds
+
+
+# --- R4 / F1: one bound per track is not one bound for the playlist -----------------------
+
+
+def test_r4_cumulative_underestimated_tracks_cannot_overrun_the_allowance():
+    """[R4 / F1] The defect, as arithmetic: R3's single bound bounded each *track* and nothing
+    bounded the *playlist*.
+
+    Every decoded track stays on disk until the join has read it, so a playlist whose containers
+    under-report admitted three tracks that each passed their bound honestly and together wrote
+    2.34x the allowance. Measured on the R3 tree before any edit
+    (R4 acceptance evidence): 5 184 102 bytes against an allowance of 2 216 102.
+
+    Both loops are simulated here on the one calculator, which is the only way to assert the
+    contrast rather than merely the new behaviour.
+    """
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    allowance = 50_000_000
+    free = reserve + allowance
+    tracks = (17_280_000, 20_160_000, 23_040_000)          # 60 s, 70 s, 80 s decoded
+    assert sum(tracks) > allowance                          # the playlist does not fit...
+    assert max(tracks) < allowance                          # ...but every single track does
+
+    # R3: one bound, derived once, reused. `written_bytes=0` and no margin IS R3's call.
+    r3_bound = P.decode_write_bound(free, min_free_bytes=reserve, written_bytes=0,
+                                    overshoot_margin_bytes=0)
+    assert all(not r3_bound.reached_by(size) for size in tracks)
+    assert r3_bound.reached_by(sum(tracks))                  # the overrun R3 could not see
+
+    # R4: the remaining allowance, so the playlist is bounded as well as each track
+    written = 0
+    refused_at = None
+    for position, size in enumerate(tracks, start=1):
+        bound = P.decode_write_bound(free, min_free_bytes=reserve, written_bytes=written)
+        if bound.impossible or bound.reached_by(size):
+            refused_at = position
+            break
+        written += size
+    assert refused_at == 3, refused_at
+    # and what was actually laid down never exceeded the room the job was admitted on
+    assert written <= allowance
+
+
+def test_r4_each_bound_reflects_what_this_job_has_already_written():
+    """[R4 / F1] "Derive the remaining allowance before each track decode." It strictly decreases as
+    artifacts accumulate, and the first bound is the opening allowance less the margin.
+
+    The figures are the ones the end-to-end probe measured
+    (R4 acceptance evidence, probe `A2_bound_shrinks_per_track`).
+    """
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    free = reserve + 50_000_000
+    seen = [P.decode_write_bound(free, min_free_bytes=reserve, written_bytes=written).limit_bytes
+            for written in (0, 17_280_102, 37_440_204)]
+    assert seen == [41_611_392, 24_331_290, 4_171_188]
+    assert seen[0] > seen[1] > seen[2]
+    assert seen[0] == 50_000_000 - P.FS_OVERSHOOT_MARGIN_BYTES
+
+    # an UNMEASURED volume makes no space claim at all, whatever has been written -- unmeasured is
+    # never a refusal, which is the rule every other boundary here follows
+    for written in (0, 10 ** 6, 10 ** 12):
+        bound = P.decode_write_bound(None, min_free_bytes=reserve, written_bytes=written)
+        assert bound.limit_bytes == P.MAX_MASTER_BYTES
+        assert bound.from_ceiling and not bound.impossible
+
+    # totality: a stale or nonsensical written figure is 0, never a crash and never a widening
+    for nonsense in (None, -1, "lots", float("inf"), object()):
+        assert (P.decode_write_bound(free, min_free_bytes=reserve, written_bytes=nonsense)
+                .limit_bytes == seen[0])
+
+
+def test_r4_the_fs_overshoot_margin_is_subtracted_because_fs_is_not_a_reservation():
+    """[R4 / F1] `-fs` stops when the limit is *exceeded* and still finishes the packet in flight,
+    so a decode told N produces more than N.
+
+    Measured on this repository's portable FFmpeg across three sources and limits from 50 kB to
+    30 MB, recorded in the R4 acceptance evidence: the overshoot is
+    bounded in absolute terms rather than proportional -- 259 366 bytes at worst, near a 5 MB limit,
+    *falling* to 154 854 at 30 MB. That is what makes a constant the right shape, and why it is
+    generous rather than tight: an observed envelope on one build is not a documented guarantee.
+    """
+    assert P.FS_OVERSHOOT_MARGIN_BYTES > 259_366              # the worst case observed
+    assert P.FS_OVERSHOOT_MARGIN_BYTES < P.MIN_FREE_SCRATCH_BYTES   # noise beside the reserve
+
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    free = reserve + 100_000_000
+    assert (P.decode_write_bound(free, min_free_bytes=reserve).limit_bytes
+            == 100_000_000 - P.FS_OVERSHOOT_MARGIN_BYTES)
+    # a caller that genuinely needs no margin says so, and gets the undiminished allowance
+    assert (P.decode_write_bound(free, min_free_bytes=reserve,
+                                 overshoot_margin_bytes=0).limit_bytes == 100_000_000)
+    # the margin can make a volume impossible, and that is a refusal rather than an unbounded decode
+    tight = reserve + P.FS_OVERSHOOT_MARGIN_BYTES
+    assert P.decode_write_bound(tight, min_free_bytes=reserve).impossible
+
+
+def test_r4_the_per_track_bound_is_derived_inside_the_loop_from_a_measured_total():
+    """[R4 / F1] The shape of the fix, over the real AST: the bound is derived per iteration from a
+    running total of **measured** sizes, and the one free-space measurement is never retaken.
+
+    Re-measuring the volume *and* subtracting the finished tracks would count them twice, because
+    free space already excludes what is on disk. So "measured once, consumed monotonically" is the
+    contract, and both halves are pinned.
+    """
+    node = _func(_BUILDER, "build_playlist_master")
+    body = _code(_BUILDER, "build_playlist_master")
+
+    # exactly one free-space measurement in the whole function
+    assert body.count("free_space(session_dir)") == 1
+    assert body.index("measured_free = free_space(") < body.index("for position, track in")
+
+    # the bound is derived INSIDE the decode loop, and from the running total
+    loop = next(n for n in ast.walk(node)
+                if isinstance(n, ast.For) and "position" in ast.unparse(n.target))
+    loop_src = ast.unparse(loop)
+    assert "track_bound = fork_playlist.decode_write_bound(" in loop_src
+    assert "written_bytes=decoded_bytes" in loop_src
+    assert loop_src.index("decode_write_bound(") < loop_src.index("build_decode_command(")
+
+    # the running total is MEASURED from the artifact, not predicted from the container
+    assert "produced_bytes = os.path.getsize(target)" in loop_src
+    assert "decoded_bytes += produced_bytes" in loop_src
+    # ...and the reached-bound check uses that same single measurement
+    assert "track_bound.reached_by(produced_bytes)" in loop_src
+
+    # the opening bound outside the loop asks only "is there room for anything at all?"
+    assert "opening_bound = fork_playlist.decode_write_bound(" in body
+    assert "written_bytes" not in body.split("opening_bound = ")[1].split(")")[0]
+
+
+def test_r4_the_join_is_checked_against_measured_geometry_before_it_runs():
+    """[R4 / F1] "Before joining the decoded tracks, use their actual measured sample geometry to
+    check the joined WAV ceiling and the remaining space requirement."
+
+    Every size question before this point is an estimate from the source containers, which is
+    exactly the figure a playlist can under-report: measured on the R3 tree, three fixtures whose
+    containers claimed 0.2 s each decoded to 5 184 306 bytes, understating by 5 011 506. By the
+    pre-join check the runs have been measured exactly and the join is a `-c copy` of them.
+    """
+    body = _code(_BUILDER, "build_playlist_master")
+    assert "_refuse_for_measured_join(joined_data_bytes, measured_free, decoded_bytes," in body
+    # the joined size is accumulated from each track's MEASURED geometry
+    assert "joined_data_bytes += geometry.data_bytes" in body
+    # and the check lands after the last decode and before the join is built or run
+    assert body.index("joined_data_bytes += geometry.data_bytes") < \
+        body.index("_refuse_for_measured_join(")
+    assert body.index("_refuse_for_measured_join(") < body.index("build_join_list(")
+    assert body.index("_refuse_for_measured_join(") < body.index("build_join_command(")
+
+    # it reuses the ONE calculator rather than redefining "room left", and asks for no `-fs` margin
+    # because the join carries no `-fs` at all
+    check = _code(_BUILDER, "_refuse_for_measured_join")
+    assert "fork_playlist.decode_write_bound(" in check
+    assert "written_bytes=decoded_bytes" in check
+    assert "overshoot_margin_bytes=0" in check
+    # `impossible` FIRST: a zero limit means "no room at all", and `reached_by` answers False to
+    # every size against it -- the inversion R3 recorded and R4 must not reintroduce here
+    assert check.index("join_bound.impossible") < check.index("join_bound.reached_by(")
+
+
+def test_r4_the_measured_join_refusal_is_classified_the_way_a_batch_needs():
+    """[R4 / F1] A format refusal is a fact about what was queued and every Variant Lab candidate
+    would hit it identically (`SHARED_FATAL` -> `PlaylistInputError`); a space refusal is a fact
+    about one volume at one instant (`UNKNOWN_FATAL` -> `PlaylistBuildError`).
+
+    Executed against the real source, so this is the shipped branch rather than a description of it.
+    """
+    namespace = _exec_builder_functions(["_refuse_for_measured_join"])
+    refuse = namespace["_refuse_for_measured_join"]
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    data = 1_000_000
+
+    # fits, with room to spare: no refusal at all
+    refuse(data, reserve + data + 1, 0, 2)
+    # unmeasured volume: the ceiling still applies, the space question is not asked
+    refuse(data, None, 10 ** 9, 2)
+
+    # this volume, at this instant -> a BUILD error
+    with pytest.raises(namespace["PlaylistBuildError"]) as space:
+        refuse(data, reserve + data, 0, 2)
+    assert "join" in str(space.value) and "reserve" in str(space.value)
+    # ...and what the finished tracks occupy is what consumed it
+    with pytest.raises(namespace["PlaylistBuildError"]):
+        refuse(data, reserve + data * 2, data + 1, 2)
+    # a volume with nothing left refuses even though `reached_by` would answer False to a zero limit
+    with pytest.raises(namespace["PlaylistBuildError"]):
+        refuse(data, reserve, 0, 2)
+
+    # the format ceiling -> an INPUT error, frozen for the whole batch
+    with pytest.raises(namespace["PlaylistInputError"]) as fmt:
+        refuse(P.MAX_MASTER_BYTES + 1, None, 0, 3)
+    assert "one WAV soundtrack file can hold" in str(fmt.value)
+    assert "Remove some tracks" in str(fmt.value)
+    # the sentence agrees with itself about how many tracks there are
+    assert "3 queued tracks" in str(fmt.value)
+    with pytest.raises(namespace["PlaylistInputError"]) as single:
+        refuse(P.MAX_MASTER_BYTES + 1, None, 0, 1)
+    assert "1 queued track decode" in str(single.value)
 
 
 def test_the_builder_validates_the_whole_selection_and_never_returns_a_subset():

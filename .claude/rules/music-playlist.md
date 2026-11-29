@@ -135,7 +135,9 @@ four paths: a failing, timing-out, cancelled or empty-output decoder each left a
 ## The audio master: decode each, join once, then verify the SAMPLE COUNT
 
 ```
-1. DECODE EACH   ffmpeg -i <track> -vn -map 0:a:0 -c:a pcm_s24le -ar 48000 -ac 2   NN.wav
+1. DECODE EACH   ffmpeg -i <track> -vn -map 0:a:0 -c:a pcm_s24le -ar 48000 -ac 2 -fs <remaining>
+                 ...and the REMAINING allowance is re-derived per track          NN.wav
+1b. CHECK        the joined master, from the tracks' MEASURED geometry: ceiling, and room left
 2. JOIN          ffmpeg -f concat -safe 0 -i list.txt -c copy                      master.wav
 3. VERIFY        master frames == SUM of the decoded tracks' frames, EXACTLY
                  and the probed duration agrees to within 1 ms
@@ -563,3 +565,46 @@ calculator it imports lives where it does — that explanation is the invariant 
 a guard failing on it was testing prose. The guard still catches every import, identifier,
 parameter and call; `test_the_wording_parameter_carries_no_arithmetic` pins the one thing stripped
 comments could otherwise have hidden.
+
+## R4 — the allowance is per TRACK, and the join is measured before it runs
+
+[FORK] Auto Repeat to Fit R4 / F1. R3 bounded each decode with FFmpeg's own `-fs`, and derived that
+bound **once** before the loop. Every decoded track stays on disk until the join has read it, so the
+same allowance was handed out again for each track and spent several times over:
+
+> Measured on the R3 tree before any edit: three fixtures whose containers declared **0.2 s** each,
+> on an allowance of 2 216 102 bytes, decoded to 5 184 102 bytes — **2.34×** — with every individual
+> track passing `reached_by` honestly, because the largest was 2 016 102. The up-front estimate
+> understated the playlist by 5 011 506 bytes and had no way to find out.
+
+Two changes, both inside the existing builder and the existing calculator:
+
+- **the remaining allowance is re-derived before each decode**, from the one opening free-space
+  measurement less the **measured** sizes of the artifacts this invocation has already written. The
+  volume is measured once so the budget cannot grow again mid-playlist; the written bytes are
+  subtracted rather than re-measured because free space already excludes what is on disk, and doing
+  both would count every finished track twice. Measured after: the per-track bound falls
+  41 611 392 → 24 331 290 → 4 171 188 across a three-track playlist and refuses the third by name,
+  where R3's single bound admitted all three for 1.21× its allowance;
+- **the join is checked against the tracks' MEASURED geometry** (`_refuse_for_measured_join`), which
+  is the first moment both questions can be asked without a qualifier — the joined master's own WAV
+  ceiling, and whether it fits beside the decoded tracks. It reuses the same calculator with the
+  loop's running total, so there is no second definition of "room left", and asks for no `-fs`
+  margin because the join carries no `-fs`.
+
+**`-fs` is a stop-when-exceeded, not a byte reservation**, which R3 described as "at most the packet
+in flight" and is measured to be wrong — up to 259 366 bytes, three orders of magnitude past one
+24 576-byte PCM packet. `FS_OVERSHOOT_MARGIN_BYTES` is the gap between what FFmpeg is told and what
+it may write; the measurements and why the constant has the shape it does are in
+`.claude/rules/audio-capacity.md`.
+
+One consequence is recorded rather than hidden: the builder's `opening_bound.impossible` branch,
+which R3 documented as unreachable defence in depth, **is now a live path** — the margin can exceed
+what an under-reporting playlist's estimate left behind, and that refusal lands before any FFmpeg is
+started. The comment in the source is corrected.
+
+Unchanged by all of it: the whole-selection validation, the consumption-boundary identity re-check,
+the exact sample-count verification, the 1 ms cross-check, cancellation propagating untyped, and the
+single `finally` that cleans every owned path on every terminal path. An ordinary playlist still
+produces a **byte-identical** master — verified against one built with no `-fs` anywhere, same
+SHA-256.

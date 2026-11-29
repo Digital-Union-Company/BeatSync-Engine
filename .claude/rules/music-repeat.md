@@ -363,6 +363,33 @@ R3 changed **no** timeline, extraction or assembly module — `video_processor.p
 `ffmpeg_processing.py`, `frame_lock.py`, `stage6_av_planner.py` and `music_repeat.py` are
 byte-identical to the installed baseline `c369934a`.
 
+### R4 — the bound allows for `-fs` overshooting it
+
+[FORK] Auto Repeat to Fit R4 / F1. **R3 said the overshoot is "at most the packet FFmpeg was
+writing". That is measured to be wrong**, and the sentence above is corrected accordingly: `-fs` is
+a stop-when-exceeded, so FFmpeg finishes the packet in flight and a decode told `N` produces more
+than `N` — up to **259 366 bytes**, three orders of magnitude past one 24 576-byte PCM packet
+(31 bounded decodes, three sources, 50 kB–30 MB; `.claude/rules/audio-capacity.md` has the table).
+
+`decode_write_bound` therefore subtracts `FS_OVERSHOOT_MARGIN_BYTES` as well as the reserve, so the
+bound constrains what is **written** rather than what FFmpeg was *told*. `reached_by` is unaffected:
+it only ever needed the overshoot to be non-negative.
+
+This module's own correction is that one subtraction, inherited from the shared calculator — R4's
+substantive work is in the **playlist** builder, where one bound was being reused for many tracks
+(`.claude/rules/music-playlist.md`). `prepare_cycle` writes one artifact against a fresh
+measurement, so it passes no `written_bytes` and needs none: when Repeat Playlist is above 1× the
+playlist master is already on disk, and the free-space figure this module measures therefore already
+excludes it.
+
+The one visible consequence: a volume with less than the margin to spare now refuses **before**
+starting FFmpeg rather than after `-fs` cuts the decode short. Both refusals already existed; which
+one fires moved by one branch, which is why
+`test_f1_r3_no_estimate_no_longer_means_no_protection` injects 10 MB where it injected 2 MB — the
+assertion is unchanged, only the figure that isolates that boundary.
+
+R4 again changed no timeline, extraction or assembly module.
+
 ### The artifacts are verified, not merely non-empty
 
 `getsize() > 0` accepts a decode killed part-way: the header promises samples that are not in the

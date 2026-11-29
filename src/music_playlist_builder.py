@@ -689,24 +689,33 @@ def build_playlist_master(tracks, session_dir: str, lifecycle=None,
     # under-reports its length would otherwise write past the figure it was admitted on. The
     # free-space figure is the same one the prediction used -- measuring twice would let the two
     # disagree about one volume inside one call.
-    track_bound = fork_playlist.decode_write_bound(
+    #
+    # [FORK] Auto Repeat to Fit R4 / F1. This is now only the OPENING bound, used for the one
+    # question that can be asked before the loop: is there room for anything at all? The bound each
+    # decode is actually given is derived inside the loop from what the loop has already written.
+    opening_bound = fork_playlist.decode_write_bound(
         measured_free, min_free_bytes=MIN_FREE_SCRATCH_BYTES, ceiling_bytes=MAX_MASTER_BYTES)
-    if track_bound.impossible:
-        # DEFENCE IN DEPTH, and deliberately so: this is **unreachable today**, because
-        # `_refuse_impossible_sizes` above already refuses any playlist on a volume this small (its
-        # `2 x soundtrack + reserve` requirement exceeds a non-positive allowance for every
-        # duration, zero included -- measured). It is kept because the two meanings of
-        # `limit_bytes == 0` do not overlap safely: `WriteBound` means "no room at all", while
-        # `build_decode_command` means "no bound", so the most hostile volume would otherwise get
-        # the LEAST bounded decode. Making that inversion impossible here costs one branch and does
-        # not depend on the ordering above staying as it is.
-        # `music_repeater.prepare_cycle` reaches its equivalent for real, because its estimate gate
-        # is legitimately absent when no length is known.
+    if opening_bound.impossible:
+        # It exists because the two meanings of `limit_bytes == 0` do not overlap safely:
+        # `WriteBound` means "no room at all", while `build_decode_command` means "no bound", so the
+        # most hostile volume would otherwise get the LEAST bounded decode. Making that inversion
+        # impossible costs one branch and does not depend on the ordering above staying as it is.
+        #
+        # [FORK] Auto Repeat to Fit R4 / F1. **R3 recorded this as unreachable, and R4 makes it
+        # reachable** -- the note is corrected rather than left standing. The opening allowance is
+        # now also reduced by the `-fs` overshoot margin, and `_refuse_impossible_sizes` above
+        # reasons about the *containers'* durations, so a playlist whose containers under-report
+        # clears that estimate and arrives here with less than the margin to spend. Measured on this
+        # tree: three fixtures declaring 0.2 s each, on an allowance of 2 216 102 bytes against an
+        # 8 388 608-byte margin, refuse exactly here -- before any FFmpeg is started, which is the
+        # right place for a volume that has no room for a first decode.
         raise PlaylistBuildError(
             f"Not enough temporary space to decode the playlist: "
-            f"{fork_playlist.format_bytes(measured_free)} is free and "
-            f"the render keeps {fork_playlist.format_bytes(MIN_FREE_SCRATCH_BYTES)} in reserve. "
-            f"Free some space, or remove tracks.")
+            f"{fork_playlist.format_bytes(measured_free)} is free, "
+            f"the render keeps {fork_playlist.format_bytes(MIN_FREE_SCRATCH_BYTES)} in reserve, "
+            f"and a bounded decode needs "
+            f"{fork_playlist.format_bytes(fork_playlist.FS_OVERSHOOT_MARGIN_BYTES)} of headroom "
+            f"beyond it. Free some space, or remove tracks.")
 
     started = time.perf_counter()
     stem = uuid.uuid4().hex
@@ -734,6 +743,21 @@ def build_playlist_master(tracks, session_dir: str, lifecycle=None,
         decoded: list = []
         measured_frames: list = []
         instruments: set = set()
+        # [FORK] Auto Repeat to Fit R4 / F1. What this invocation has already laid down in
+        # `session_dir`, from the artifacts' MEASURED sizes. Every decoded track stays on disk until
+        # the join has read it, so this is what the next track's allowance has to be reduced by.
+        #
+        # Measured, not predicted, for two reasons: the container duration this job was admitted on
+        # is exactly the figure that cannot be trusted here, and FFmpeg's `-fs` overshoots whatever
+        # it was told, so only the file on disk knows what the last decode really cost.
+        #
+        # And it is SUBTRACTED from the one opening measurement rather than re-measuring the volume:
+        # free space already excludes what is on disk, so measuring again and subtracting as well
+        # would count every finished track twice.
+        decoded_bytes = 0
+        # The joined master's exact size, accumulated from each track's measured geometry, so the
+        # pre-join check is a measurement rather than a second guess at the containers.
+        joined_data_bytes = 0
         # The canonical rate this module asks FFmpeg for, replaced by the first real measurement so
         # the offsets are derived from the artifact rather than from what was requested.
         sample_rate = TRACK_SAMPLE_RATE
@@ -763,6 +787,21 @@ def build_playlist_master(tracks, session_dir: str, lifecycle=None,
                     f"{where.capitalize()}: {changed}. It changed while this render was being "
                     f"prepared, so nothing was rendered. Add the track again and retry.")
 
+            # [FORK] Auto Repeat to Fit R4 / F1. THE REMAINING allowance, derived here rather than
+            # once before the loop. R3's single bound knew nothing about the tracks already on
+            # disk, so three tracks that each passed it honestly wrote 2.34x the allowance between
+            # them (measured on the R3 tree: 5 184 102 bytes against 2 216 102).
+            track_bound = fork_playlist.decode_write_bound(
+                measured_free, min_free_bytes=MIN_FREE_SCRATCH_BYTES,
+                ceiling_bytes=MAX_MASTER_BYTES, written_bytes=decoded_bytes)
+            if track_bound.impossible:
+                raise PlaylistBuildError(
+                    f"Ran out of room before decoding {where} ({track.name}): the "
+                    f"{position - 1} track(s) already decoded take "
+                    f"{fork_playlist.format_bytes(decoded_bytes)} and the render keeps "
+                    f"{fork_playlist.format_bytes(MIN_FREE_SCRATCH_BYTES)} in reserve, so nothing "
+                    f"was rendered. Free some space, or remove tracks.")
+
             target = _owned(os.path.join(
                 session_dir, f"beatsync_playlist_{stem}_{position:03d}.wav"))
             decoded.append(target)
@@ -782,11 +821,15 @@ def build_playlist_master(tracks, session_dir: str, lifecycle=None,
             if not os.path.isfile(target) or os.path.getsize(target) <= 0:
                 raise PlaylistInputError(
                     f"Decoding {where} ({track.name}) produced no audio to add to the playlist")
+            # One measurement, used by the reached-bound check and then by the running total. Read
+            # twice, it could answer differently -- and the second answer would be the one that
+            # silently became the budget.
+            produced_bytes = os.path.getsize(target)
             # [FORK] Auto Repeat to Fit R3 / F1. BEFORE the geometry is measured, because a
             # `-fs`-stopped decode exits 0 and FFmpeg then rewrites the WAV header to match what it
             # actually wrote -- so the short file is internally consistent and every measurement
             # below would agree with it. This is the only place the truncation is visible.
-            if track_bound.reached_by(os.path.getsize(target)):
+            if track_bound.reached_by(produced_bytes):
                 # `format_bytes` answers "0 MB" below a megabyte, which is the one figure this
                 # sentence must not print -- a nearly-full volume is exactly when it is read.
                 allowed = (fork_playlist.format_bytes(track_bound.limit_bytes)
@@ -810,6 +853,16 @@ def build_playlist_master(tracks, session_dir: str, lifecycle=None,
             sample_rate = geometry.sample_rate or sample_rate
             measured_frames.append(geometry.frames)
             instruments.add(instrument)
+            decoded_bytes += produced_bytes
+            joined_data_bytes += geometry.data_bytes
+
+        # ---- 1b. the join, checked against MEASURED geometry rather than containers ------
+        # [FORK] Auto Repeat to Fit R4 / F1. Every size question up to here was an estimate from the
+        # source containers' own durations, which is exactly the figure a playlist can under-report.
+        # By this point the decoded runs have been measured exactly, and the join is a stream copy
+        # of them -- so the master's size is a fact, and both remaining questions can be asked
+        # without a qualifier.
+        _refuse_for_measured_join(joined_data_bytes, measured_free, decoded_bytes, len(ordered))
 
         # ---- 2. join them, in order, into one continuous soundtrack ----------------------
         with open(list_path, "w", encoding="utf-8", newline="\n") as handle:
@@ -1013,6 +1066,57 @@ def _refuse_impossible_sizes(total_seconds, session_dir: str, repeat=1, measured
             f"{fork_playlist.format_bytes(needed)} and "
             f"{fork_playlist.format_bytes(measured_free)} is free. Free some space, or remove "
             f"tracks.")
+
+
+def _refuse_for_measured_join(data_bytes, measured_free, decoded_bytes, count: int) -> None:
+    """Refuse an impossible JOIN, from the decoded tracks' measured geometry. No estimate left.
+
+    [FORK] Auto Repeat to Fit R4 / F1. :func:`_refuse_impossible_sizes` asks both of these
+    questions before the loop, from the sum of the source containers' durations — and a container
+    that under-reports is the whole exposure this round closes. Here the runs have been measured
+    exactly and the join is a ``-c copy`` of them, so:
+
+    * **the format ceiling** — whether the tracks the operator actually queued decode to more than
+      one WAV can hold. R16 could only ever ask this of an estimate; measured on the R3 tree, three
+      fixtures whose containers claimed 0.2 s each decoded to 5 184 306 bytes, understating by
+      5 011 506;
+    * **this volume** — whether the master still fits beside the decoded tracks that have to stay on
+      disk while the join reads them.
+
+    Both are answered by the **one** calculator, with ``written_bytes`` carrying what the decode
+    loop measured, so there is no second definition of "room left" to disagree with the per-track
+    bound. ``overshoot_margin_bytes=0`` deliberately: the margin exists for ``-fs``, and the join
+    carries no ``-fs`` at all — its size is the sum of measured runs plus a header of tens of bytes,
+    against a reserve of :data:`MIN_FREE_SCRATCH_BYTES`.
+
+    The two refusals are classified exactly as :func:`raise_for_capacity` classifies them, and for
+    the same reason: a format refusal is a fact about what was queued and every candidate of a
+    Variant Lab batch would hit it identically (``SHARED_FATAL``), while a space refusal is a fact
+    about one volume at one instant (``UNKNOWN_FATAL``). :attr:`WriteBound.impossible` is tested
+    **first**, because a zero limit means "no room at all" and :meth:`WriteBound.reached_by`
+    answers ``False`` for every size against it.
+
+    An unmeasured volume still reaches the ceiling check and never the space one — unmeasured is
+    not a refusal, and this is the same rule every other boundary here follows.
+    """
+    join_bound = fork_playlist.decode_write_bound(
+        measured_free, min_free_bytes=MIN_FREE_SCRATCH_BYTES, ceiling_bytes=MAX_MASTER_BYTES,
+        written_bytes=decoded_bytes, overshoot_margin_bytes=0)
+    if not (join_bound.impossible or join_bound.reached_by(data_bytes)):
+        return
+    word = "track" if count == 1 else "tracks"
+    if join_bound.from_ceiling:
+        raise PlaylistInputError(
+            f"The {count} queued {word} decode to {fork_playlist.format_bytes(data_bytes)} of "
+            f"audio, which is more than one WAV soundtrack file can hold "
+            f"({fork_playlist.format_bytes(MAX_MASTER_BYTES)}). Their containers reported less "
+            f"than they actually contain. Remove some tracks.")
+    raise PlaylistBuildError(
+        f"Not enough temporary space to join the {count} decoded {word} into one soundtrack: it "
+        f"needs {fork_playlist.format_bytes(data_bytes)} beside the "
+        f"{fork_playlist.format_bytes(decoded_bytes)} the decoded tracks occupy, and the render "
+        f"keeps {fork_playlist.format_bytes(MIN_FREE_SCRATCH_BYTES)} in reserve. Free some space, "
+        f"or remove tracks.")
 
 
 def _verify_sample_counts(master_geometry, measured_frames, count: int) -> int:

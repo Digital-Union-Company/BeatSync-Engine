@@ -248,16 +248,35 @@ These apply in almost every session. Each has a scoped rule with the full contra
   exits **0**, and FFmpeg then rewrites the WAV header to match what it wrote, so a 12.0 s source
   under a 1 MB limit produced a self-consistent 3.669333 s file that R2's format, truncation *and*
   header-versus-probe checks all accepted as a complete cycle — silently shortening the operator's
-  music, the one outcome worse than refusing. `produced >= limit` is exact (FFmpeg overshoots by at
-  most one packet; a natural finish stops at its true size) and is checked **before** any geometry is
-  read. An unmeasured volume bounds nothing beyond the ceiling, so a valid input is never rejected
-  for want of an estimate — **an unavailable measurement and a measured insufficiency are different
-  answers.** Separately, an unreadable header is no longer permission to skip the **exact**
-  sample-count check: ffprobe's `duration_ts` in a `1/sample_rate` time base is tried second (R16's
-  own instrument, its reading rule now shared from `audio_master`), and a genuine double failure
-  **refuses** for the decoded cycle and the repeated master alike. R3 changed **no** timeline,
-  extraction or assembly module. → `.claude/rules/audio-capacity.md`,
-  `.claude/rules/music-repeat.md`
+  music, the one outcome worse than refusing. `produced >= limit` is exact (a natural finish stops at
+  its true size) and is checked **before** any geometry is read. An unmeasured volume bounds nothing
+  beyond the ceiling, so a valid input is never rejected for want of an estimate — **an unavailable
+  measurement and a measured insufficiency are different answers.** Separately, an unreadable header
+  is no longer permission to skip the **exact** sample-count check: ffprobe's `duration_ts` in a
+  `1/sample_rate` time base is tried second (R16's own instrument, its reading rule now shared from
+  `audio_master`), and a genuine double failure **refuses** for the decoded cycle and the repeated
+  master alike. R3 changed **no** timeline, extraction or assembly module.
+  → `.claude/rules/audio-capacity.md`, `.claude/rules/music-repeat.md`
+- **And one bound per ARTIFACT is not a bound on the JOB (R4).** R3 derived the bound once, before
+  the playlist's decode loop, and reused it for every track — but each decoded track stays on disk
+  until the join has read it, so the allowance was handed out again each time. Measured on the R3
+  tree before editing: three fixtures whose containers declared **0.2 s** each decoded to 5 184 102
+  bytes against a 2 216 102-byte allowance, **2.34×**, with every individual track passing
+  `reached_by` honestly. So the bound is now the **remaining** allowance — the one opening free-space
+  measurement less the **measured** sizes of what this invocation already wrote. Measured once so the
+  budget cannot grow back mid-playlist, and *subtracted* rather than re-measured because free space
+  already excludes what is on disk and doing both would count every finished track twice. **`-fs` is
+  a stop-when-exceeded, not a byte reservation** — R3's "at most one packet" is measured false, up to
+  **259 366 bytes** across 31 bounded decodes, so `FS_OVERSHOOT_MARGIN_BYTES` is the gap between what
+  FFmpeg is told and what it may write (bounded in absolute terms, not proportional: it peaks near a
+  5 MB limit and *falls* to 154 854 at 30 MB, which is why a constant is the right shape and why it
+  is ~32× the worst case). And because the decoded runs are then measured exactly, the **join** is
+  checked before it runs — its own WAV ceiling and the room left beside the tracks — by the same
+  calculator, with no estimate and no margin, since a `-c copy` of measured runs carries no `-fs`.
+  One honest consequence: the builder's `impossible` branch that R3 recorded as unreachable **is now
+  live**, and that comment is corrected rather than left standing. An ordinary playlist is
+  byte-identical, same SHA-256 as one built with no `-fs` anywhere.
+  → `.claude/rules/audio-capacity.md`, `.claude/rules/music-playlist.md`
 - **The Audio Cutter Folder Batch (R15-B) is the shipped single cut applied to many files, and
   nothing more.** `audio_cutter` is called unchanged once per source;
   `audio_batch.BatchSettings.as_settings()` returns the **exact** dict `gui._audio_settings`

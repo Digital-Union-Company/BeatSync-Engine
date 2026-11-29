@@ -124,15 +124,94 @@ produced 1 056 870 bytes declaring 3.669333 s, and R2's format, truncation and h
 checks accepted all three as a complete canonical cycle. Silently shortening the operator's music is
 a worse failure than refusing.
 
-Hence `WriteBound.reached_by(produced)`: FFmpeg overshoots the limit by at most the packet it was
-writing, and a decode that finishes naturally stops at its own true size, so `produced >= limit`
-holds exactly when the artifact was at least as large as the bound. One comparison, no tolerance.
-A reached bound is refused and the partial file is discarded.
+Hence `WriteBound.reached_by(produced)`: FFmpeg stops *after* exceeding the limit, and a decode that
+finishes naturally stops at its own true size, so `produced >= limit` holds exactly when the artifact
+was at least as large as the bound. One comparison, no tolerance. A reached bound is refused and the
+partial file is discarded.
+
+> **R3 described the overshoot as "at most the packet it was writing". That is measured to be
+> false** — see the R4 section below. The *discriminator* is unaffected, because it only needs the
+> overshoot to be non-negative; what the mistake affected was the belief that `-fs` reserves bytes.
 
 The **playlist** per-track decode carries the identical exposure — `_refuse_impossible_sizes` sums
 the tracks' *container* durations — and takes the identical bound. Both callers resolve the
 free-space figure **once** and hand it to the gate and the bound together; measuring twice would let
 the two disagree about one volume inside one call.
+
+## One bound per artifact is not one bound for the job (R4 / F1)
+
+A bound on *each write* is not a bound on *the writes*. R3 derived `decode_write_bound` once, before
+the playlist's decode loop, and handed that one limit to every track — and every decoded track stays
+on disk until the join has read it. So the allowance was spent several times over:
+
+> Measured on the R3 tree before any edit (R4 acceptance evidence): three fixtures
+> whose containers declared 0.2 s each, on an allowance of 2 216 102 bytes, decoded to 5 184 102
+> bytes — **2.34× the allowance**, with every individual track passing `reached_by` honestly,
+> because the largest was 2 016 102.
+
+`written_bytes` closes it: the bound handed to the next decode is the **remaining** allowance.
+Three properties make that correct rather than merely smaller:
+
+* **the volume is measured once.** Free space is resolved at the start and the budget is consumed
+  monotonically. Re-measuring per artifact would let the budget *grow* again when some other process
+  frees space, which is the opposite of a budget;
+* **what was already written is subtracted, and only once.** Free space already excludes what is on
+  disk, so re-measuring *and* subtracting would count every finished track twice. One or the other —
+  and the one that cannot drift upward is the subtraction;
+* **the figures subtracted are measured, not predicted.** The container duration is precisely the
+  number that cannot be trusted here, and `-fs` overshoots whatever it was told, so only
+  `os.path.getsize` of the finished artifact knows what the last decode really cost.
+
+### `-fs` is a stop-when-exceeded, not a byte reservation
+
+This is why `overshoot_margin_bytes` exists, and it is the part R3 got wrong. FFmpeg finishes the
+packet in flight, so a decode told `N` produces more than `N`:
+
+| limit | produced | overshoot |
+|---|---|---|
+| 50 000 | 73 830 | 23 830 |
+| 1 000 000 | 1 056 870 | 56 870 |
+| 5 000 000 | 5 259 366 | **259 366** |
+| 30 000 000 | 30 154 854 | 154 854 |
+
+Measured across three sources and ten limits spanning 50 kB to 30 MB — 31 bounded decodes,
+recorded in the R4 acceptance evidence. Two things follow, and the
+first is what made a fixed constant safe to choose:
+
+* the overshoot is **bounded in absolute terms, not proportional**. Over a 50 kB–5 MB span it looks
+  like a stable ~5% of the limit, which would make any fixed margin useless at the 3.9 GB ceiling —
+  but it peaks near 5 MB and then *falls*, to 0.5% at 30 MB. Had the sweep stopped at 1.5 MB the
+  wrong shape would have been inferred;
+* it is three orders of magnitude larger than one 24 576-byte PCM packet, so "at most the packet in
+  flight" was never a safe margin.
+
+`FS_OVERSHOOT_MARGIN_BYTES` is therefore ~32× the worst case observed and still far below
+`MIN_FREE_SCRATCH_BYTES`, the reserve it exists to keep intact. It is generous rather than tight for
+a second reason: **an observed envelope on one build is not a documented guarantee.**
+
+A margin that cannot be funded is a refusal, never an unbounded decode — and it makes one branch
+live that R3 recorded as unreachable defence in depth: a playlist whose containers under-report
+clears `_refuse_impossible_sizes` (which never reasons about the margin) and arrives at the opening
+bound with less than the margin to spend. That note in `music_playlist_builder` is corrected rather
+than left standing.
+
+### The join is measured, so it needs no estimate and no margin
+
+By the time the decodes are done, every run's geometry is exact and the join is a `-c copy` of them
+— so `_refuse_for_measured_join` asks both remaining questions without a qualifier: does the joined
+master exceed the WAV ceiling, and does it still fit beside the decoded tracks that must stay on disk
+while the join reads them. It reuses the **same** calculator with `written_bytes` from the loop, so
+there is no second definition of "room left" to disagree with the per-track bound, and
+`overshoot_margin_bytes=0` because the join carries no `-fs` at all.
+
+`WriteBound.impossible` is tested **before** `reached_by`, because a zero limit means "no room at
+all" and `reached_by` answers `False` to every size against it. That is the same inversion R3
+recorded for `build_decode_command`, in a second place.
+
+This supersedes nothing about the estimate: `_refuse_impossible_sizes` still runs first and still
+earns its place by refusing the obviously impossible *before* paying for a decode. What changed is
+that a container that under-reports can no longer carry its error all the way to the write — measured
+understatement on the R3 tree, 5 011 506 bytes on a three-track fixture.
 
 ## Two instruments, or refuse (R3 / F2)
 

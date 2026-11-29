@@ -20,6 +20,84 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### Auto Repeat to Fit R4 — one bound per artifact is not a bound on the job — 2026-11-29 (**source only, not released**)
+
+The final capacity correction of roadmap item 7a. R3's resolver, rendering behaviour, voice
+placement, frame-lock contract, Stage-5 cache identity and accepted GUI presentation are preserved
+exactly; **no timeline, extraction or assembly module is touched** — `video_processor.py`,
+`ffmpeg_processing.py`, `frame_lock.py`, `stage6_av_planner.py` and `music_repeat.py` remain
+byte-identical to the installed baseline `c369934a`.
+
+**R3 bounded each write and derived that bound once.** `decode_write_bound` was computed before the
+playlist's decode loop and reused for every track — and every decoded track stays on disk until the
+join has read it, so the same allowance was handed out again each time. Reproduced on the R3 tree
+before anything was edited:
+
+- three fixtures whose containers declared **0.2 s** each, on an allowance of **2 216 102** bytes,
+  decoded to **5 184 102** bytes: **2.34× the allowance**, overrunning the reserve by 2 968 000
+  bytes, with every individual track passing `reached_by` honestly because the largest was
+  2 016 102;
+- the up-front estimate understated the same playlist by **5 011 506** bytes, and nothing after the
+  loop re-checked the joined master against measured geometry.
+
+So the bound handed to each decode is now the **remaining** allowance — `written_bytes` on the one
+shared calculator. Three properties make that correct rather than merely smaller: the volume is
+measured **once**, so the budget is consumed monotonically instead of growing back when some other
+process frees space; what was already written is **subtracted** rather than re-measured, because
+free space already excludes what is on disk and doing both would count every finished track twice;
+and the figures subtracted are **measured** from the artifacts, because the container duration is
+precisely the number that cannot be trusted here. Measured after: the per-track bound falls
+41 611 392 → 24 331 290 → 4 171 188 across a three-track playlist and refuses the third by name,
+where R3's single bound admitted all three for 1.21× its allowance.
+
+**`-fs` IS A STOP-WHEN-EXCEEDED, NOT A BYTE RESERVATION — and R3 said otherwise.** R3 recorded the
+overshoot as "at most the packet FFmpeg was writing"; measured across three sources and ten limits
+spanning 50 kB to 30 MB (31 bounded decodes), it reaches **259 366 bytes**, three orders of magnitude
+past one 24 576-byte PCM packet. It is also **bounded in absolute terms rather than proportional**:
+over a 50 kB–5 MB span it looks like a stable ~5% of the limit, which would make any fixed margin
+useless at the 3.9 GB ceiling — but it peaks near 5 MB and then falls, to 0.5% at 30 MB. Had the
+sweep stopped at 1.5 MB the wrong shape would have been inferred. `FS_OVERSHOOT_MARGIN_BYTES` is
+therefore a constant ~32× the worst case observed and still far below the reserve it protects,
+generous rather than tight because an observed envelope on one build is not a documented guarantee.
+Every claim R3 made about the overshoot is corrected in place rather than left standing.
+
+**The join is measured before it runs.** By the time the decodes are done every run's geometry is
+exact and the join is a `-c copy` of them, so `_refuse_for_measured_join` asks both remaining
+questions without a qualifier: the joined master's own WAV ceiling, and whether it still fits beside
+the decoded tracks that must stay on disk while the join reads them. It reuses the **same**
+calculator with the loop's running total — no second definition of "room left" — and asks for no
+`-fs` margin, because the join carries no `-fs`. `impossible` is tested **before** `reached_by`,
+since a zero limit means "no room at all" and `reached_by` answers `False` to every size against it.
+The two refusals keep the existing batch classification: the ceiling is frozen for a whole Variant
+Lab batch (`PlaylistInputError` → `SHARED_FATAL`), a volume is one instant (`PlaylistBuildError` →
+`UNKNOWN_FATAL`).
+
+**One consequence is recorded rather than hidden.** The builder's `opening_bound.impossible` branch,
+which R3 documented as unreachable defence in depth, **is now a live path**: the opening allowance is
+reduced by the margin too, while the up-front estimate never reasons about the margin, so a playlist
+whose containers under-report clears that estimate and arrives with less than the margin to spend —
+measured, refusing before any FFmpeg is started. The source comment and the test that asserted
+unreachability are both corrected to assert the opposite.
+
+Preserved and verified unchanged: the reached-bound refusal, the exact sample-count verification, the
+1 ms duration cross-check, the whole-selection validation, the consumption-boundary identity
+re-check, `RenderCancelled` propagating untyped, and the single `finally` that removes every owned
+path on every terminal path. An ordinary playlist still produces a **byte-identical** master —
+verified against one built with no `-fs` anywhere, same SHA-256 — and `music_repeater` passes no
+`written_bytes` at all, because it writes one artifact against a fresh measurement.
+
+**One stale assertion inherited from R2 is repaired, test-only.** R4's full-suite run surfaced
+`test_build_mixed_master_still_discards_a_partial_master_on_both_paths` failing: R2 (`d3ab35a`)
+deliberately replaced `except AudioMixError` with `except BaseException` in
+`audio_mixdown.build_mixed_master`, so that an `OSError`, a `MemoryError` or any future failure type
+could no longer leave a stray partial WAV in `session_dir` — and did not update the test that pinned
+the clause *names*. It had been red on this branch for two rounds, because R2's and R3's gates were
+both focused subsets that did not include that file. **The source is correct and is unchanged**; the
+test now asserts the guarantee rather than the spelling (`RenderCancelled` still named, a catch-all
+present, no bare `except:`, every clause discarding and re-raising), and a latent bug in the test
+itself is fixed on the way — `ast.unparse(h.type)` raises on a bare `except`, so its own
+bare-except check could never have been reached to fail.
+
 ### Auto Repeat to Fit R3 — the first write is bounded, and a geometry has two instruments — 2026-11-29 (**source only, not released**)
 
 R3 of roadmap item 7a, a bounded final gate. R2's resolver, rendering behaviour, voice placement and

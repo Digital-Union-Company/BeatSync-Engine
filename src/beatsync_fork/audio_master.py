@@ -96,6 +96,22 @@ MAX_MASTER_BYTES = 3_900_000_000
 #: the damage rather than after it.
 MIN_FREE_SCRATCH_BYTES = 256 * 1024 * 1024
 
+#: [FORK] Auto Repeat to Fit R4 / F1. The gap between what FFmpeg's ``-fs`` is **told** and what it
+#: may actually **write**. ``-fs`` is a stop-when-exceeded, not a byte reservation: the packet in
+#: flight is finished, so a decode bounded at N produces more than N.
+#:
+#: Measured on this repository's portable FFmpeg, three sources, limits from 50 kB to 30 MB
+#: (31 bounded decodes; the figures are in the R4 acceptance evidence, not in this repository).
+#: The overshoot is **bounded in absolute
+#: terms, not proportional** — it rises to 259 366 bytes near a 5 MB limit and then *falls*, to
+#: 154 854 bytes at a 30 MB limit — which is what makes a constant the right shape here. This value
+#: is ~32× the worst case observed, and still three orders of magnitude below
+#: :data:`MIN_FREE_SCRATCH_BYTES`, the reserve it exists to keep intact.
+#:
+#: An observed envelope on one build is not a documented guarantee, which is the other reason it is
+#: generous rather than tight.
+FS_OVERSHOOT_MARGIN_BYTES = 8 * 1024 * 1024
+
 #: How much of a WAV header a caller reads before giving up on finding `data`. FFmpeg writes `fmt `
 #: and a short `LIST INFO` before it, so this is generous by three orders of magnitude; the point
 #: is only that the read is bounded and header-only.
@@ -593,15 +609,18 @@ class WriteBound:
 
 
 def decode_write_bound(free_bytes: Any, *, min_free_bytes: int = MIN_FREE_SCRATCH_BYTES,
-                       ceiling_bytes: int = MAX_MASTER_BYTES) -> WriteBound:
-    """How large one decoded master may be, here and now. The one definition.
+                       ceiling_bytes: int = MAX_MASTER_BYTES,
+                       written_bytes: Any = 0,
+                       overshoot_margin_bytes: int = FS_OVERSHOOT_MARGIN_BYTES) -> WriteBound:
+    """How large the **next** decoded master may be, here and now. The one definition.
 
     [FORK] Auto Repeat to Fit R3 / F1. Two independent limits, and the smaller binds:
 
     * **the format's own ceiling** — a master above :data:`MAX_MASTER_BYTES` cannot be one WAV on
       any volume, ever, because the ``data`` chunk size is a 32-bit field. This applies whether or
       not the volume could be measured, which is why an unmeasured volume still returns a bound;
-    * **this volume, right now** — the free space actually measured, less the caller's reserve.
+    * **this volume, right now** — the free space actually measured, less the caller's reserve,
+      less what this job has already written, less the margin ``-fs`` needs.
 
     ``free_bytes`` of ``None`` or a negative value is **unmeasured**, and unmeasured is never a
     refusal: the space limit is simply not applied and the ceiling stands alone. That is the same
@@ -611,11 +630,39 @@ def decode_write_bound(free_bytes: Any, *, min_free_bytes: int = MIN_FREE_SCRATC
 
     A non-positive allowance is :attr:`WriteBound.impossible`: there is no room for any artifact, so
     the caller refuses instead of starting an FFmpeg that could only fail.
+
+    [FORK] Auto Repeat to Fit R4 / F1. Two corrections, both about a caller that writes **more than
+    one** artifact into one volume:
+
+    ``written_bytes``
+        What this job has *already* laid down, so the bound handed to the next decode is the
+        **remaining** allowance rather than the opening one. R3 derived one bound before a playlist's
+        decode loop and reused it for every track, and the decoded tracks all stay on disk until the
+        join has read them — so a playlist whose containers under-report admitted three tracks that
+        each passed their bound honestly and together wrote 2.34× the allowance (measured, 5 184 102
+        bytes against 2 216 102). Pass the **measured** sizes of the artifacts already written;
+        ``free_bytes`` is measured **once**, at the start, so the budget is consumed monotonically
+        rather than re-derived per artifact. Re-measuring the volume *and* subtracting would count
+        those artifacts twice, because free space already excludes what is on disk.
+
+    ``overshoot_margin_bytes``
+        **``-fs`` is a stop-when-exceeded, not a byte reservation.** FFmpeg finishes the packet in
+        flight, so the file produced under a limit of N is larger than N. Measured across three
+        sources and limits spanning 50 kB to 30 MB: the overshoot is bounded in absolute terms
+        rather than proportional, worst case 259 366 bytes near a 5 MB limit and *falling* to
+        154 854 at 30 MB. The margin is the gap between what FFmpeg is told and what it may
+        actually write, so the bound constrains the write and not merely the instruction.
+
+    Both default to the safe-but-unchanged behaviour: ``written_bytes=0`` is the opening bound, and
+    a caller that genuinely writes one artifact against a fresh measurement needs nothing else.
     """
     ceiling = max(0, int(ceiling_bytes))
     if not as_measured(free_bytes):
         return WriteBound(limit_bytes=ceiling, from_ceiling=True)
-    allowance = usable_int(free_bytes) - max(0, int(min_free_bytes))
+    allowance = (usable_int(free_bytes)
+                 - max(0, int(min_free_bytes))
+                 - usable_int(written_bytes)
+                 - max(0, int(overshoot_margin_bytes)))
     if allowance <= 0:
         return WriteBound(limit_bytes=0, from_space=True)
     if allowance < ceiling:
@@ -694,6 +741,7 @@ def capacity_verdict(cycle_seconds: Any, count: Any, free_bytes: Any = None, *,
 
 
 __all__ = [
+    "FS_OVERSHOOT_MARGIN_BYTES",
     "MASTER_BYTES_PER_SECOND",
     "MAX_MASTER_BYTES",
     "MEASURED_BY_HEADER",
