@@ -893,7 +893,13 @@ def test_the_cut_handler_creates_its_run_directory_exclusively(gui_tree: ast.Mod
 # review half; the handoff button replaces it in this set rather than the set simply shrinking,
 # because it is the one remaining Audio Cutter action that writes widgets outside its own tab and
 # is therefore the one most worth holding to the isolation rules below.
-_AUDIO_BUTTONS = ("audio_analyze_btn", "audio_cut_btn", "audio_open_preview_btn")
+#
+# [FORK] Digital-Union (R15-B): the Folder Batch's three buttons are APPENDED, so every isolation
+# and concurrency rule below now covers them too rather than applying to half the tab. The mode
+# radio is deliberately absent: it registers `.change`, not `.click`, and `_registration` looks for
+# a click -- it is asserted separately, by name, for exactly that reason.
+_AUDIO_BUTTONS = ("audio_analyze_btn", "audio_cut_btn", "audio_open_preview_btn",
+                  "audio_batch_count_btn", "audio_batch_start_btn", "audio_batch_cancel_btn")
 
 
 def _registration(tree: ast.Module, widget: str, event: str = "click") -> ast.Call:
@@ -927,9 +933,43 @@ def test_no_audio_handler_touches_a_render_or_source_widget(gui_tree: ast.Module
 
 def test_the_audio_cutter_registers_exactly_its_own_three_events(gui_tree: ast.Module):
     """[R7.1] Analyze, Cut and Confirm. Classification needs no server event at all -- it happens
-    in the page and rides to the server inside one hidden field with the Confirm click."""
+    in the page and rides to the server inside one hidden field with the Confirm click.
+
+    [FORK] R15-B: plus the Folder Batch's Count, Start and Cancel, which `_AUDIO_BUTTONS` now
+    carries -- so the isolation and concurrency rules below cover the whole tab.
+    """
     for widget in _AUDIO_BUTTONS:
         _registration(gui_tree, widget, "click")
+
+
+def test_the_mode_radio_changes_visibility_and_can_reach_nothing_else(gui_tree: ast.Module):
+    """[FORK] R15-B. The accepted scope: *"Switching modes must not unnecessarily discard the
+    existing single-file selection or cutting settings."*
+
+    The way to guarantee that is to leave the handler no route to one, so this asserts the
+    registration's `outputs` are exactly the six visibility containers -- and that none of the
+    source box, the folder box, the six cutting controls, the plan table, the report or any state
+    is among them. A substring ban over the handler's source would not do: the function's own
+    docstring names several of those widgets while explaining that it does not touch them.
+    """
+    call = _registration(gui_tree, "audio_mode", "change")
+    outputs = [ast.unparse(item) for item
+               in next(kw for kw in call.keywords if kw.arg == "outputs").value.elts]
+    assert outputs == ["audio_single_inputs", "audio_batch_inputs",
+                       "audio_single_actions", "audio_batch_actions",
+                       "audio_single_readouts", "audio_batch_readouts"], outputs
+    for forbidden in ("audio_source", "audio_output", "audio_threshold", "audio_min_silence",
+                      "audio_pad", "audio_min_clip", "audio_format", "audio_fade_edges",
+                      "audio_plan", "audio_table", "audio_report", "audio_handoff_state",
+                      "audio_batch_folder", "audio_batch_recursive", "audio_batch_status",
+                      "audio_batch_summary", "audio_batch_discovery"):
+        assert forbidden not in outputs, f"switching modes writes {forbidden}"
+
+    # And the handler itself returns exactly six updates, so the positional contract holds.
+    handler = _func(gui_tree, "_on_audio_mode_change")
+    returns = [node for node in ast.walk(handler) if isinstance(node, ast.Return)]
+    assert len(returns) == 1
+    assert len(returns[0].value.elts) == 6, ast.unparse(returns[0])
 
 
 def test_no_audio_event_joins_the_render_concurrency_lane(gui_tree: ast.Module):
@@ -969,8 +1009,37 @@ def test_the_review_list_is_per_session_state_not_a_module_record(gui_tree: ast.
     # [FORK] Digital-Union (R15-C): `_AUDIO_SURFACE_CUT` is dropped from the allowlist with the
     # surface it described. Leaving it would be a quietly loosened guard -- it would go on
     # permitting a name that must not come back, and `holders <= allowed` would never notice.
+    #
+    # [FORK] Digital-Union (R15-B): seven more, each allowed BY NAME and each with its own reason.
+    # None of them is an operator's review list, a decision, an edited name or a path list -- which
+    # is the property this test exists for, and the reason extending the allowlist is the right
+    # maintenance rather than a loosened guard. The guard still fails on an eighth.
+    #
+    #   _AUDIO_CUT_LOCK          the Audio Cutter's admission mutex. Process-global on purpose:
+    #                            "one audio job at a time" is a property of the process, and a
+    #                            per-session lock would let two browser sessions cut into the same
+    #                            output root at once -- which is what the mutex exists to prevent.
+    #   _AUDIO_JOB_LOCK          the lock guarding the slot below.
+    #   _AUDIO_BATCH_JOB         the one-slot cancellation token for the running batch. It does hold
+    #                            something live, and that is sound for the same reason `_cutter_job`
+    #                            is: `_AUDIO_CUT_LOCK` admits one audio job at a time, so there is
+    #                            never more than one token. It carries a flag and a lock -- no path,
+    #                            no clip list, no decision, nothing an operator produced.
+    #   _AUDIO_BATCH_PANEL       the running batch's last published panel facts, as PLAIN
+    #                            primitives (tokens, elapsed milliseconds, counts) so the Cancel
+    #                            event can publish a `Cancelling` frame carrying this job's own
+    #                            clock instead of resetting the browser's anchor to zero. Written
+    #                            and read under `_AUDIO_JOB_LOCK`, cleared at the terminal frame,
+    #                            and holding nothing live and nothing an operator produced.
+    #   _AUDIO_BATCH_ACTIVITY    } three keyed display tables over `audio_batch`'s own TERMINAL_*
+    #   _AUDIO_BATCH_HANDOFF     } vocabulary. Immutable constants of pure strings; they hold no
+    #   _AUDIO_BATCH_RUN_OUTCOMES} operator data and could not be written to if they tried.
+    #   _AUDIO_BATCH_RAN_TO_END  a frozenset of two of those same strings.
     allowed = {"_AUDIO_CUT_REGISTRY", "_AUDIO_PREVIEW_REGISTRY", "_AUDIO_SURFACE_PREVIEW",
-               "_AUDIO_PREVIEW_OUTPUT_ORDER"}
+               "_AUDIO_PREVIEW_OUTPUT_ORDER",
+               "_AUDIO_CUT_LOCK", "_AUDIO_JOB_LOCK", "_AUDIO_BATCH_JOB", "_AUDIO_BATCH_PANEL",
+               "_AUDIO_BATCH_ACTIVITY", "_AUDIO_BATCH_HANDOFF",
+               "_AUDIO_BATCH_RUN_OUTCOMES", "_AUDIO_BATCH_RAN_TO_END"}
     assert holders <= allowed, (
         f"unreviewed module-level Audio record(s): {sorted(holders - allowed)}")
 

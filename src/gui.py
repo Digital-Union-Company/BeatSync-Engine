@@ -319,6 +319,12 @@ from beatsync_fork import render_profiles as fork_render_profiles
 # `subprocess.run` site count at exactly two.
 from beatsync_fork import audio_cutter as fork_audio
 from beatsync_fork import audio_library as fork_audio_library
+# [FORK] Digital-Union (R15-B Audio Cutter Folder Batch V1): the pure batch bookkeeping and its
+# activity panel. Stdlib-only like every other fork module, so both import here at module scope;
+# only the FFmpeg/filesystem adapter (`audio_batch_export`) is deferred into the handlers, exactly
+# as `raw_cutter_export` is, because it reaches the runtime through `ffmpeg_processing`.
+from beatsync_fork import audio_batch as fork_audio_batch
+from beatsync_fork import audio_batch_activity as fork_audio_activity
 # [FORK] Digital-Union (R7.2): the ONE audio review core — enumeration, paging, the tile markup,
 # the decision vocabulary, the sort plan and the destination rules — shared by the Raw Audio
 # Cutter's review half and the standalone Audio Preview tab. Stdlib-only like its siblings.
@@ -1553,7 +1559,15 @@ CUT_ACTIVITY_JS = r"""
     //
     // (Deliberately NOT spelling the registration call out here: two suites count that literal in
     // this file as raw text, so writing it inside a comment makes the count read six.)
-    document.querySelectorAll(".bs-cut-activity, .bs-render-activity").forEach((panel) => {
+    //
+    // [FORK] Digital-Union (R15-B): a THIRD token, for the Audio Cutter folder batch panel, on
+    // exactly the same terms -- it carries the same five data attributes and the same two elapsed
+    // child classes, so it needs no logic here at all. Still one installer, one interval, one
+    // anchor map and no network request. A panel that does not carry a given child is skipped by
+    // the "!out || !token" guard below, which is why the two cutter panels and the render panel are
+    // byte-for-byte unaffected by this selector growing.
+    document.querySelectorAll(".bs-cut-activity, .bs-render-activity, .bs-audio-activity")
+            .forEach((panel) => {
       const running = panel.getAttribute("data-running") === "1";
       FIELDS.forEach((field) => {
         const token = panel.getAttribute(field[0]) || "";
@@ -7551,6 +7565,96 @@ def _notify_audio_cut(request, *, written=None, failed=None, failed_outright=Fal
                     completed=written, failed=failed)
 
 
+#: [FORK] Digital-Union (R15-B): the two `TERMINAL_*` classes that describe the **RUN** rather than
+#: its sources, translated directly because counts cannot express either -- a cancelled batch's
+#: counts say how far it got rather than what it achieved, and a crashed batch's say what had been
+#: done when it stopped.
+#:
+#: The same split `_notify_cut_batch` and `_notify_render_batch` already apply.
+_AUDIO_BATCH_RUN_OUTCOMES = {
+    fork_audio_batch.TERMINAL_CANCELLED: fork_notify.OUTCOME_CANCELLED,
+    fork_audio_batch.TERMINAL_FAILED: fork_notify.OUTCOME_FAILED,
+}
+
+#: [FORK] Digital-Union (R15-B): the two `TERMINAL_*` classes that mean "the batch ran to the end of
+#: its frozen list". Both are **folded from the measured per-source counts** rather than translated,
+#: which is R17-A R2 finding F1 applied before it could be repeated here.
+#:
+#: `terminal_status` answers `completed_with_failures` for *any* failed source -- exactly right for
+#: the headline, and wrong for a notification outcome, because a batch whose EVERY source failed
+#: arrives here too and would be announced as `finished with problems`. That is the cheerful reading
+#: of a total loss, and `desktop_notify.outcome_from_counts` exists to refuse it.
+_AUDIO_BATCH_RAN_TO_END = frozenset({
+    fork_audio_batch.TERMINAL_COMPLETED,
+    fork_audio_batch.TERMINAL_COMPLETED_WITH_FAILURES,
+})
+
+
+def _notify_audio_batch(request, terminal, *, completed=None, failed=None, cancelled=None,
+                        not_attempted=None, no_clips=None, skipped=None, partial=None,
+                        record_lost=False) -> None:
+    """**ONE** notification for a finished Audio Cutter folder batch -- one for the whole BATCH.
+
+    Never one per source and never one per clip: this is called exactly once, from the presentation
+    wrapper's single terminal frame, and `_PRODUCER_CALLS` pins that count.
+
+    `terminal` is the batch's own terminal status string, so **which rule applies** comes from
+    `audio_batch`'s pure classifier and never from this module; the counts come from the same
+    `summarise` fold the manifest, the panel, the report and the handoff record are built from.
+
+    An unrecognised or absent terminal status sends **nothing**. A batch refused before admission, or
+    refused before it obtained an output directory, never started -- so it has no outcome to
+    announce, and announcing one would be the opposite of what notifications are for.
+
+    **What counts as "this source went right" is FOUR outcomes, not one.** Three of them are the ones
+    R17-A R2 F1 established for the Raw Cutter batch, and the fourth is this feature's own:
+
+    * `completed` -- obvious;
+    * `no_clips` -- read and planned successfully, genuinely nothing worth exporting. A real answer
+      about the recording, not a failure;
+    * `partial` -- exported some clips and lost the rest. Counted in `failed` and in neither of the
+      above, so a single-source batch that put 7 of 10 clips on disk would otherwise be announced as
+      a FAILURE with its clips sitting in the output folder. It contributes to **both** sides;
+    * `skipped` -- a video with **no audio stream**. R15-B's own addition to the rule, and the one
+      most likely to bite: a folder of screen recordings is a perfectly ordinary thing to point this
+      at, every one of them is correctly skipped, and folding them to zero would announce a FAILURE
+      of a batch that did exactly what it should.
+
+    The sum is folded by `desktop_notify.total_count`, not here: a translator runs **outside**
+    `_notify_publish`'s broad guard, so arithmetic at this call site is arithmetic that could cost a
+    finished batch its terminal frame.
+    """
+    if terminal in _AUDIO_BATCH_RUN_OUTCOMES:
+        outcome = _AUDIO_BATCH_RUN_OUTCOMES[terminal]
+    elif terminal == fork_audio_batch.TERMINAL_STORAGE_FULL:
+        # A THIRD branch, because this class is neither a flat translation nor a run that reached the
+        # end of its list. It is not flat: a batch that filled the drive after twelve good sources is
+        # a genuinely partial result, while one that filled it before the first is a failure, and
+        # only the counts can tell those apart. And it is not `_AUDIO_BATCH_RAN_TO_END`: that fold
+        # can answer SUCCESS, which a run that stopped part-way through its frozen list must never be
+        # announced as. The SUCCESS answer is **absent by construction** here rather than filtered
+        # out afterwards.
+        outcome = (fork_notify.OUTCOME_PARTIAL
+                   if fork_notify.total_count(completed, no_clips, skipped, partial) > 0
+                   else fork_notify.OUTCOME_FAILED)
+    elif terminal in _AUDIO_BATCH_RAN_TO_END:
+        outcome = fork_notify.outcome_from_counts(
+            fork_notify.total_count(completed, no_clips, skipped, partial), failed)
+        if outcome == fork_notify.OUTCOME_SUCCESS and record_lost:
+            # The fifth rendering agreeing with the other four. A batch whose every source succeeded
+            # but whose authoritative record never reached disk is not a clean success: the headline
+            # says so, the activity panel says PARTIAL, and the summary has always disclosed it.
+            # It qualifies a SUCCESS and nothing else -- a run already folding to partial, failed or
+            # cancelled keeps the outcome its sources earned.
+            outcome = fork_notify.OUTCOME_PARTIAL
+    else:
+        return
+    _notify_publish(request, fork_notify.JOB_AUDIO_CUTTER_BATCH, outcome,
+                    completed=completed, failed=failed,
+                    skipped=skipped or None,
+                    cancelled=cancelled or None, not_attempted=not_attempted or None)
+
+
 #: Which preparation operation a notification is about, keyed by `prep_activity`'s own operation
 #: vocabulary -- the same constant the activity panel and the terminal status are rendered from, so
 #: the toast cannot name a different operation from the panel beside it.
@@ -9465,7 +9569,8 @@ _CUT_TONES = {
 
 
 def _cut_progress_html(title: str, detail: str = '', *, done=None, total=None,
-                       note: str = '', tone: str = 'active', activity: str = '') -> str:
+                       note: str = '', tone: str = 'active', activity: str = '',
+                       elem_prefix: str = 'cut-progress') -> str:
     """One progress panel for the Raw Cutter. Returns HTML; never invents a number.
 
     Passing `done` and `total` produces a DETERMINATE bar whose percentage is exactly
@@ -9486,6 +9591,13 @@ def _cut_progress_html(title: str, detail: str = '', *, done=None, total=None,
     purpose: this renderer stays dependency-free and stdlib-only, which is what lets it be
     AST-extracted and executed against a two-name namespace. Omitting it leaves the output
     byte-identical to the pre-R12 panel, so every idle, refused and stale path is untouched.
+
+    [FORK] Digital-Union (R15-B): `elem_prefix` names the five element ids this panel carries, and
+    **its default reproduces the pre-R15-B markup byte for byte** -- so the two Raw Cutter panels
+    and every assertion that reads `cut-progress-panel`, `cut-progress-bar` or `cut-progress-detail`
+    are untouched. It exists because a document-wide `id` may appear once, and R15-B adds a THIRD
+    panel built by this same renderer. A string default keeps the AST-extraction namespace at its
+    pinned two names (`html_lib` + `_CUT_TONES`): there is no new module to resolve.
     """
     bar, fill = _CUT_TONES.get(tone, _CUT_TONES['active'])
     determinate = isinstance(done, int) and isinstance(total, int) and total > 0
@@ -9504,27 +9616,28 @@ def _cut_progress_html(title: str, detail: str = '', *, done=None, total=None,
                 'rgba(255,255,255,.45) 50%,rgba(255,255,255,0) 100%);'
                 'background-size:40% 100%;background-repeat:no-repeat;'
                 'animation:bsweep 1.4s linear infinite;')
+    prefix = html_lib.escape(str(elem_prefix or 'cut-progress'), quote=True)
     rows = [
         '<style>@keyframes bsweep{0%{background-position:-40% 0}100%{background-position:140% 0}}</style>',
-        f'<div id="cut-progress-panel" data-state="{tone}" data-pct="{pct}" '
+        f'<div id="{prefix}-panel" data-state="{tone}" data-pct="{pct}" '
         f'data-done="{done if determinate else ""}" data-total="{total if determinate else ""}" '
         f'data-determinate="{"1" if determinate else "0"}" '
         'style="padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.12);">',
         '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;">',
-        f'<strong id="cut-progress-title" style="color:{bar};">{html_lib.escape(title)}</strong>',
-        f'<span id="cut-progress-counter" style="opacity:.85;font-variant-numeric:tabular-nums;">'
+        f'<strong id="{prefix}-title" style="color:{bar};">{html_lib.escape(title)}</strong>',
+        f'<span id="{prefix}-counter" style="opacity:.85;font-variant-numeric:tabular-nums;">'
         f'{html_lib.escape(counter)}</span>',
         '</div>',
         f'<div style="margin:8px 0 6px;height:10px;border-radius:999px;'
         f'background:rgba(255,255,255,.10);overflow:hidden;">'
-        f'<div id="cut-progress-bar" style="height:100%;width:{width};border-radius:999px;'
+        f'<div id="{prefix}-bar" style="height:100%;width:{width};border-radius:999px;'
         f'background:{fill};{anim}"></div></div>',
     ]
     if detail:
-        rows.append(f'<div id="cut-progress-detail" style="opacity:.9;">'
+        rows.append(f'<div id="{prefix}-detail" style="opacity:.9;">'
                     f'{html_lib.escape(detail)}</div>')
     if note:
-        rows.append(f'<div id="cut-progress-note" style="opacity:.65;font-size:.85em;'
+        rows.append(f'<div id="{prefix}-note" style="opacity:.65;font-size:.85em;'
                     f'margin-top:4px;">{html_lib.escape(note)}</div>')
     if activity:
         rows.append(activity)
@@ -14055,102 +14168,1421 @@ def _on_audio_cut(source, output_folder, threshold, min_silence, pad, min_clip, 
     #: tab is gone and the only state a refusal still has to clear is the offer itself.
     blank = (None,)
 
-    mp3_problem = _audio_mp3_problem(settings['format'])
-    if mp3_problem:
-        return (f"❌ Nothing was written — {mp3_problem}", [], *blank)
-
-    info, refusal = _audio_probe(source)
-    if refusal:
-        return (refusal, [], *blank)
-
-    folder = (output_folder or '').strip().strip('"')
-    if not folder:
-        return ("❌ Choose an output folder first.", [], *blank)
+    # [FORK] Digital-Union (R15-B R2/F2): ADMISSION IS FIRST, before any probing.
+    #
+    # V1 put the mutex below the three validations, on the argument that they were "instantaneous
+    # input validation". **Two of the three are not**: `_audio_mp3_problem` runs an `-encoders`
+    # child and `_audio_probe` runs a real FFprobe against the operator's file -- seconds on a
+    # large recording over a network path, and both were measured launching children on the V1
+    # tree while the mutex was already held by another audio job.
+    #
+    # That made the ordering a genuine admission defect rather than wasted work: a press whose
+    # probe BEGAN during an active job and finished after that job released the lock was
+    # **admitted as a delayed second job**, cutting against arguments captured before the first
+    # job had even finished. Reproduced end to end on the Folder Batch half, where the window is
+    # a whole folder scan wide. Taking the mutex first collapses the window to nothing: the
+    # non-blocking `acquire` is a test-and-set evaluated against the one authority, and nothing
+    # slow runs ahead of it.
+    #
+    # Only the PURE resolution above stays outside -- `_audio_settings` reads widget values and
+    # touches no disk and no process. Every validation below keeps its original order and its
+    # original wording, so the only behaviour that changed is which answer a *contended* press
+    # gets: the truthful busy refusal instead of a probe it was never going to be allowed to use.
+    #
+    # `_AUDIO_CUT_LOCK`, deliberately NOT `_RENDER_LOCK`: see that lock's declaration for why
+    # serialising audio cutting against renders would be the wrong trade. One non-blocking
+    # `acquire` is a test-and-set, whereas `if not lock.locked(): start()` is a check-then-act
+    # race -- the same reasoning every other mutex holder in this file records.
+    if not _AUDIO_CUT_LOCK.acquire(blocking=False):
+        return (_audio_busy_message(), [], *blank)
     try:
-        silences, segments, failure = _audio_plan(info, settings)
-    except Exception as failure:                      # noqa: BLE001
-        # [FORK] R17-A: the analysis actually ran, so a failure here is a terminal outcome worth
-        # announcing. The three refusals above are instantaneous input validation -- an unsupported
-        # format, an unreadable source, no output folder -- and deliberately announce nothing, the
-        # same discipline that gives a refused Raw Cutter press no activity panel.
-        _notify_audio_cut(request, failed_outright=True)
-        return (f"❌ Analysis failed: {failure}", [], *blank)
-    if failure:
-        _notify_audio_cut(request, failed_outright=True)
-        return (failure, [], *blank)
+        mp3_problem = _audio_mp3_problem(settings['format'])
+        if mp3_problem:
+            return (f"❌ Nothing was written — {mp3_problem}", [], *blank)
 
-    stem = fork_audio.safe_stem(info.path)
-    rows = fork_audio.segment_rows(segments, stem, settings['format'])
-    if not segments:
-        return (fork_audio.plan_summary(info, silences, segments, settings), rows, *blank)
+        info, refusal = _audio_probe(source)
+        if refusal:
+            return (refusal, [], *blank)
 
-    stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-    run_directory = os.path.join(folder, fork_audio.run_directory_name(stem, stamp))
+        folder = (output_folder or '').strip().strip('"')
+        if not folder:
+            return ("❌ Choose an output folder first.", [], *blank)
+        try:
+            silences, segments, failure = _audio_plan(info, settings)
+        except Exception as failure:                      # noqa: BLE001
+            # [FORK] R17-A: the analysis actually ran, so a failure here is a terminal outcome worth
+            # announcing. The three refusals above are input validation -- an unsupported format, an
+            # unreadable source, no output folder -- and deliberately announce nothing, the same
+            # discipline that gives a refused Raw Cutter press no activity panel. (R15-B R2/F2 moved
+            # them INSIDE the mutex without reordering them or changing a single one of their
+            # messages; they are still the three answers that announce nothing.)
+            _notify_audio_cut(request, failed_outright=True)
+            return (f"❌ Analysis failed: {failure}", [], *blank)
+        if failure:
+            _notify_audio_cut(request, failed_outright=True)
+            return (failure, [], *blank)
+
+        stem = fork_audio.safe_stem(info.path)
+        rows = fork_audio.segment_rows(segments, stem, settings['format'])
+        if not segments:
+            return (fork_audio.plan_summary(info, silences, segments, settings), rows, *blank)
+
+        stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        run_directory = os.path.join(folder, fork_audio.run_directory_name(stem, stamp))
+        try:
+            os.makedirs(run_directory, exist_ok=False)
+        except OSError as failure:
+            # [FORK] R17-A: after the analysis, so the same reasoning applies.
+            _notify_audio_cut(request, failed_outright=True)
+            return (f"❌ Could not create the output folder:\n{run_directory}\n{failure}",
+                    rows, *blank)
+
+        ffmpeg, _ = _audio_tools()
+        written, failures = {}, []
+        for segment in segments:
+            name = fork_audio.clip_filename(stem, segment.index, settings['format'])
+            destination = os.path.join(run_directory, name)
+            code, log = fork_audio.run_media_command(
+                fork_audio.build_extract_command(ffmpeg, info.path, segment, destination,
+                                                 settings['format'],
+                                                 fade_edges=settings['fade_edges']),
+                timeout=fork_audio.EXTRACT_TIMEOUT_SECONDS)
+            if code == 0 and os.path.isfile(destination):
+                written[segment.index] = name
+            else:
+                detail = (log or '').strip().splitlines()
+                failures.append(f"clip {segment.index}: {detail[-1] if detail else 'failed'}")
+
+        encoding = fork_audio.encoding_record(settings['format'])
+        manifest = fork_audio.manifest_payload(info, segments, settings, written, encoding)
+        manifest_note = ''
+        try:
+            with open(os.path.join(run_directory, fork_audio.MANIFEST_NAME), 'w',
+                      encoding='utf-8') as handle:
+                json.dump(manifest, handle, indent=2)
+        except OSError as failure:
+            manifest_note = f"\n⚠️  The manifest could not be written: {failure}"
+
+        lines = [f"✅ Wrote {len(written)} of {len(segments)} clip(s).",
+                 f"Output folder:\n{run_directory}", '',
+                 _audio_format_line(settings)]
+        # [FORK] R8 Phase 9: the EFFECTIVE fade length, which the task asked to be shown and which
+        # differs from the setting whenever a clip had less padding than was requested.
+        fade_line = _audio_fade_line(settings, segments)
+        if fade_line:
+            lines.append(fade_line)
+        lines += [f"A machine-readable record is in {fork_audio.MANIFEST_NAME}.",
+                  "Your source file was not modified."]
+        if failures:
+            lines += ['', "Not written:"] + [f"  • {line}" for line in failures]
+
+        # [FORK] Digital-Union (R15-C): the finished run's own handoff record, and the one line that
+        # offers it. `clips=len(written)` is the count that actually reached disk, which is what makes
+        # `build` refuse an empty export -- passing `len(segments)` would be the planned count and
+        # would defeat the only gate this record has. The outcome is read off the failure list rather
+        # than assumed: a cut with some clips missing must not be described as clean. There is no
+        # CANCELLED case because the Audio Cutter has no Cancel.
+        handoff = fork_handoff.build(
+            run_directory, mode=fork_handoff.MODE_SINGLE, clips=len(written),
+            outcome=(fork_handoff.OUTCOME_PARTIAL if failures
+                     else fork_handoff.OUTCOME_COMPLETED))
+        offer = fork_handoff.offer_text(handoff, LABEL_AUDIO_OPEN_IN_PREVIEW)
+        if offer:
+            lines += ['', offer]
+        # [FORK] R17-A: PUBLISHED clips, from the same two collections the report and the handoff
+        # record are built from -- `len(written)` is what reached disk, never `len(segments)`.
+        _notify_audio_cut(request, written=len(written), failed=len(failures))
+        report = "\n".join(lines) + manifest_note
+        return (report, rows, handoff)
+    finally:
+        # Released on every path, including the unexpected one. Stranding this mutex would
+        # lock the operator out of both Audio Cutter modes until the app was restarted.
+        _AUDIO_CUT_LOCK.release()
+
+
+# =============================================================================================
+# [FORK] Digital-Union (R15-B): Audio Cutter Folder Batch V1.
+#
+# One Start Folder Batch press cuts a whole folder of recordings -- audio files and audio-bearing
+# video containers -- with no per-file approval. Everything that is a decision is
+# `beatsync_fork.audio_batch`; everything that touches a disk or a process is `audio_batch_export`;
+# this section is the loop, the mutex, the panels and the three button states.
+#
+# **It reuses the Audio Cutter rather than extending it.** `_audio_settings` resolves the same six
+# widget values for both modes, `audio_cutter.plan_segments` plans every source, and the batch's
+# `BatchSettings.as_settings()` is pinned against `_audio_settings`' key set by test -- so a batch
+# source and a single cut with the same numbers are provably analysed by the same code.
+#
+# =============================================================================================
+# THE ADMISSION DECISION, recorded because it is the one that needed real justification
+# =============================================================================================
+# `_AUDIO_CUT_LOCK` is a NEW, NARROW mutex. It is deliberately **not** `_RENDER_LOCK`, and that is
+# a decision rather than an omission:
+#
+#   * `_RENDER_LOCK` exists for two measured reasons, and the Audio Cutter triggers neither.
+#     `create_music_video` clears a process-global `input/processing` directory, so two renders
+#     would delete each other's in-flight clips; and S2-A/D0 traced clip-extraction timeouts to
+#     concurrent FFprobe reads against the drive a render extracts from. The Audio Cutter touches
+#     `input/processing` not at all, writes nothing into `output/`, and reads only the operator's
+#     own chosen sources.
+#   * The accepted scope says exactly this: *"reuse existing admission mechanisms where appropriate
+#     without globally serializing unrelated operations unnecessarily."* Joining `_RENDER_LOCK`
+#     would make every audio cut refuse during every render and vice versa -- a behaviour change
+#     well outside R15-B, affecting a feature the operator did not ask us to touch.
+#   * It would also force a decision on a pinned contract: `tests/test_render_activity.py` pins the
+#     non-blocking `_RENDER_LOCK.acquire()` holder count at **six** precisely so a seventh has to be
+#     argued for. R15-B does not need to be that seventh.
+#
+# What it DOES serialise is exactly what the scope asks for -- *"Prevent overlapping Single File and
+# Folder Batch audio-cutting operations"* -- and nothing else. Both `_on_audio_cut` and
+# `_on_audio_batch_run` take it non-blockingly and refuse cleanly when it is held. One
+# `acquire(blocking=False)` is a test-and-set; `if not lock.locked(): start()` would be a
+# check-then-act race.
+#
+# And the refusal is a REFUSAL, not a postponement. Both registrations carry
+# `concurrency_limit=None` and join no concurrency group, which is the twice-measured
+# MEDIA-VERIFY-S2-A R3 / UX-RENDER-ACTIVITY R2-F1 rule: on the pinned gradio 6.19.0 a full
+# concurrency group leaves an event **queued** rather than delivering it, so a lane of 1 would hold
+# a duplicate click undelivered and then run it against stale arguments once the first job finished.
+# The mutex can only refuse an event the queue actually delivers.
+# =============================================================================================
+
+#: The Audio Cutter's own admission mutex. See the block above for why this is not `_RENDER_LOCK`.
+_AUDIO_CUT_LOCK = threading.Lock()
+
+#: The one-slot cancellation token for the running audio batch, and its lock.
+#:
+#: Deliberately **separate from `_cutter_job`**, which is the Raw Cutter's. Sharing that slot would
+#: make the Raw Cutter's Cancel stop an audio batch and the audio Cancel stop a video batch -- two
+#: controls each able to terminate a job they do not name. The one-slot shape is sound for the same
+#: reason the Raw Cutter's is: `_AUDIO_CUT_LOCK` admits one audio job at a time, so there is never
+#: more than one token to hold.
+#:
+#: The `CutterJob` CLASS is reused (`audio_batch_export` imports it), because a second cancellation
+#: vocabulary is exactly what a caller's broad `except Exception` must not have to know about.
+#:
+#: **[FORK] R15-B R2/F1: the slot now holds `(invocation_id, job)`, never a bare job.** V1 held the
+#: token alone, and a Cancel event that carried no identity at all was therefore a signal to
+#: *whatever was installed at the moment it landed*. Measured on the V1 tree, that was two separate
+#: defects rather than one theoretical hazard:
+#:
+#:   * a delayed Cancel belonging to a batch that had **already finished** cancelled the NEXT
+#:     batch -- reproduced as `job_b.cancelled == True` after batch A's own press;
+#:   * a **second browser session**, which had never started a batch, cancelled the owner's batch
+#:     and received the owner's panel HTML in its own page -- a cross-session stop *and* a readout
+#:     of another operator's source names and counts.
+#:
+#: The fix is the one this application already uses for renders (`_active_render_slot`): the id is
+#: minted per admitted batch, published into that page's own `gr.State`, and compared here. A
+#: session that never ran a batch holds `''` and matches nothing, so cross-session refusal is
+#: structural rather than a check that could be forgotten. The module-level value stays exactly
+#: `None` -- `tests/test_r15c_audio_review_consolidation.py` pins that literal.
+_AUDIO_JOB_LOCK = threading.Lock()
+_AUDIO_BATCH_JOB = None
+
+#: The running batch's last published panel facts, as **plain primitives**, guarded by the same
+#: lock as the token above.
+#:
+#: It exists for one measured reason. The batch reaches its terminal frame *faster than it emits
+#: another running frame*: a Cancel is observed inside `_run_cancellable`, which terminates the
+#: child and raises, and the loop then breaks straight to finalisation — so there is no yield in
+#: between for a `Cancelling` panel to ride on. Measured in the browser: a cancelled run went
+#: `running` → `cancelled` with **no** `cancelling` sample, 301 ms apart. A status the panel
+#: declares and never renders is exactly the decoration this panel exists to replace.
+#:
+#: So the **Cancel event publishes that frame itself**, which is what UX-RENDER-ACTIVITY R2/F2 did
+#: for the render panel and for the same reason. Carrying the job's own tokens and elapsed figures
+#: is the whole point: a zeroed panel would reset the browser's anchor and make a stop look like a
+#: job that had just started. Nothing live goes in here — no clock object, no job, no handle — only
+#: the integers and strings the last frame already rendered.
+#:
+#: **No annotation on purpose.** A MODULE-level annotation is evaluated at import time (PEP 526),
+#: unlike a local one, and `gui.py` imports `Dict` but not `Any` -- so `Dict[str, Any]` here is a
+#: `NameError` that stops the whole application from starting. It was written that way, every test
+#: passed, and the app refused to boot: the AST harness executes these statements against a
+#: synthesised namespace in which `Any` had been injected, so the one thing that could not work was
+#: the one thing the harness supplied for free. The same def-time trap `repeat_music`'s integer
+#: literal and `voice_overflow`'s string literal already record, in a third guise.
+#: `tests/test_audio_batch.py::test_every_name_gui_uses_at_module_level_is_actually_available_there`
+#: now fails on it instead of a launcher does.
+_AUDIO_BATCH_PANEL = {}
+
+
+def _install_audio_job(invocation_id, job) -> None:
+    """Publish the admitted batch's token under its invocation id, so Cancel can match it.
+
+    Only ever called by the generator that already holds `_AUDIO_CUT_LOCK`, so an "install" never
+    races another install -- but the slot's own lock is still what a concurrent Cancel read
+    synchronises against. Exactly the division `_install_active_render` makes for renders.
+    """
+    global _AUDIO_BATCH_JOB
+    with _AUDIO_JOB_LOCK:
+        _AUDIO_BATCH_JOB = (str(invocation_id), job)
+
+
+def _clear_audio_job(invocation_id) -> None:
+    """Drop the token **and the panel facts**, but ONLY if the slot still names this invocation.
+
+    Called from the batch's `finally`, before the mutex is released. The identity test is what
+    stops a stale finaliser -- an abandoned batch's delayed cleanup -- from clearing a NEWER
+    batch's slot; the check and the clear are one atomic step under the lock, the same property
+    `_clear_active_render` rests on.
+
+    **The panel goes out with the token, on the same guarded lines.** The two cannot then disagree
+    about which batch is live, which is what makes a Cancel pressed after the run answer "nothing
+    to cancel" instead of reviving a panel for a job that has finished. It also closes the
+    terminal-frame race in the direction that matters: the inner generator's `finally` runs before
+    the wrapper's terminal frame is composed, so by the time the real outcome is on screen there
+    are no facts left for a late Cancel to paint `Cancelling` over them with.
+    """
+    global _AUDIO_BATCH_JOB
+    with _AUDIO_JOB_LOCK:
+        if _AUDIO_BATCH_JOB is not None and _AUDIO_BATCH_JOB[0] == str(invocation_id):
+            _AUDIO_BATCH_JOB = None
+            _AUDIO_BATCH_PANEL.clear()
+
+
+def _publish_audio_panel(invocation_id, facts) -> None:
+    """Record the panel facts the last running frame rendered, so Cancel can reuse them.
+
+    Plain primitives only, copied in, and **written only when the job slot still names this exact
+    invocation**.
+
+    [FORK] R15-B R2/F1: that guard is the fix for a measured defect, not belt-and-braces. V1's
+    publication was unconditional, and `_on_audio_batch_run_ui` publishes a frame for *every*
+    invocation it drives -- including one the mutex **refused**. So a competing Start while a batch
+    was running did two things to the running batch's panel, both reproduced on the V1 tree:
+
+      1. its own `Discovering files` frame landed in the shared slot carrying a FRESH `job_token`
+         and `job_ms: 0`, so a Cancel in that window would have reset the browser's clock anchor
+         and made a seven-second-old job look like one that had just started -- the very failure
+         R2/F2 corrected for the render panel;
+      2. its terminal frame then **cleared the slot outright**, after which the owner's Cancel
+         could no longer render a `Cancelling` frame at all.
+
+    A refused request holds no invocation id (it never reached admission), so it matches nothing
+    and both writes are now no-ops. The owner's facts survive its refusal untouched.
+    """
+    if not invocation_id:
+        return
+    with _AUDIO_JOB_LOCK:
+        slot = _AUDIO_BATCH_JOB
+        if slot is None or slot[0] != str(invocation_id):
+            return
+        _AUDIO_BATCH_PANEL.clear()
+        if facts:
+            _AUDIO_BATCH_PANEL.update(dict(facts))
+            # The owning invocation rides WITH the facts rather than in a fourth module-level name,
+            # the same way `_job_started` and `_phase_started` already do: `_audio_panel_facts`
+            # pops it, so nothing private ever reaches `AudioBatchActivityState(**facts)`.
+            _AUDIO_BATCH_PANEL['_invocation'] = str(invocation_id)
+
+
+def _audio_panel_facts(invocation_id) -> dict:
+    """A copy of those facts, or `{}` unless they belong to this exact invocation.
+
+    `{}` covers every case a Cancel must not publish a panel for: no batch running, a batch that
+    has already finalised (the facts went out with the token), a batch that has not emitted its
+    first frame yet, and a batch belonging to somebody else.
+    """
+    if not invocation_id:
+        return {}
+    with _AUDIO_JOB_LOCK:
+        if _AUDIO_BATCH_PANEL.get('_invocation') != str(invocation_id):
+            return {}
+        facts = dict(_AUDIO_BATCH_PANEL)
+    facts.pop('_invocation', None)
+    return facts
+
+
+def _audio_busy_message() -> str:
+    """Why an audio job was refused. One sentence, and it names the real reason.
+
+    The Audio Cutter has exactly one mutex and exactly two things that can hold it, so unlike
+    `_busy_message()` there is nothing to attribute: if the lock is held, another Audio Cutter job
+    holds it.
+    """
+    return AUDIO_BATCH_BUSY_MESSAGE
+
+
+def _audio_batch_buttons(*, count: bool, start: bool, cancel: bool):
+    """The three batch controls, as one honest set.
+
+    Returned together on every path on purpose -- setting them one at a time is how a surface ends up
+    with Cancel still lit after a job finished. They are a **convenience for the operator, never a
+    safety gate**: admission is `_AUDIO_CUT_LOCK` and it is enforced server-side regardless of what
+    any widget looks like, which is what makes a second browser session's click refuse rather than
+    run.
+
+    The **Single File controls are deliberately not written here.** Doing so would make a batch event
+    an authority over a widget in the other mode, and they already have the accurate answer: the
+    shared mutex refuses them in words. That is the same trade UX-RENDER-ACTIVITY made for the two
+    Raw Cutter buttons, for the same reason.
+    """
+    return (gr.update(interactive=bool(count)),
+            gr.update(interactive=bool(start)),
+            gr.update(interactive=bool(cancel)))
+
+
+def _audio_batch_activity(clock, phase, *, key=None, invocation='', **facts) -> str:
+    """A RUNNING frame: declare the phase that is about to execute, then render it.
+
+    The reading is `time.perf_counter()` -- monotonic, so a system clock adjustment mid-job cannot
+    make an elapsed figure jump or go backwards, and the browser needs no wall-clock agreement with
+    the server because what crosses the wire is an elapsed *duration*, never an instant. One reading
+    serves both the phase change and the render, so the two cannot disagree by a scheduling hiccup.
+
+    Called immediately BEFORE each blocking step, which is what makes the phase on screen the phase
+    actually running rather than the one that just finished.
+    """
+    now = time.perf_counter()
+    clock.enter(phase, now, key)
+    state = fork_audio_activity.snapshot(clock, now, **facts)
+    # Published so the Cancel event can reuse this job's OWN tokens and elapsed figures. See
+    # `_AUDIO_BATCH_PANEL` for why a `Cancelling` frame has to come from there rather than from the
+    # loop, which reaches its terminal frame without yielding another running one.
+    #
+    # The two START READINGS ride along, and that is a correction the browser measured: a frame is
+    # published only at a phase or clip boundary, so by the time a Cancel lands the last frame's
+    # `job_ms` can be seconds old -- a `Cancelling` panel reading `00:00` seven seconds into a run
+    # was what the first measurement showed. Storing the readings lets the Cancel recompute both
+    # figures at press time, from the same monotonic source, with no clock object held anywhere.
+    #
+    # [FORK] R15-B R2/F1: scoped to the OWNING invocation. `invocation` is `''` for a request the
+    # mutex refused -- which still drives this renderer, because the wrapper publishes a frame for
+    # every invocation it drives -- and an empty id matches nothing, so a refused press can no
+    # longer overwrite the running batch's facts with its own zeroed clock.
+    _publish_audio_panel(invocation,
+                         dict(fork_audio_activity.panel_facts(state),
+                              _job_started=now - state.job_ms / 1000.0,
+                              _phase_started=now - state.phase_ms / 1000.0))
+    return fork_audio_activity.activity_html(state)
+
+
+def _audio_batch_activity_final(clock, phase, status, invocation='', **facts) -> str:
+    """A TERMINAL frame: both timers freeze where the work actually left them.
+
+    `data-running="0"`, so the browser writes these figures verbatim and stops advancing them. The
+    phase timer is deliberately NOT restarted on the terminal label: what an operator wants from a
+    finished job is how long its last real phase took, and a `Completed` phase that has been running
+    for zero seconds says nothing at all.
+    """
+    # The run is over, so the Cancel event must have nothing left to publish: a press afterwards
+    # answers `gr.skip()` rather than reviving a panel for a job that has finished.
+    #
+    # [FORK] R15-B R2/F1: identity-scoped, and now **belt-and-braces rather than the mechanism**.
+    # The clearing that matters happens in `_clear_audio_job`, which the inner generator's
+    # `finally` has already run by the time this frame is composed -- so on the ordinary path the
+    # slot is empty and this call is a no-op. It is kept because it costs nothing and because a
+    # refused invocation's `''` makes it a no-op too, where V1's unconditional `{}` was exactly
+    # how a refused competing Start wiped the running batch's facts.
+    _publish_audio_panel(invocation, {})
+    return fork_audio_activity.activity_html(
+        fork_audio_activity.snapshot(clock, time.perf_counter(), status=status, running=False,
+                                     phase=phase, **facts))
+
+
+#: [FORK] Digital-Union (R15-B): the batch's terminal class as the activity panel's own
+#: (phase, status) pair. Keyed by `audio_batch`'s `TERMINAL_*` vocabulary -- the same pure classifier
+#: the headline, the manifest, the handoff and the notification use -- so all five are renderings of
+#: one fact rather than five opinions. A missing key is a run that never started and is handled at
+#: the call site, not defaulted to here. A test asserts this table **partitions**
+#: `audio_batch.TERMINAL_STATUSES`, measured by calling the classifier rather than by listing names.
+_AUDIO_BATCH_ACTIVITY = {
+    fork_audio_batch.TERMINAL_FAILED:
+        (fork_audio_activity.PHASE_FAILED, fork_audio_activity.STATUS_FAILED),
+    # PARTIAL rather than FAILED, and no new phase vocabulary: the run stopped part-way having done
+    # real work, which is what PHASE_PARTIAL already means.
+    fork_audio_batch.TERMINAL_STORAGE_FULL:
+        (fork_audio_activity.PHASE_PARTIAL, fork_audio_activity.STATUS_FAILED),
+    fork_audio_batch.TERMINAL_CANCELLED:
+        (fork_audio_activity.PHASE_CANCELLED, fork_audio_activity.STATUS_CANCELLED),
+    fork_audio_batch.TERMINAL_COMPLETED_WITH_FAILURES:
+        (fork_audio_activity.PHASE_PARTIAL, fork_audio_activity.STATUS_PARTIAL),
+    fork_audio_batch.TERMINAL_COMPLETED:
+        (fork_audio_activity.PHASE_COMPLETED, fork_audio_activity.STATUS_COMPLETED),
+}
+
+#: [FORK] Digital-Union (R15-B): the batch's terminal class as the handoff's own outcome vocabulary,
+#: keyed by the SAME classifier -- so the review prompt is a fourth rendering of one classification
+#: rather than a fourth opinion, and never read off the status text.
+#:
+#: `TERMINAL_FAILED` and `TERMINAL_STORAGE_FULL` both map to `partial`, which is the honest word: the
+#: batch did not finish, and whatever clips reached disk before it stopped are still worth reviewing.
+#: A full drive is a reason to stop writing, never a reason to withhold clips the operator already
+#: has. A missing key is a run that never started; it resolves to no outcome at the call site and
+#: therefore to no handoff, which `cut_handoff.build` refuses.
+_AUDIO_BATCH_HANDOFF = {
+    fork_audio_batch.TERMINAL_FAILED: fork_handoff.OUTCOME_PARTIAL,
+    fork_audio_batch.TERMINAL_STORAGE_FULL: fork_handoff.OUTCOME_PARTIAL,
+    fork_audio_batch.TERMINAL_CANCELLED: fork_handoff.OUTCOME_CANCELLED,
+    fork_audio_batch.TERMINAL_COMPLETED_WITH_FAILURES: fork_handoff.OUTCOME_PARTIAL,
+    fork_audio_batch.TERMINAL_COMPLETED: fork_handoff.OUTCOME_COMPLETED,
+}
+
+
+def _on_audio_mode_change(mode):
+    """Show one mode's controls and read-outs. **Discards nothing.**
+
+    The accepted scope is explicit: *"Switching modes must not unnecessarily discard the existing
+    single-file selection or cutting settings."* So this writes **visibility only** -- it is not an
+    output of the source box, the folder box, any of the six cutting controls, the plan table, the
+    report or any `gr.State`. An operator who switches to Folder Batch, changes their mind and
+    switches back finds their file and their settings exactly as they left them, because nothing here
+    could have touched them.
+
+    No `gr.Accordion` is used, deliberately: `tests/test_audio_cutter.py` asserts this tab hides
+    none of its controls behind one, and a mode radio with two visibility groups is the shape the Raw
+    Cutter already uses.
+    """
+    batch = str(mode or '') == AUDIO_MODE_BATCH
+    return (
+        gr.update(visible=not batch),   # audio_single_inputs
+        gr.update(visible=batch),       # audio_batch_inputs
+        gr.update(visible=not batch),   # audio_single_actions
+        gr.update(visible=batch),       # audio_batch_actions
+        gr.update(visible=not batch),   # audio_single_readouts
+        gr.update(visible=batch),       # audio_batch_readouts
+    )
+
+
+def _on_audio_batch_count(input_folder, recursive) -> str:
+    """The optional read-only file count. Reads the directory listing and nothing else.
+
+    **No mutex**, for the same reason `_on_cut_batch_count` needs none: this is a metadata-only walk
+    with `detect_duplicates=False`, so it opens no media, starts no FFmpeg child and competes with
+    nothing for the drive.
+
+    It deliberately does **not** probe for audio. Whether a given MP4 has an audio track is only
+    knowable by opening it, and probing a folder of hour-long videos to produce a count would cost
+    minutes for a number. The count therefore includes files that will later be skipped, and
+    `discovery_text` says so in those words rather than leaving the operator to discover the gap when
+    the batch report disagrees with the count.
+    """
+    import audio_batch_export as audio_export
+
+    found = audio_export.discover_batch_sources(input_folder, recursive)
+    if not found.ok:
+        return f"❌ {found.error}"
+    return fork_audio_batch.discovery_text(len(found.paths), found.root, bool(recursive),
+                                           found.rejected_count)
+
+
+def _on_audio_batch_run(input_folder, recursive, output_folder, threshold, min_silence, pad,
+                        min_clip, fmt, fade_edges, sink=None):
+    """Start Folder Batch. A generator, so the current source and phase stay visible for a long job.
+
+    Yields `(live_status, final_summary)`. The summary stays empty until the end, so the operator is
+    never shown a half-built report as if it were the result.
+
+    **[FORK] R15-B R2/F2: ADMISSION IS FIRST, and every validation happens INSIDE the mutex.**
+
+    V1 ran the whole preflight before acquiring the lock, on the argument that a refused batch
+    should hold nothing. The argument was right about the goal and wrong about the cost: that
+    preflight contains an `-encoders` child, two `realpath` resolutions and a **full recursive
+    folder scan**, which on a real library is minutes of work. A competing Start whose scan began
+    during an active job and finished after that job released the lock therefore *acquired it* and
+    ran as a delayed second job -- reproduced on the V1 tree, which admitted it, created a batch
+    directory and published three clips where the press should have been refused outright.
+
+    So the non-blocking `acquire` is now the first thing that happens, and the validation order
+    below is otherwise unchanged: the MP3 encoder check once for the whole run, then the two roots
+    resolved and checked for nesting, then discovery, then the measured capacity floor. A batch
+    refused by any of them still creates no directory and still announces nothing -- it now also
+    holds the mutex for the few milliseconds that takes, and releases it from the `finally` on
+    every one of those paths.
+
+    The job token is installed **after** the preflight, exactly as in V1: during discovery there is
+    no child to terminate, so a Cancel pressed then is truthfully told nothing is running. What is
+    new is that the token is installed under a minted invocation id, which is what lets a Cancel
+    name the batch it belongs to (see `_AUDIO_BATCH_JOB`).
+
+    `sink` is an OPTIONAL output-only dict for the presentation wrapper. It defaults to a throwaway,
+    so this function stays callable with its nine arguments alone -- which is what lets the test
+    harness drive the real body. Nothing in the batch's behaviour reads it; it is written, never
+    consulted.
+    """
+    import audio_batch_export as audio_export
+
+    sink = {} if sink is None else sink
+
+    resolved = _audio_settings(threshold, min_silence, pad, min_clip, fmt, fade_edges)
+    settings = fork_audio_batch.BatchSettings(
+        threshold_db=resolved['threshold_db'], min_silence=resolved['min_silence'],
+        pad=resolved['pad'], min_clip=resolved['min_clip'], fmt=resolved['format'],
+        fade_edges=resolved['fade_edges'], recursive=bool(recursive))
+
+    # ADMISSION FIRST (R15-B R2/F2). Nothing above this line touches a disk or starts a process:
+    # `_audio_settings` and `BatchSettings` are pure widget resolution. Everything below it does,
+    # which is exactly why it may not run ahead of the one admission authority.
+    if not _AUDIO_CUT_LOCK.acquire(blocking=False):
+        yield _audio_busy_message(), ''
+        return
+
+    # The preflight runs under the mutex, and the mutex is released again on every one of its
+    # refusal paths -- including the abandoned-stream path, where `GeneratorExit` unwinds through
+    # this same `finally`. `validated` flips only on the path that goes on to do real work, which
+    # is the one path that must NOT release here: from there the batch's own `try/finally` below
+    # owns the mutex until the work and its children have genuinely finished.
+    #
+    # Two scopes rather than one, deliberately: the batch body keeps its original `try/finally`
+    # untouched, so moving admission did not re-indent, re-order or otherwise disturb the loop,
+    # the storage clauses, the cancellation clauses or the single finalisation.
+    #
+    # `invocation_id` is bound to `''` BEFORE the `try`, so the `finally` can name it on a path
+    # that failed before the token was minted. An empty id matches nothing, which is what makes
+    # the cleanup call there safe rather than conditional on a second flag.
+    validated = False
+    invocation_id = ''
     try:
-        os.makedirs(run_directory, exist_ok=False)
-    except OSError as failure:
-        # [FORK] R17-A: after the analysis, so the same reasoning applies.
-        _notify_audio_cut(request, failed_outright=True)
-        return (f"❌ Could not create the output folder:\n{run_directory}\n{failure}",
-                rows, *blank)
+        # Asked ONCE for the whole batch rather than per source, which is the only sensible place
+        # for it: a missing `libmp3lame` would otherwise be discovered as every clip of every
+        # source failing with an FFmpeg error the operator has no way to read. The single cut asks
+        # the same question through the same helper.
+        mp3_problem = _audio_mp3_problem(settings.fmt)
+        if mp3_problem:
+            yield f"❌ Nothing was written — {mp3_problem}", ''
+            return
 
-    ffmpeg, _ = _audio_tools()
-    written, failures = {}, []
-    for segment in segments:
-        name = fork_audio.clip_filename(stem, segment.index, settings['format'])
-        destination = os.path.join(run_directory, name)
-        code, log = fork_audio.run_media_command(
-            fork_audio.build_extract_command(ffmpeg, info.path, segment, destination,
-                                             settings['format'],
-                                             fade_edges=settings['fade_edges']),
-            timeout=fork_audio.EXTRACT_TIMEOUT_SECONDS)
-        if code == 0 and os.path.isfile(destination):
-            written[segment.index] = name
+        source_root, output_root, error = audio_export.resolve_batch_roots(input_folder,
+                                                                           output_folder)
+        if error:
+            yield f"❌ {error}", ''
+            return
+
+        found = audio_export.discover_batch_sources(source_root, recursive)
+        if not found.ok:
+            yield f"❌ {found.error}", ''
+            return
+        if not found.paths:
+            yield fork_audio_batch.discovery_text(0, found.root, bool(recursive)), ''
+            return
+
+        # The input list is FROZEN here, before anything is written: the manifest, the output
+        # layout, the progress counter and the identity comparison all refer to this exact ordered
+        # tuple.
+        sources = found.paths
+        frozen_identities = found.identities
+        total = len(sources)
+
+        # The capacity preflight. It sits at the end of the validation block -- after the roots are
+        # resolved and the list is frozen -- so a refused batch creates nothing and, unlike a check
+        # placed after `prepare_batch_directory`, leaves no empty batch folder behind to be
+        # mistaken for an attempted run.
+        #
+        # `output_root` is already `realpath`-resolved, so the volume measured is the one the clips
+        # will really land on even when the output folder is a junction. No source has been probed
+        # yet, so there is no duration to estimate from: this is the measured floor check alone,
+        # which is the only one that can honestly refuse before any audio has been looked at.
+        capacity = audio_export.capacity_for_export(output_root)
+        if not capacity.ok:
+            yield f"❌ {capacity.refusal}", ''
+            return
+        # Admitted, validated, and about to do real work: mint this batch's identity and publish
+        # its token. `uuid4` for the same reason the render's `invocation_id` uses it -- it has to
+        # be unique against every batch this process ever runs, not merely against the current one,
+        # because the whole point is that a Cancel minted for a FINISHED batch must fail to match.
+        invocation_id = str(uuid.uuid4())
+        job = audio_export.CutterJob()
+        _install_audio_job(invocation_id, job)
+        # Published for the wrapper, which threads it into every panel publication and into this
+        # page's own `gr.State` so Cancel Batch can name the batch it belongs to. Written BEFORE
+        # the first frame is yielded, so no frame the wrapper renders is ever missing its owner.
+        sink['invocation'] = invocation_id
+
+        clock_started = time.perf_counter()
+        started_at = datetime.datetime.now()
+        layout = fork_audio_batch.plan_item_directories(sources, found.root)
+        ffmpeg, ffprobe = _audio_tools()
+        # LAST, deliberately. Everything above can still raise -- `plan_item_directories` on a
+        # pathological name, `_audio_tools` when FFmpeg is missing -- and until this flag is set the
+        # `finally` below hands the mutex and the token back. V1 had the same gap between its
+        # `_install_audio_job` and its `try`, where a raise there stranded the mutex and locked the
+        # operator out of both Audio Cutter modes until a restart; moving admission earlier is the
+        # edit that gets to close it, so it does.
+        validated = True
+    finally:
+        if not validated:
+            # `_clear_audio_job` is identity-scoped, so this is a no-op when the token was never
+            # installed (`invocation_id` is still `''`, which matches nothing) and an exact
+            # unregistration when it was. The mutex release stays last.
+            _clear_audio_job(invocation_id)
+            _AUDIO_CUT_LOCK.release()
+
+    items: List[Any] = []
+    batch_directory = ''
+    cancelled = False
+    finalised = False
+    # The run-level storage stop, and the one checkpoint switch. `storage_full` is what reaches
+    # `terminal_status`, so the headline, the manifest, the activity panel, the handoff record and the
+    # notification are all five keyed off this single fact rather than off five readings of a message.
+    # `checkpointing` is turned off for good by the first checkpoint failure: a full volume does not
+    # empty itself while a batch waits, and one failed write per remaining source is the unbounded
+    # retry R4-D forbids.
+    #
+    # The stop is carried as STRUCTURE, not as a rendered sentence (R4-D R2 F2/F3): each site records
+    # three facts -- it happened, how much was free, what the OS or FFmpeg said -- and
+    # `storage_report()` renders them ONCE, after every outcome is in `items`.
+    storage_full = False
+    storage_free = None
+    storage_evidence = ''
+    storage_stop_requested = False
+    checkpointing = True
+
+    def storage_report():
+        """The operator-facing storage stop, composed from RECORDED outcomes.
+
+        `summarise(items, total).clips_written` is the sum of every source's `clips_written` -- the
+        same fold the manifest totals, the summary text, the handoff and the notification all read,
+        so this is not a second counter authority but the existing one asked one more question.
+
+        Rendered lazily, at each terminal site, so it cannot be composed before the records exist.
+        That ordering IS the R4-D R2 F3 finding, not an incidental detail of it: composing it at the
+        raise site means the only count in scope is the CURRENT source's -- zero in exactly the case
+        that matters -- so a batch whose first source wrote 40 clips and whose second filled the
+        drive would print "0 clip(s) were finished before it stopped" above a table listing all 40.
+        """
+        if not storage_full:
+            return ''
+        return fork_disk.exhaustion_text(
+            storage_free,
+            clips_written=fork_audio_batch.summarise(items, total).clips_written,
+            detail=storage_evidence)
+
+    def note_storage_stop(exc):
+        """Record the three facts a storage stop carries. Renders nothing.
+
+        Idempotent in the way that matters -- the FIRST stop keeps its measurement, because that is
+        the one that describes the moment the run actually stopped, and a later re-measurement on a
+        volume another process may meanwhile have freed would overwrite the evidence with a number
+        that contradicts the stop itself.
+        """
+        nonlocal storage_full, storage_free, storage_evidence
+        if storage_full:
+            return
+        storage_full = True
+        storage_free = getattr(exc, 'free_bytes', None)
+        storage_evidence = getattr(exc, 'detail', '')
+
+    def publish(**extra):
+        """Write the sink from RECORDED outcomes, never from a position counter.
+
+        Every count here comes from one `summarise` fold, which is what makes the bar, the activity
+        panel, the report, the manifest, the handoff and the notification six renderings of one
+        answer. It is called wherever `items` changes AND at finalisation -- the latter because the
+        final source has no further `progress(...)` call to carry it, which is the measured
+        P19-R4 F-1 off-by-one that made a fully successful batch report `n - 1` of `n`.
+
+        `not_attempted` is deliberately NOT published: before the backfill it would read zero, so the
+        wrapper derives it from `total` less `attempted` instead of from a value that is true only
+        sometimes.
+        """
+        totals = fork_audio_batch.summarise(items, total)
+        sink.update(finished=totals.attempted, completed=totals.completed,
+                    clips=totals.clips_written, failed=totals.failed,
+                    cancelled=totals.cancelled, no_clips=totals.no_clips,
+                    skipped=totals.skipped, partial=totals.partial,
+                    **extra)
+
+    def finalise(is_cancelled, fatal=''):
+        """The ONE terminal finalisation. Backfill, then write the manifest.
+
+        Every terminal path calls exactly this -- normal end, cancellation, a full drive and the
+        unexpected error -- which is what keeps the record's own contract (one entry per DISCOVERED
+        source) true on every path rather than only the happy one.
+
+        Idempotent by construction: the backfill range is empty once every source has a record, so a
+        second call adds nothing and can never duplicate one. Returns the manifest error string
+        (`''` means saved) so the caller can **report** the write instead of predicting it.
+
+        **It never raises.** A failure here must not skip the caller's `finally`, which is where the
+        job token is cleared and the mutex released -- stranding that mutex would lock the operator
+        out of both Audio Cutter modes until the app was restarted.
+        """
+        nonlocal finalised
+        finalised = True
+        # The terminal CLASS, published structurally at the one place that already knows it. The
+        # wrapper reads this instead of inspecting the status text: prose is not a contract, and a
+        # reworded message would silently change the UI's verdict.
+        #
+        # A run that never obtained an output directory never started, and is published with NO
+        # terminal class at all -- which lands on the honest "Batch did not run" panel. A CONFIRMED
+        # storage stop is the one exception, for the R4-D R2 F2 reason: its cause is known, measured
+        # and already in the status line and the summary, so letting the panel and the notification
+        # fall back to "did not run" would leave them silent about the one fact that matters. The
+        # handoff needs no special case -- `sink['directory']` is still absent, and
+        # `cut_handoff.build('')` answers `None`.
+        started = bool(batch_directory) or storage_full
+        if started:
+            sink['terminal'] = fork_audio_batch.terminal_status(
+                items, total, is_cancelled, fatal_error=fatal, storage_full=storage_full)
+            # The batch's OWN output directory, published where it is already known. The wrapper
+            # needs the exact directory and must never reconstruct it from the output-root widget or
+            # from a timestamp -- that reconstruction is precisely what the handoff record removes.
+            sink['directory'] = batch_directory
+            publish(total=total, phase=fork_audio_batch.PHASE_MANIFEST)
         else:
-            detail = (log or '').strip().splitlines()
-            failures.append(f"clip {segment.index}: {detail[-1] if detail else 'failed'}")
+            sink.pop('terminal', None)
+            # And no directory either. A batch refused before it obtained one has nothing to review,
+            # and leaving a stale key here is how a previous batch's folder would be offered as this
+            # one's result.
+            sink.pop('directory', None)
+            publish()
+        try:
+            # Only sources never opened at all become `not_attempted`; anything the loop touched has
+            # already recorded itself, including on the fatal path.
+            for index in range(len(items) + 1, total + 1):
+                items.append(fork_audio_batch.BatchItem(
+                    index=index, source_path=sources[index - 1],
+                    relative_parts=layout[index - 1],
+                    outcome=fork_audio_batch.OUTCOME_NOT_ATTEMPTED))
+            if not batch_directory:
+                return ''
+            sink['manifest_error'] = audio_export.write_batch_manifest(
+                batch_directory,
+                fork_audio_batch.manifest_payload(
+                    items, total, settings, batch_directory, found.root,
+                    started_at.isoformat(timespec='seconds'),
+                    datetime.datetime.now().isoformat(timespec='seconds'),
+                    time.perf_counter() - clock_started, is_cancelled, fatal_error=fatal,
+                    storage_full=storage_full))
+            # The checkpoint existed so a run that never reached this write would still have a
+            # record. This write reaching disk is exactly the condition that makes it redundant --
+            # and a FAILED write is exactly the condition that makes it the only record there is, so
+            # it is KEPT on that path. Removing our own superseded file, never anything else.
+            if not sink['manifest_error']:
+                audio_export.discard_batch_checkpoint(batch_directory)
+            return sink['manifest_error']
+        except Exception as exc:                      # noqa: BLE001 - see the docstring
+            import traceback
+            traceback.print_exc()
+            sink['manifest_error'] = (
+                f"the batch record could not be built: {type(exc).__name__}: {exc}")
+            return sink['manifest_error']
 
-    encoding = fork_audio.encoding_record(settings['format'])
-    manifest = fork_audio.manifest_payload(info, segments, settings, written, encoding)
-    manifest_note = ''
     try:
-        with open(os.path.join(run_directory, fork_audio.MANIFEST_NAME), 'w',
-                  encoding='utf-8') as handle:
-            json.dump(manifest, handle, indent=2)
-    except OSError as failure:
-        manifest_note = f"\n⚠️  The manifest could not be written: {failure}"
+        batch_directory, error = audio_export.prepare_batch_directory(
+            output_root, started_at.strftime('%Y%m%d_%H%M%S'))
+        if error:
+            yield f"❌ {error}", ''
+            return
 
-    lines = [f"✅ Wrote {len(written)} of {len(segments)} clip(s).",
-             f"Output folder:\n{run_directory}", '',
-             _audio_format_line(settings)]
-    # [FORK] R8 Phase 9: the EFFECTIVE fade length, which the task asked to be shown and which
-    # differs from the setting whenever a clip had less padding than was requested.
-    fade_line = _audio_fade_line(settings, segments)
-    if fade_line:
-        lines.append(fade_line)
-    lines += [f"A machine-readable record is in {fork_audio.MANIFEST_NAME}.",
-              "Your source file was not modified."]
-    if failures:
-        lines += ['', "Not written:"] + [f"  • {line}" for line in failures]
+        yield (f"🚀 Batch starting: {total} file(s) from\n{found.root}\n\n"
+               f"Output: {batch_directory}\n"
+               f"Settings: {settings.describe()}"), ''
 
-    # [FORK] Digital-Union (R15-C): the finished run's own handoff record, and the one line that
-    # offers it. `clips=len(written)` is the count that actually reached disk, which is what makes
-    # `build` refuse an empty export -- passing `len(segments)` would be the planned count and
-    # would defeat the only gate this record has. The outcome is read off the failure list rather
-    # than assumed: a cut with some clips missing must not be described as clean. There is no
-    # CANCELLED case because the Audio Cutter has no Cancel.
+        for position, source_path in enumerate(sources, start=1):
+            if job.cancelled:
+                cancelled = True
+                break
+            # STOP SCHEDULING, for a storage stop confirmed somewhere that could not break the loop
+            # itself -- today that is the checkpoint write inside `record`. Checked here, at the top,
+            # because here is provably before this source is probed, its silence detected, its plan
+            # built, its folder created or any FFmpeg process started.
+            if storage_stop_requested:
+                break
+            parts = layout[position - 1]
+            basename = os.path.basename(source_path)
+            file_clock = time.perf_counter()
+            recorded = False
+            clip_counts = {'done': None, 'total': None}
+
+            def progress(phase, **extra):
+                publish(position=position, total=total, name=basename, phase=phase,
+                        clip_done=clip_counts['done'], clip_total=clip_counts['total'], **extra)
+                return fork_audio_batch.progress_text(position, total, basename, phase, items,
+                                                      batch_directory)
+
+            def record(outcome, **extra):
+                nonlocal recorded, checkpointing, storage_stop_requested
+                items.append(fork_audio_batch.BatchItem(
+                    index=position, source_path=source_path, relative_parts=parts,
+                    outcome=outcome, seconds=round(time.perf_counter() - file_clock, 3), **extra))
+                recorded = True
+                publish()
+                # The bounded per-source checkpoint, at the one moment worth writing one: a source
+                # has just finished and its outcome is known, which is precisely the state the final
+                # write would otherwise be the only record of. It is here rather than at the end of
+                # the loop body because the body `continue`s from several places and every one of
+                # them goes through `record` first.
+                #
+                # Reuses the EXISTING payload builder with `in_progress=True`; no second coordinator,
+                # no second schema, no second set of totals. The cadence is the pure
+                # `should_checkpoint`, so a 6,000-source batch pays at most CHECKPOINT_MAX_WRITES
+                # serialisations rather than 6,000, and the LAST source deliberately gets none
+                # because finalisation follows it immediately with the same information.
+                if not checkpointing or not batch_directory:
+                    return
+                if not fork_audio_batch.should_checkpoint(position, total):
+                    return
+                # The two outcomes are NOT the same. A confirmed full volume raises, and that is a
+                # statement about the RUN: a batch directory that cannot absorb a few KiB of JSON
+                # cannot absorb the next source's clips either, so scheduling stops. Any other
+                # failure returns a string and is a statement about THIS WRITE only -- a permission,
+                # a serialisation fault, a vanished directory -- and must leave the batch cutting.
+                #
+                # Caught here rather than allowed to propagate: `record` is also called from inside
+                # the loop's own `except` clauses, where an escaping exception would either re-report
+                # a stop already being reported or discard the fatal error that clause exists to
+                # re-raise. So `record` stays total, and the loop is asked to stop by a flag it
+                # checks where stopping is safe.
+                try:
+                    failed = audio_export.write_batch_checkpoint(
+                        batch_directory,
+                        fork_audio_batch.manifest_payload(
+                            items, total, settings, batch_directory, found.root,
+                            started_at.isoformat(timespec='seconds'), '',
+                            time.perf_counter() - clock_started, False, in_progress=True))
+                except audio_export.StorageExhausted as exc:
+                    checkpointing = False
+                    note_storage_stop(exc)
+                    storage_stop_requested = True
+                    return
+                if failed:
+                    checkpointing = False
+
+            # A source the loop has OPENED always leaves a record, even when the fault is one nothing
+            # here anticipated. Without this the record would simply never be appended, the backfill
+            # would label the file `not_attempted`, and clips already on disk would be reported as
+            # never produced. `CutterCancelled` is deliberately NOT caught here -- it is an ordinary
+            # `Exception`, it is already handled at the safe boundaries below, and swallowing it
+            # would turn a Stop into a crash.
+            try:
+                yield progress(fork_audio_batch.PHASE_PROBE), ''
+                probe = audio_export.probe_source(ffprobe, source_path)
+                # The identity comparison. `frozen_identities` is what discovery saw; the probe just
+                # re-read the same two numbers. A difference is recorded as a NOTE, not a refusal:
+                # the clips are of the file's current content, the manifest stores the identity
+                # actually observed, and refusing to cut a file because somebody touched it is not a
+                # service to anyone.
+                frozen = (frozen_identities[position - 1]
+                          if position - 1 < len(frozen_identities) else None)
+                changed = bool(frozen is not None and probe.path
+                               and (int(probe.size), int(probe.mtime_ns)) != tuple(frozen))
+                identity = {'source_size': probe.size, 'source_mtime_ns': probe.mtime_ns,
+                            'source_changed': changed}
+
+                if probe.no_audio:
+                    # SKIPPED, with the reason stated. Not a failure of anything: a silent screen
+                    # recording is a perfectly good file with nothing in it to cut, and reporting it
+                    # as unreadable would send the operator looking for a track that is not there.
+                    record(fork_audio_batch.OUTCOME_NO_AUDIO,
+                           error="FFprobe found no audio stream in this file.", **identity)
+                    continue
+                if not probe.ok:
+                    record(fork_audio_batch.OUTCOME_UNREADABLE, error=probe.error, **identity)
+                    continue
+                source = probe.source
+                identity['source_duration'] = source.duration
+                identity['source_codec'] = source.codec
+                identity['source_sample_rate'] = source.sample_rate
+                identity['source_channels'] = source.channels
+
+                yield progress(fork_audio_batch.PHASE_DETECT), ''
+                try:
+                    detected = audio_export.detect_silence(ffmpeg, source, resolved, job=job)
+                except audio_export.CutterCancelled:
+                    cancelled = True
+                    record(fork_audio_batch.OUTCOME_CANCELLED, **identity)
+                    break
+
+                yield progress(fork_audio_batch.PHASE_PLAN), ''
+                segments = fork_audio.plan_segments(source.duration, detected.silences,
+                                                    resolved['pad'], resolved['min_clip'])
+                identity['silences_found'] = len(detected.silences)
+                # ONE rule for "did detection fail?", shared with the single cut. See
+                # `audio_batch.detection_failed` for why each clause of it is load-bearing.
+                if fork_audio_batch.detection_failed(detected.returncode, detected.silences,
+                                                     segments):
+                    record(fork_audio_batch.OUTCOME_DETECT_FAILED,
+                           error=detected.error or "Silence detection failed.", **identity)
+                    continue
+                if not segments:
+                    # A truthful answer about this recording, not a failure: nothing in it qualifies
+                    # at these settings. No folder is created for it.
+                    record(fork_audio_batch.OUTCOME_NO_CLIPS, **identity)
+                    continue
+
+                item_directory, error = audio_export.prepare_item_directory(batch_directory, parts)
+                if error:
+                    record(fork_audio_batch.OUTCOME_EXPORT_FAILED,
+                           clips_planned=len(segments), error=error, **identity)
+                    continue
+
+                clip_counts['done'], clip_counts['total'] = 0, len(segments)
+                yield progress(fork_audio_batch.PHASE_EXPORT), ''
+                stem = fork_audio.safe_stem(source.path)
+                tally = audio_export.ExportTally()
+                stopped = False
+                storage_stop = False
+                fatal_export = None
+                try:
+                    for done, _attempted, planned in audio_export.export_clips(
+                            ffmpeg=ffmpeg, ffprobe=ffprobe, source=source, segments=segments,
+                            run_directory=item_directory, settings=resolved, stem=stem,
+                            tally=tally, job=job,
+                            sample_rate=settings.sample_rate,
+                            mp3_bitrate_kbps=settings.mp3_bitrate_kbps):
+                        clip_counts['done'], clip_counts['total'] = done, planned
+                        yield progress(fork_audio_batch.PHASE_EXPORT), ''
+                except audio_export.CutterCancelled:
+                    # `tally` is the truth on this path: the exception discards everything the
+                    # generator would have returned, so the caller's own tally is the only record of
+                    # what reached disk.
+                    stopped = True
+                    cancelled = True
+                except audio_export.StorageExhausted as exc:
+                    # Named BEFORE the generic clause for the same reason `CutterCancelled` is -- it
+                    # is an ordinary `Exception`, and a generic clause first would classify a
+                    # correctly handled full drive as `unexpected_error` and headline the run
+                    # "stopped on an unexpected error". The tool did not break.
+                    storage_stop = True
+                    note_storage_stop(exc)
+                except Exception as exc:                  # noqa: BLE001 - re-raised below
+                    # `tally` is the truth here for exactly the same reason, and an unexpected fault
+                    # is when it matters most: the clips it names are already validated and already
+                    # published. Classified from that evidence below, recorded, and only THEN
+                    # re-raised, so the batch still stops and the error still reaches the operator.
+                    fatal_export = exc
+
+                good = tally.published
+                if stopped:
+                    outcome = fork_audio_batch.OUTCOME_CANCELLED
+                elif len(good) == len(segments):
+                    outcome = fork_audio_batch.OUTCOME_COMPLETED
+                elif storage_stop:
+                    # Mark the current source PARTIAL if any validated clips were published, and the
+                    # distinct storage outcome only when none were. BELOW the complete check on
+                    # purpose: a source whose every planned clip reached disk is complete whatever
+                    # stopped the batch afterwards.
+                    outcome = (fork_audio_batch.OUTCOME_PARTIAL if good
+                               else fork_audio_batch.OUTCOME_STORAGE_FULL)
+                elif good:
+                    outcome = fork_audio_batch.OUTCOME_PARTIAL
+                elif fatal_export is not None:
+                    outcome = fork_audio_batch.OUTCOME_UNEXPECTED_ERROR
+                else:
+                    outcome = fork_audio_batch.OUTCOME_EXPORT_FAILED
+
+                failures = [clip for clip in tally.results if not clip.ok]
+                detail = ("; ".join(f"#{clip.index}: {clip.error}" for clip in failures[:5])
+                          if failures else '')
+                if fatal_export is not None:
+                    detail = (f"{type(fatal_export).__name__}: {fatal_export}"
+                              + (f"; {detail}" if detail else ''))
+                elif storage_stop:
+                    # The drive first, FFmpeg's own words after it -- the ordering
+                    # `disk_guard.clip_failure_text` uses one layer down, so a manifest reader sees
+                    # the diagnosis and still has the evidence.
+                    detail = (fork_disk.CLIP_STORAGE_FULL_REASON
+                              + (f" {detail}" if detail else ''))
+                record(outcome,
+                       clips_planned=len(segments),
+                       clips_written=len(good),
+                       exported_seconds=round(sum(clip.seconds for clip in good), 3),
+                       bytes_written=sum(clip.size_bytes for clip in good),
+                       output_directory=item_directory,
+                       error=detail,
+                       segments=tuple(
+                           {'index': int(clip.index), 'output': clip.name,
+                            'written': bool(clip.ok), 'duration': round(float(clip.seconds), 6),
+                            'bytes': int(clip.size_bytes), 'error': clip.error}
+                           for clip in tally.results),
+                       **identity)
+                if fatal_export is not None:
+                    raise fatal_export
+                if stopped:
+                    break
+                # STOP SCHEDULING. The source is recorded, so the manifest knows what happened to it,
+                # and the `not_attempted` backfill then marks every later source honestly -- rather
+                # than the batch walking the rest of the frozen list and producing one identical
+                # failure per source.
+                if storage_stop:
+                    break
+            except audio_export.CutterCancelled:
+                raise
+            except audio_export.StorageExhausted as exc:
+                # Named BEFORE the generic clause here too. This is the path a full volume takes when
+                # it is met OUTSIDE the export -- today that means `prepare_item_directory`, where
+                # even a directory entry has nowhere to go. Recorded (unless the export already
+                # recorded it) and then BROKEN out of, never re-raised: the batch knows how to report
+                # this, and the backfill marks every later source `not_attempted`.
+                note_storage_stop(exc)
+                if not recorded:
+                    record(fork_audio_batch.OUTCOME_STORAGE_FULL,
+                           error=fork_disk.CLIP_STORAGE_FULL_REASON)
+                break
+            except Exception as exc:                      # noqa: BLE001 - re-raised immediately
+                # A fault anywhere else in this source's processing. No clip evidence exists, so the
+                # honest record is that the tool broke on a file it HAD opened -- never
+                # `not_attempted`.
+                if not recorded:
+                    record(fork_audio_batch.OUTCOME_UNEXPECTED_ERROR,
+                           error=f"{type(exc).__name__}: {exc}")
+                raise
+
+        # Finalise BEFORE the terminal yield, so the report states what the manifest write actually
+        # did instead of predicting it, and so the operator never sees a result still waiting on
+        # persistence.
+        manifest_error = finalise(cancelled)
+        elapsed = time.perf_counter() - clock_started
+        summary = fork_audio_batch.summary_text(
+            items, total, settings, batch_directory, elapsed, cancelled, input_root=found.root,
+            manifest_error=manifest_error,
+            storage_full=storage_full, storage_detail=storage_report())
+        # A storage stop is NOT a finished batch, so it may not reach the normal-end status line. It
+        # is checked before `cancelled` for the same reason `terminal_status` orders them that way:
+        # the drive filling is what stopped the run.
+        #
+        # And a run that reached the end of its list WITH a failed source is not a clean success
+        # either. `finalise` has already published the terminal CLASS, so this reads that rather
+        # than counting anything or inspecting the summary — the fourth rendering of one
+        # classification, agreeing with the headline, the panel and the notification. The browser
+        # smoke caught this line showing a green tick above a panel reading "Batch finished with
+        # failures"; it is the one place that disagreed.
+        yield (AUDIO_BATCH_STORAGE_FULL_STATUS if storage_full
+               else AUDIO_BATCH_CANCELLED_STATUS if cancelled
+               else AUDIO_BATCH_DONE_WITH_FAILURES_STATUS
+               if sink.get('terminal') == fork_audio_batch.TERMINAL_COMPLETED_WITH_FAILURES
+               else AUDIO_BATCH_DONE_STATUS), summary
+
+    except audio_export.CutterCancelled:
+        # Named BEFORE the generic handler: `CutterCancelled` is an ordinary `Exception`, so a
+        # generic clause listed first would report the operator's own Stop as a crash. Cancellation
+        # is normally handled at the safe boundaries inside the loop; this clause covers a stop
+        # observed anywhere else and still produces the truthful report rather than an error.
+        cancelled = True
+        manifest_error = finalise(True)
+        elapsed = time.perf_counter() - clock_started
+        yield AUDIO_BATCH_CANCELLED_STATUS, fork_audio_batch.summary_text(
+            items, total, settings, batch_directory, elapsed, True, input_root=found.root,
+            manifest_error=manifest_error,
+            storage_full=storage_full, storage_detail=storage_report())
+    except audio_export.StorageExhausted as exc:
+        # Named BEFORE the generic clause, for the third time on this path and for the same reason
+        # each time. The in-loop clauses handle every stop met while cutting a source; THIS clause
+        # covers the stop met where there is no source yet -- `prepare_batch_directory`. `items` is
+        # empty and `batch_directory` is still `''` there, which is correct and needs no special
+        # case: the backfill marks all `total` sources `not_attempted`, `storage_report()` folds an
+        # empty `items` to zero preserved clips, and `finalise` skips a manifest it has nowhere to
+        # write.
+        note_storage_stop(exc)
+        manifest_error = finalise(cancelled)
+        elapsed = time.perf_counter() - clock_started
+        yield AUDIO_BATCH_STORAGE_FULL_STATUS, fork_audio_batch.summary_text(
+            items, total, settings, batch_directory, elapsed, cancelled, input_root=found.root,
+            manifest_error=manifest_error,
+            storage_full=storage_full, storage_detail=storage_report())
+    except Exception as exc:
+        # Total: a batch that raised must report rather than vanish behind Gradio's generic error,
+        # and it must still say what it had already written. `cancelled` is passed THROUGH, never
+        # forced -- handing `summary_text` a literal `True` here would headline every crash "Batch
+        # cancelled", telling an operator they stopped a run they had not touched while the manifest
+        # beside it recorded `cancelled: false`. The failure travels as `fatal_error`, which outranks
+        # the cancellation flag in both the report and the record, so the two agree.
+        import traceback
+        traceback.print_exc()
+        fatal = f"{type(exc).__name__}: {exc}"
+        manifest_error = finalise(cancelled, fatal=fatal)
+        elapsed = time.perf_counter() - clock_started
+        partial = fork_audio_batch.summary_text(
+            items, total, settings, batch_directory, elapsed, cancelled, input_root=found.root,
+            fatal_error=fatal, manifest_error=manifest_error,
+            storage_full=storage_full, storage_detail=storage_report())
+        yield (f"❌ The batch stopped on an unexpected error.\n  {fatal}"), partial
+    finally:
+        # The terminal paths above already finalised, each one before its own yield. This is the net
+        # for the path that has no terminal yield at all -- an abandoned Gradio stream, where the
+        # frame unwinds under `GeneratorExit` and nothing may be yielded. The manifest is still worth
+        # writing there; the report simply has nobody to go to.
+        #
+        # Nothing in this block may raise, and the two cleanup calls stay TOP-LEVEL statements of
+        # this `finally`: stranding `_AUDIO_CUT_LOCK` would lock the operator out of both Audio
+        # Cutter modes until the app was restarted.
+        try:
+            if not finalised:
+                leftover = finalise(cancelled)
+                if leftover:
+                    print(f"[audio-batch] {leftover}")
+        except Exception:                             # noqa: BLE001 - cleanup must still run
+            pass
+        # [FORK] R15-B R2/F1: cleared BY IDENTITY, and the panel facts go with it on the same
+        # guarded lines. An abandoned batch's delayed finaliser can therefore never clear a newer
+        # batch's token, and a Cancel pressed after this point finds no slot and says so instead of
+        # reviving a finished job's panel. The mutex release stays the last top-level statement of
+        # this `finally`: stranding it would lock the operator out of both Audio Cutter modes.
+        _clear_audio_job(invocation_id)
+        _AUDIO_CUT_LOCK.release()
+
+
+def _on_audio_batch_run_ui(input_folder, recursive, output_folder, threshold, min_silence, pad,
+                           min_clip, fmt, fade_edges,
+                           # [FORK] Digital-Union (R17-A): the owning browser session, injected by
+                           # Gradio and appended LAST with a default, so no pre-existing positional
+                           # index moves and the registration's own `inputs` list is untouched. The
+                           # annotation is a STRING because this body is AST-extracted and executed
+                           # against a namespace in which `gr` does not exist.
+                           request: "gr.Request" = None):
+    """The batch, with a visible panel, the handoff and the three button states.
+
+    A thin presentation wrapper, on purpose. `_on_audio_batch_run` above owns every terminal path --
+    the single finalisation, the manifest, the outcome classification, the cancellation and the
+    abandoned-stream net -- and this function adds nothing but the panel, the handoff record and the
+    one notification.
+
+    The bar counts **sources whose outcome has been recorded**, never sources started, so it cannot
+    run ahead of what the manifest will say.
+
+    [FORK] R15-B R2/F1: it also publishes the batch's **invocation id** into this page's own
+    `gr.State` -- set on the first running frame, cleared on the terminal one -- and threads that id
+    into every panel publication. A press the mutex REFUSED still drives this wrapper, and before
+    the id existed its frames overwrote and then cleared the *running* batch's panel facts. Now a
+    refused press carries `''`, which reaches neither the panel slot nor the cancellation flag, so
+    the running batch's facts survive a competing click untouched.
+    """
+    sink: Dict[str, Any] = {}
+    busy = _audio_batch_buttons(count=False, start=False, cancel=True)
+    idle = _audio_batch_buttons(count=True, start=True, cancel=False)
+
+    # The phase KEY carries the source position as well as the phase, so the phase timer answers
+    # "how long has THIS source been cutting" rather than running across the whole batch. The phase
+    # LABEL collapses probe/detect/plan into one analysis phase -- the detail line beneath still
+    # names which of the three, and resetting the timer three times per source would make it useless
+    # on exactly the files that are slow.
+    clock = fork_audio_activity.ActivityClock(time.perf_counter(), prefix='audiocut')
+    encoding = _audio_format_line(
+        _audio_settings(threshold, min_silence, pad, min_clip, fmt, fade_edges)).splitlines()[0]
+
+    status, summary = '', ''
+    for status, summary in _on_audio_batch_run(
+            input_folder, recursive, output_folder, threshold, min_silence, pad, min_clip, fmt,
+            fade_edges, sink=sink):
+        total = sink.get('total')
+        raw_phase = sink.get('phase', '')
+        position = sink.get('position')
+        # [FORK] R15-B R2/F1: this batch's own identity, published by the generator at admission.
+        # `''` for a press the mutex REFUSED -- which still reaches this loop, because the wrapper
+        # renders a frame for every invocation it drives -- and an empty id reaches neither the
+        # panel slot nor the cancellation flag.
+        invocation = sink.get('invocation', '')
+        # [FORK] R15-B R3/F1: and a refused press must not WRITE that `''` into the page's state.
+        #
+        # R2 made the id per-session, which was right, but left the refusal writing an empty
+        # string into `audio_batch_invocation_state`. A refusal IS delivered to a session that may
+        # have its own batch running -- measured in a browser: a rapid double-press on Start
+        # delivered the refusal's own frames (`already running` status AND its `not_run` panel)
+        # into the very session whose batch was live. Blanking the id there DISARMS CANCEL for a
+        # batch that is still running, until the owning generator's next running frame happens to
+        # rewrite it. That gap is one frame -- about a second across many small sources, but the
+        # whole of a long `detecting silence` pass on a single large recording, which is exactly
+        # when an operator reaches for Cancel.
+        #
+        # So a press holding no id leaves the slot alone. This is the identical correction
+        # UX-RENDER-ACTIVITY R2/F1 already made for `render_invocation_state` -- see
+        # `render_selected_variants`, whose refusals yield `gr.skip()` for the same reason in the
+        # same words. R15-B did not inherit it; it does now.
+        state_write = invocation if invocation else gr.skip()
+        detail = (f"Source {position} of {total}: {sink.get('name', '')} — {raw_phase}"
+                  if total else '')
+        # Cleared on every running frame, so a batch that is still working cannot leave the
+        # handoff offering the previous job's folder.
+        yield (status, summary,
+               _cut_progress_html(
+                   AUDIO_BATCH_RUNNING_TITLE, detail,
+                   done=sink.get('finished'), total=total,
+                   note=AUDIO_BATCH_PROGRESS_NOTE,
+                   elem_prefix='audio-batch-progress',
+                   activity=_audio_batch_activity(
+                       clock,
+                       fork_audio_activity.batch_phase_label(raw_phase),
+                       key=f'{position}:{raw_phase}',
+                       invocation=invocation,
+                       status=(fork_audio_activity.STATUS_CANCELLING
+                               if _audio_cancel_requested(invocation)
+                               else fork_audio_activity.STATUS_RUNNING),
+                       source=sink.get('name', ''),
+                       position=position, position_total=total,
+                       completed=sink.get('completed'), skipped=sink.get('skipped'),
+                       failed=sink.get('failed'), no_clips=sink.get('no_clips'),
+                       clips_published=sink.get('clips'),
+                       clip_done=sink.get('clip_done'), clip_total=sink.get('clip_total'),
+                       indeterminate=fork_audio_activity.phase_is_indeterminate(raw_phase),
+                       ffmpeg=fork_audio_activity.batch_ffmpeg_active(raw_phase),
+                       encoding=encoding)),
+               None, state_write) + busy
+
+    # One final frame: the controls come back and the panel states the terminal outcome.
+    #
+    # The class comes from `sink['terminal']`, which the batch's single finalisation helper set
+    # structurally. It is NOT inferred from the status text: this project forbids deriving an outcome
+    # class from a status or error string.
+    #
+    # The neutral default covers BOTH refusal shapes -- a batch refused before admission never
+    # reaches finalisation at all, and one refused before it got an output directory is deliberately
+    # published with no terminal class. Neither ran, so neither gets a verdict.
+    tone, title = {
+        fork_audio_batch.TERMINAL_FAILED: ('failed', AUDIO_BATCH_FAILED_TITLE),
+        fork_audio_batch.TERMINAL_STORAGE_FULL: ('failed', AUDIO_BATCH_STORAGE_FULL_TITLE),
+        fork_audio_batch.TERMINAL_CANCELLED: ('stopping', AUDIO_BATCH_CANCELLED_TITLE),
+        fork_audio_batch.TERMINAL_COMPLETED_WITH_FAILURES: ('failed', AUDIO_BATCH_PARTIAL_TITLE),
+        fork_audio_batch.TERMINAL_COMPLETED: ('done', AUDIO_BATCH_DONE_TITLE),
+    }.get(sink.get('terminal'), ('stopping', AUDIO_BATCH_NOT_RUN_TITLE))
+    act_phase, act_status = _AUDIO_BATCH_ACTIVITY.get(
+        sink.get('terminal'),
+        (fork_audio_activity.PHASE_NOT_RUN, fork_audio_activity.STATUS_NOT_RUN))
+    # A run whose every source succeeded but whose authoritative record never reached disk is not a
+    # clean success. The summary has always said so; the panel and the notification agree with it.
+    if sink.get('manifest_error') and tone == 'done':
+        tone, title = 'failed', AUDIO_BATCH_RECORD_LOST_TITLE
+        act_phase = fork_audio_activity.PHASE_PARTIAL
+        act_status = fork_audio_activity.STATUS_PARTIAL
+    # The handoff for a finished batch. Three facts, all published structurally by the batch itself
+    # and none reconstructed here: the directory is `sink['directory']` -- the batch's OWN output
+    # folder, absent for a run that never obtained one and with deliberately no fallback to the
+    # output-root widget; the count is `sink['clips']`, the sum of per-source `clips_written`, so a
+    # batch whose every source failed offers nothing even though it has a directory; and the outcome
+    # comes from the same `TERMINAL_*` class the headline uses, so "never offer a job that did not
+    # run" holds without a second check.
+    #
+    # `MODE_BATCH` is what makes `cut_handoff.recursive_for` answer True, which is exactly right
+    # here: one folder per source means Audio Review has to recurse to see the clips at all.
+    #
+    # A lost manifest does NOT withhold review: the clips are on disk either way, and refusing to
+    # show the operator their own clips because a record write failed would be the wrong trade.
     handoff = fork_handoff.build(
-        run_directory, mode=fork_handoff.MODE_SINGLE, clips=len(written),
-        outcome=(fork_handoff.OUTCOME_PARTIAL if failures
-                 else fork_handoff.OUTCOME_COMPLETED))
+        sink.get('directory', ''), mode=fork_handoff.MODE_BATCH,
+        clips=sink.get('clips', 0),
+        outcome=_AUDIO_BATCH_HANDOFF.get(sink.get('terminal'), ''))
     offer = fork_handoff.offer_text(handoff, LABEL_AUDIO_OPEN_IN_PREVIEW)
-    if offer:
-        lines += ['', offer]
-    # [FORK] R17-A: PUBLISHED clips, from the same two collections the report and the handoff
-    # record are built from -- `len(written)` is what reached disk, never `len(segments)`.
-    _notify_audio_cut(request, written=len(written), failed=len(failures))
-    report = "\n".join(lines) + manifest_note
-    return (report, rows, handoff)
+    # ONE notification for the whole batch, from the SAME `TERMINAL_*` class the headline, the
+    # activity panel and the handoff record above all use -- a fifth rendering of one classifier,
+    # never a derivation from the status text. `not_attempted` is `total` less the sources whose
+    # outcome was recorded, which is what a cancellation at a source boundary leaves behind. A ledger
+    # write only: it changes nothing about this frame, and a run with no terminal class sends nothing.
+    _notify_audio_batch(request, sink.get('terminal'),
+                        completed=sink.get('completed'), failed=sink.get('failed'),
+                        cancelled=sink.get('cancelled'),
+                        no_clips=sink.get('no_clips'), skipped=sink.get('skipped'),
+                        partial=sink.get('partial'),
+                        record_lost=bool(sink.get('manifest_error')),
+                        not_attempted=max(0, int(sink.get('total') or 0)
+                                          - int(sink.get('finished') or 0)))
+    # Both timers freeze here: the panel is emitted with `data-running="0"`, which is what stops the
+    # browser interval advancing a job that is over.
+    #
+    # [FORK] R15-B R2/F1: the invocation id is cleared from this page's state on the SAME frame that
+    # puts the real outcome on screen. From here the page holds `''`, so a Cancel pressed afterwards
+    # is told nothing is running rather than reaching whatever batch started next. This mirrors the
+    # render's terminal yield, which clears `render_invocation_state` for the same reason.
+    #
+    # [FORK] R15-B R3/F1: but ONLY a press that was actually admitted may clear it. A refused press
+    # reaches this terminal frame too, and `''` here would wipe the id of a batch running in the
+    # same session -- the defect measured above. `sink['invocation']` exists only for an admitted
+    # batch, so it is the exact test for "is this mine to clear".
+    terminal_state = '' if sink.get('invocation') else gr.skip()
+    yield (status, summary + (f"\n\n{offer}" if offer else ''),
+           _cut_progress_html(
+               title, '', done=sink.get('finished'), total=sink.get('total'), tone=tone,
+               elem_prefix='audio-batch-progress',
+               activity=_audio_batch_activity_final(
+                   clock, act_phase, act_status,
+                   invocation=sink.get('invocation', ''),
+                   position_total=sink.get('total'),
+                   completed=sink.get('completed'), skipped=sink.get('skipped'),
+                   failed=sink.get('failed'), no_clips=sink.get('no_clips'),
+                   clips_published=sink.get('clips'),
+                   ffmpeg=False, encoding=encoding)),
+           handoff, terminal_state) + idle
+
+
+def _audio_cancel_requested(invocation_id) -> bool:
+    """Has Cancel been pressed on **this** audio batch? Diagnostic only.
+
+    Read solely so the activity panel can say **Cancelling** while the batch finishes the step it is
+    in. It is never an admission or cancellation authority -- the token itself is -- and nothing
+    branches on it.
+
+    [FORK] R15-B R2/F1: scoped to the invocation, so a wrapper driving a REFUSED press (which holds
+    no id) can never read another batch's cancellation flag and label its own frame `Cancelling`.
+    """
+    if not invocation_id:
+        return False
+    with _AUDIO_JOB_LOCK:
+        slot = _AUDIO_BATCH_JOB
+    if slot is None or slot[0] != str(invocation_id):
+        return False
+    return bool(slot[1].cancelled)
+
+
+def _on_audio_batch_cancel(invocation_id=''):
+    """Signal **this page's own** audio batch. Writes the status line and one `Cancelling` panel.
+
+    It reports **requested**, never "cancelled": the running generator announces the real terminal
+    state once the work has actually stopped, which is the only moment anyone knows what was kept.
+
+    What the signal does reach, and this is the difference from the Raw Cutter's Cancel: the token is
+    polled by `audio_batch_export._run_cancellable` **while a child is alive**, so the FFmpeg process
+    running at that moment is terminated and reaped rather than left to finish. Nothing already
+    written is removed and no output folder is deleted.
+
+    **Why this event publishes the panel.** The batch reaches its terminal frame faster than it
+    emits another running one — the stop is observed inside the runner, which raises, and the loop
+    breaks straight to finalisation with no yield in between. So `STATUS_CANCELLING` had no frame to
+    ride on and was measured never appearing in a browser (`running` → `cancelled`, 301 ms apart).
+    Publishing it here is the same correction UX-RENDER-ACTIVITY R2/F2 made for the render panel.
+
+    **It reuses the running job's OWN tokens and elapsed figures**, which is the whole point rather
+    than a nicety: a freshly built panel would carry a new `data-job-token`, and the browser anchors
+    its interval on that — so a stop would reset the clock to zero and look like a job that had just
+    started. A Cancel pressed with nothing running publishes `gr.skip()`, never `''`: an empty
+    string blanks a `gr.HTML`.
+
+    **[FORK] R15-B R2/F1: it now takes the invocation id and signals only a MATCHING batch.** V1
+    took no arguments at all and reached the process-global token directly, which made it a stop
+    aimed at whatever happened to be installed when it landed. Three cases were reproduced on that
+    tree, and the id closes all three with one comparison:
+
+    * a **stale** press belonging to a batch that had already finished cancelled the *next* batch;
+    * a **second browser session** that had never started a batch cancelled the owner's -- and
+      received the owner's panel HTML, i.e. another operator's source names and counts, in its own
+      page. A page that never ran a batch holds `''`, which matches nothing, so this is now
+      structural rather than a check;
+    * a **refused** competing Start never mints an id at all, so it cannot reach the slot either.
+
+    `invocation_id` is this page's own `gr.State` string and nothing more: read, compared and
+    discarded. It is never written, never an admission input, and an empty or stale value only ever
+    leads to the harmless "nothing to cancel" answer -- the safe direction, exactly as
+    `_on_cancel_render_click` argues for the render.
+    """
+    if not invocation_id:
+        return AUDIO_BATCH_CANCEL_IDLE, gr.skip()
+    with _AUDIO_JOB_LOCK:
+        slot = _AUDIO_BATCH_JOB
+    if slot is None or slot[0] != str(invocation_id):
+        return AUDIO_BATCH_CANCEL_IDLE, gr.skip()
+    slot[1].cancel()
+    # Read back under the same identity. `{}` here means the batch finalised between the match
+    # above and this line -- its `finally` clears token and facts together -- so there is nothing
+    # left to paint and a late `Cancelling` frame cannot replace the terminal one.
+    facts = _audio_panel_facts(invocation_id)
+    if not facts:
+        # The job exists but has published no frame yet (it is still inside discovery). There is no
+        # elapsed figure to preserve, so nothing is published rather than a zeroed panel.
+        return AUDIO_BATCH_CANCEL_REQUESTED, gr.skip()
+    # Both clocks are recomputed from the stored readings at THIS instant, because a frame is
+    # published only at a boundary and the last one can be seconds old -- measured in a browser as
+    # a `Cancelling` panel reading `00:00` seven seconds into a run. Same monotonic source as the
+    # frames themselves, so the figure is continuous with them rather than a second notion of time.
+    now = time.perf_counter()
+    started = facts.pop('_job_started', None)
+    phase_started = facts.pop('_phase_started', None)
+    if started is not None:
+        facts['job_ms'] = int(max(0.0, now - started) * 1000)
+    if phase_started is not None:
+        facts['phase_ms'] = int(max(0.0, now - phase_started) * 1000)
+    return AUDIO_BATCH_CANCEL_REQUESTED, fork_audio_activity.activity_html(
+        fork_audio_activity.AudioBatchActivityState(
+            status=fork_audio_activity.STATUS_CANCELLING, running=True, **facts))
 
 
 # =============================================================================================
@@ -17415,9 +18847,24 @@ def create_ui() -> gr.Blocks:
             # inside a comment explaining its absence -- which is why this one does not name it.
             with gr.Tab(LABEL_TAB_AUDIO_CUTTER, id='tab-audio-cutter'):
                 gr.Markdown(INFO_TAB_AUDIO_CUTTER)
+                # [FORK] Digital-Union (R15-B): the mode selector. A `gr.Radio` with two visibility
+                # groups, exactly as the Raw Cutter's `cut_mode` is -- and deliberately NOT a
+                # `gr.Accordion`, which `tests/test_audio_cutter.py` forbids in this tab so that an
+                # operator can see the cutting settings without expanding anything.
+                #
+                # There is **no new top-level tab**: the accepted scope says so, and it is the right
+                # call -- Single File and Folder Batch are one workflow with one set of settings, and
+                # a second tab would duplicate six controls that must stay single-valued.
+                audio_mode = gr.Radio(
+                    choices=[AUDIO_MODE_SINGLE, AUDIO_MODE_BATCH],
+                    value=AUDIO_MODE_SINGLE,
+                    label=LABEL_AUDIO_MODE,
+                    info=INFO_AUDIO_MODE,
+                    elem_id='audio-mode-radio',
+                )
                 with gr.Row():
                     with gr.Column(scale=3):
-                        with gr.Group():
+                        with gr.Group(visible=True) as audio_single_inputs:
                             audio_source = gr.Textbox(
                                 label=LABEL_AUDIO_SOURCE,
                                 info=INFO_AUDIO_SOURCE,
@@ -17427,6 +18874,42 @@ def create_ui() -> gr.Blocks:
                             audio_source_browse = gr.Button(
                                 LABEL_BROWSE_FILE, variant='secondary', scale=0,
                                 elem_id='audio-source-browse')
+                        # [FORK] Digital-Union (R15-B): the batch half of the inputs.
+                        #
+                        # It starts EMPTY, with a placeholder and a Browse button, and no remembered
+                        # preference key was added for it -- see the note in
+                        # `beatsync_fork/user_prefs.py` for the three ways adding one was measured to
+                        # cost more than a pre-filled box is worth. The batch's **output** folder is
+                        # the shared `audio_output` box below, which does persist, so the setting
+                        # that decides where files land is remembered exactly as it already was.
+                        with gr.Group(visible=False) as audio_batch_inputs:
+                            audio_batch_folder = gr.Textbox(
+                                label=LABEL_AUDIO_BATCH_FOLDER,
+                                info=INFO_AUDIO_BATCH_FOLDER,
+                                value='',
+                                placeholder=PLACEHOLDER_AUDIO_BATCH_FOLDER,
+                                elem_id='audio-batch-folder')
+                            audio_batch_browse = gr.Button(
+                                LABEL_BROWSE_FOLDER, variant='secondary', scale=0,
+                                elem_id='audio-batch-browse')
+                            audio_batch_recursive = gr.Checkbox(
+                                value=True,
+                                label=LABEL_AUDIO_BATCH_RECURSIVE,
+                                info=INFO_AUDIO_BATCH_RECURSIVE,
+                                elem_id='audio-batch-recursive')
+                            audio_batch_count_btn = gr.Button(
+                                LABEL_AUDIO_BATCH_COUNT, variant='secondary', size='sm',
+                                elem_id='audio-batch-count-button')
+                            audio_batch_discovery = gr.Textbox(
+                                label=LABEL_AUDIO_BATCH_DISCOVERY,
+                                value='',
+                                placeholder=PLACEHOLDER_AUDIO_BATCH_DISCOVERY,
+                                interactive=False, lines=3, max_lines=8,
+                                elem_id='audio-batch-discovery-box')
+                        # [FORK] Digital-Union (R15-B): SHARED by both modes from here down -- one
+                        # output root and one set of cutting settings, so there is exactly one value
+                        # per setting on the screen and the batch provably cannot be tuned
+                        # differently from a single cut.
                         with gr.Group():
                             audio_output = gr.Textbox(
                                 label=LABEL_AUDIO_OUTPUT,
@@ -17484,31 +18967,67 @@ def create_ui() -> gr.Blocks:
                                 label=LABEL_AUDIO_FADE_EDGES,
                                 info=INFO_AUDIO_FADE_EDGES,
                                 elem_id='audio-fade-edges')
-                        with gr.Row():
-                            audio_analyze_btn = gr.Button(
-                                LABEL_AUDIO_ANALYZE, variant='secondary',
-                                elem_id='audio-analyze-button')
-                            audio_cut_btn = gr.Button(
-                                LABEL_AUDIO_CUT, variant='primary',
-                                elem_id='audio-cut-button')
-                        gr.Markdown(INFO_AUDIO_BUTTONS)
+                        with gr.Column(visible=True) as audio_single_actions:
+                            with gr.Row():
+                                audio_analyze_btn = gr.Button(
+                                    LABEL_AUDIO_ANALYZE, variant='secondary',
+                                    elem_id='audio-analyze-button')
+                                audio_cut_btn = gr.Button(
+                                    LABEL_AUDIO_CUT, variant='primary',
+                                    elem_id='audio-cut-button')
+                            gr.Markdown(INFO_AUDIO_BUTTONS)
+                        # [FORK] Digital-Union (R15-B): Cancel Batch starts INACTIVE. A permanently
+                        # red emergency control that does nothing teaches an operator to distrust
+                        # it; it lights up only while a job it can really stop is running.
+                        with gr.Column(visible=False) as audio_batch_actions:
+                            audio_batch_start_btn = gr.Button(
+                                LABEL_AUDIO_BATCH_START, variant='primary',
+                                elem_id='audio-batch-start-button')
+                            audio_batch_cancel_btn = gr.Button(
+                                LABEL_AUDIO_BATCH_CANCEL, variant='stop', size='sm',
+                                interactive=False,
+                                elem_id='audio-batch-cancel-button')
+                            gr.Markdown(INFO_AUDIO_BATCH_ACTIONS)
                     with gr.Column(scale=2):
-                        audio_plan = gr.Textbox(
-                            label=LABEL_AUDIO_PLAN,
-                            value=AUDIO_PLAN_INITIAL_TEXT,
-                            interactive=False, lines=12, max_lines=20,
-                            elem_id='audio-plan-box')
-                        audio_table = gr.Dataframe(
-                            headers=["Clip", "Start", "End", "Length", "Output name"],
-                            datatype=["number", "str", "str", "str", "str"],
-                            value=[], interactive=False, wrap=True,
-                            label=LABEL_AUDIO_TABLE,
-                            elem_id='audio-table')
-                        audio_report = gr.Textbox(
-                            label=LABEL_AUDIO_REPORT,
-                            value=AUDIO_REPORT_INITIAL_TEXT,
-                            interactive=False, lines=8, max_lines=16,
-                            elem_id='audio-report-box')
+                        with gr.Column(visible=True) as audio_single_readouts:
+                            audio_plan = gr.Textbox(
+                                label=LABEL_AUDIO_PLAN,
+                                value=AUDIO_PLAN_INITIAL_TEXT,
+                                interactive=False, lines=12, max_lines=20,
+                                elem_id='audio-plan-box')
+                            audio_table = gr.Dataframe(
+                                headers=["Clip", "Start", "End", "Length", "Output name"],
+                                datatype=["number", "str", "str", "str", "str"],
+                                value=[], interactive=False, wrap=True,
+                                label=LABEL_AUDIO_TABLE,
+                                elem_id='audio-table')
+                            audio_report = gr.Textbox(
+                                label=LABEL_AUDIO_REPORT,
+                                value=AUDIO_REPORT_INITIAL_TEXT,
+                                interactive=False, lines=8, max_lines=16,
+                                elem_id='audio-report-box')
+                        # [FORK] Digital-Union (R15-B): the batch read-outs. The panel is FIRST in
+                        # the column because it is the thing an operator looks at while waiting, and
+                        # it is a `gr.HTML` rather than a `gr.Markdown` for a measured reason: the
+                        # Markdown sanitizer strips every `data-*` attribute, which would leave the
+                        # browser's elapsed-time ticker nothing to read. Empty at idle, so it never
+                        # claims work that is not happening.
+                        with gr.Column(visible=False) as audio_batch_readouts:
+                            audio_batch_progress = gr.HTML(
+                                value='', elem_id='audio-batch-progress',
+                                label=LABEL_AUDIO_BATCH_PROGRESS)
+                            audio_batch_status = gr.Textbox(
+                                label=LABEL_AUDIO_BATCH_STATUS,
+                                value='',
+                                placeholder=PLACEHOLDER_AUDIO_BATCH_STATUS,
+                                interactive=False, lines=10, max_lines=16,
+                                elem_id='audio-batch-status')
+                            audio_batch_summary = gr.Textbox(
+                                label=LABEL_AUDIO_BATCH_SUMMARY,
+                                value='',
+                                placeholder=PLACEHOLDER_AUDIO_BATCH_SUMMARY,
+                                interactive=False, lines=14, max_lines=34,
+                                elem_id='audio-batch-summary')
 
                 # [FORK] Digital-Union (R15-C): the review half USED TO BE HERE, and it is gone.
                 #
@@ -17543,6 +19062,25 @@ def create_ui() -> gr.Blocks:
                     # redirect another operator's review. A plain dict of primitives; nothing live
                     # enters it.
                     audio_handoff_state = gr.State(None)
+
+                    # [FORK] Digital-Union (R15-B R2/F1): the running Folder Batch's invocation id,
+                    # as a PLAIN STRING, per browser session.
+                    #
+                    # It is what makes Cancel Batch name the batch it belongs to. V1's Cancel took
+                    # no inputs and reached the process-global token directly, so a stale press
+                    # cancelled the *next* batch and a second browser session could cancel -- and
+                    # read the panel of -- a batch it did not own. Both were reproduced.
+                    #
+                    # Per-session is the entire mechanism, not a detail: a page that never started
+                    # a batch holds `''` and therefore matches nothing, so cross-session refusal is
+                    # structural. The batch writes it on its first frame and clears it on its
+                    # terminal one, exactly as `render_invocation_state` does for a render.
+                    #
+                    # **Nothing live goes in here** -- no `CutterJob`, no lock, no handle. Only the
+                    # id string, which is read, compared and discarded by the Cancel handler and is
+                    # never an admission authority: `_AUDIO_CUT_LOCK` remains the only thing that
+                    # decides whether an audio job may start.
+                    audio_batch_invocation_state = gr.State('')
 
                 gr.Markdown(INFO_AUDIO_LAYERS_TIP)
 
@@ -18690,6 +20228,12 @@ def create_ui() -> gr.Blocks:
                 # `AUDIO_DISCARDED` through the two `pref_audio_*` rows below, and Audio Review's
                 # own destinations still fall back to them, so nothing was orphaned by the removal.
                 (audio_output_browse, audio_output),
+                # [FORK] Digital-Union (R15-B): the Folder Batch's input folder, through the SAME
+                # one-copy helper. It is deliberately not given its own registration -- a picker
+                # that starts where its own field points and writes back to that same field is a
+                # property of this loop, and a bespoke handler would be a second implementation of
+                # it. Browsing still reads no directory: it fills a box.
+                (audio_batch_browse, audio_batch_folder),
                 (pref_audio_library_browse, pref_audio_library),
                 (pref_audio_discarded_browse, pref_audio_discarded),
                 (pref_audio_output_browse, pref_audio_output),
@@ -18931,6 +20475,95 @@ def create_ui() -> gr.Blocks:
         ).then(
             fn=_notify_drain, inputs=[], outputs=[notify_envelope],
             show_progress='hidden', concurrency_limit=None,
+        )
+
+        # =====================================================================================
+        # [FORK] Digital-Union (R15-B): the Audio Cutter Folder Batch's four registrations.
+        #
+        # Same isolation as the Audio Cutter's existing three: none of them writes `status_output`,
+        # `video_output`, `process_btn`, `source_state`, any element of `source_outputs` or
+        # `prep_outputs`, any creative widget, any Raw Cutter widget or any render state. None takes
+        # `_RENDER_LOCK`.
+        #
+        # **Every one carries `concurrency_limit=None` and joins no concurrency group**, which is
+        # load-bearing rather than conventional. Measured twice on the pinned gradio 6.19.0 -- once
+        # by MEDIA-VERIFY-S2-A R3 and again, in this application over HTTP, by UX-RENDER-ACTIVITY R2
+        # (14 admissions, zero refusals across seven overlap cases) -- a shared lane of 1 does not
+        # refuse a competing click: it holds the event **undelivered** and then runs it in full
+        # against the arguments captured when it was pressed. A duplicate Start Folder Batch must be
+        # *refused now*, by the mutex, rather than started later against a stale folder, so the
+        # queue has to deliver it for the mutex to be reached at all.
+        # =====================================================================================
+        audio_mode.change(
+            fn=_on_audio_mode_change,
+            inputs=[audio_mode],
+            # Visibility ONLY. Deliberately not the source box, the folder box, any of the six
+            # cutting controls, the plan table, the report or any state -- switching modes must not
+            # discard a selection or a setting, and the way to guarantee that is to have no route to
+            # one. The accepted scope asks for exactly this.
+            outputs=[audio_single_inputs, audio_batch_inputs,
+                     audio_single_actions, audio_batch_actions,
+                     audio_single_readouts, audio_batch_readouts],
+            show_progress='hidden',
+            concurrency_limit=None,
+        )
+        audio_batch_count_btn.click(
+            fn=_on_audio_batch_count,
+            inputs=[audio_batch_folder, audio_batch_recursive],
+            outputs=[audio_batch_discovery],
+            concurrency_limit=None,
+        )
+        audio_batch_start_btn.click(
+            fn=_on_audio_batch_run_ui,
+            # The six cutting controls are the SAME widgets Single File reads, in the same order the
+            # handler's parameters take them -- Gradio passes a click's `inputs` positionally, so
+            # this alignment is the contract and a test pins it.
+            inputs=[audio_batch_folder, audio_batch_recursive, audio_output,
+                    audio_threshold, audio_min_silence, audio_pad, audio_min_clip,
+                    audio_format, audio_fade_edges],
+            # Eight: the two read-outs, the panel, the handoff record, the invocation id, and the
+            # three button states.
+            # `audio_handoff_state` is the EXISTING state the single cut writes, and the existing
+            # `audio_open_preview_btn` reads it unchanged -- so the batch needs no second review
+            # surface, no second button and no change to `_on_audio_open_in_library`, which is
+            # exactly what the scope's "do not create a second review engine" asks for.
+            #
+            # [FORK] R15-B R2/F1: `audio_batch_invocation_state` is the EIGHTH output, appended
+            # after the handoff and before the three buttons -- which is also the order the
+            # wrapper yields them in. It is the only output this fix adds, it is a plain string,
+            # and it is this page's sole route to naming its own batch when Cancel is pressed.
+            outputs=[audio_batch_status, audio_batch_summary, audio_batch_progress,
+                     audio_handoff_state, audio_batch_invocation_state,
+                     audio_batch_count_btn, audio_batch_start_btn, audio_batch_cancel_btn],
+            concurrency_limit=None,
+        ).then(
+            # The notification's delivery half, chained so this registration's seven outputs stay
+            # exactly seven and the envelope is not one of them.
+            fn=_notify_drain, inputs=[], outputs=[notify_envelope],
+            show_progress='hidden', concurrency_limit=None,
+        )
+        audio_batch_cancel_btn.click(
+            fn=_on_audio_batch_cancel,
+            # [FORK] R15-B R2/F1: the ONE input, and it is what makes this a stop aimed at a
+            # specific batch instead of at whatever was installed when the click landed. A page
+            # that never ran a batch submits `''`; a page whose batch has finished submits `''`
+            # too, because the terminal frame cleared it. Both match nothing and are answered
+            # truthfully with "nothing to cancel". It is read and compared, never written.
+            inputs=[audio_batch_invocation_state],
+            # The status line and the panel, and nothing else. Cancel writes no report, no handoff
+            # and no button state: the running generator owns all of those and announces the real
+            # terminal state once the work has actually stopped.
+            #
+            # The panel is here because the batch cannot publish a `Cancelling` frame itself -- it
+            # reaches its terminal frame without yielding another running one, measured in a
+            # browser as `running` -> `cancelled` 301 ms apart with no `cancelling` sample in
+            # between. This is the same correction UX-RENDER-ACTIVITY R2/F2 made, and the frame it
+            # publishes carries the running job's OWN tokens so the browser's clock is corrected
+            # rather than restarted.
+            outputs=[audio_batch_status, audio_batch_progress],
+            # Its own unlimited lane, for the reason `CUTTER_CANCEL_CONCURRENCY_ID` exists: a stop
+            # must never queue behind the job it is stopping.
+            concurrency_limit=None,
         )
 
         # [FORK] Digital-Union (R7.2 Phase 2): the Audio Preview tab's six registrations.

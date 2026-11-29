@@ -320,20 +320,27 @@ def test_the_handoff_is_session_state_and_never_a_process_global(gui_tree, gui_s
     """Two browser sessions must each review their own last job. A module-level path would let
     one operator's cut redirect another's review."""
     assert "cut_handoff_state = gr.State(None)" in gui_source
-    # No module-level binding of a handoff anywhere: the record exists only in session state and
-    # in the local frames that build it.
+    # No module-level binding of a handoff RECORD anywhere: a record exists only in session state
+    # and in the local frames that build it.
+    #
+    # [FORK] R15-B: `_AUDIO_BATCH_HANDOFF` is the second permitted name. The allowlist is extended
+    # rather than the rule relaxed, and the exception is then PROVED rather than trusted: both
+    # names must be frozen lookup tables of `fork_handoff.OUTCOME_*` constants, so a future
+    # mutable slot for a path cannot hide behind a similar name. That check is what makes adding
+    # a name here safe; without it the allowlist would just be a hole.
+    tables = {"_CUT_BATCH_HANDOFF", "_AUDIO_BATCH_HANDOFF"}
     for node in _tree(_GUI).body:
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             assert "handoff" not in node.targets[0].id.lower() or \
-                node.targets[0].id == "_CUT_BATCH_HANDOFF", node.targets[0].id
-    # And the one module-level name that does mention it is a frozen lookup table of strings,
-    # not a mutable slot for a path.
-    table = next(n for n in _tree(_GUI).body
-                 if isinstance(n, ast.Assign)
-                 and getattr(n.targets[0], "id", "") == "_CUT_BATCH_HANDOFF")
-    assert isinstance(table.value, ast.Dict)
-    for value in table.value.values:
-        assert ast.unparse(value).startswith("fork_handoff.OUTCOME_"), ast.unparse(value)
+                node.targets[0].id in tables, node.targets[0].id
+    for name in tables:
+        table = next(n for n in _tree(_GUI).body
+                     if isinstance(n, ast.Assign)
+                     and getattr(n.targets[0], "id", "") == name)
+        assert isinstance(table.value, ast.Dict), name
+        for value in table.value.values:
+            assert ast.unparse(value).startswith("fork_handoff.OUTCOME_"), (name,
+                                                                            ast.unparse(value))
 
 
 def test_nothing_live_enters_the_handoff_state(gui_tree):

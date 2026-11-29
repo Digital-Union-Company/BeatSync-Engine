@@ -696,7 +696,35 @@ def test_no_existing_output_tuple_or_writer_matrix_changed():
 #: putting it in `session_state` would make it render bookkeeping rather than something the two
 #: render events read as an input. Its readers are exactly those two events and the playlist panel's
 #: own handlers.
-_EXPECTED_STATE_COUNT = 13
+#:
+#: **14 since R15-B R2/F1**, which adds exactly one: `audio_batch_invocation_state`, the running
+#: Folder Batch's invocation id. Note that R15-B **V1 added none** — it reused R15-C's
+#: `audio_handoff_state` — so this is the Audio Cutter's first new state since that consolidation,
+#: and it is added to fix a measured defect rather than to carry a feature.
+#:
+#: The argument this pin asks for:
+#:
+#:   - **It had to be per-session, because that IS the fix.** V1's `_on_audio_batch_cancel` took no
+#:     inputs and reached the process-global `_AUDIO_BATCH_JOB` directly, so a stale press cancelled
+#:     the *next* batch and a second browser session could cancel — and receive the rendered panel
+#:     of — a batch it did not own. A page that never ran a batch holds `''`, which matches nothing,
+#:     so cross-session refusal becomes structural rather than a check somebody could forget. A
+#:     process-global would reintroduce exactly the defect.
+#:   - **It is a plain string and nothing else.** No `CutterJob`, no lock, no handle, no thread —
+#:     the same rule every state above obeys, and the same division `render_invocation_state`
+#:     already makes for renders, where only the id crosses into Gradio state while the lifecycle
+#:     stays in a module-level slot.
+#:   - **It is deliberately NOT merged into `audio_handoff_state`.** A handoff record describes work
+#:     that is *over* and is consumed by the Review button; an invocation id names work that is
+#:     *running* and is consumed by Cancel. Sharing one slot would let a finished job's record
+#:     invalidate a live job's cancellation route, which is the same reasoning that keeps
+#:     `cut_plan_state` and `cut_handoff_state` apart.
+#:   - **It is not an admission authority.** `_AUDIO_CUT_LOCK` remains the only thing that decides
+#:     whether an audio job may start; this id is read, compared and discarded.
+#:
+#: Its writers are the Start Folder Batch registration (as its eighth output) and nothing else; its
+#: only reader is the Cancel Batch registration, as that handler's one input.
+_EXPECTED_STATE_COUNT = 14
 
 
 def test_the_expected_state_count_matches_the_named_states():
@@ -716,6 +744,10 @@ def test_the_expected_state_count_matches_the_named_states():
                      # `audio_run_dir_state` are removed from this list because the widgets are
                      # removed; `audio_handoff_state` is the record that replaces the last of them.
                      "audio_handoff_state",
+                     # [FORK] Digital-Union (R15-B R2/F1): named individually, like the rest, so a
+                     # later state cannot satisfy the count by displacing the one thing that makes
+                     # Cancel Batch session-scoped.
+                     "audio_batch_invocation_state",
                      "audio_preview_state", "audio_preview_armed_state",
                      # [R8 Final Polish] Video Review's own sweep signature, named for the same
                      # reason: a later state must not satisfy the count by displacing it.

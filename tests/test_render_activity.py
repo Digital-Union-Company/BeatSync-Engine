@@ -622,8 +622,13 @@ def test_the_panel_does_not_masquerade_as_a_raw_cutter_panel():
 
 
 def test_the_shared_installer_ticks_both_surfaces_and_is_still_the_only_one():
+    """[FORK] R15-B amended the selector string by one token -- `.bs-audio-activity`, the Audio
+    Cutter folder batch panel -- on exactly the terms UX-RENDER-ACTIVITY V1 added this panel's own.
+    Everything this test actually guards is unchanged and is asserted below: three uniform field
+    pairs, no new installer, one interval, no network call."""
     source = _gui_source()
-    assert '.querySelectorAll(".bs-cut-activity, .bs-render-activity")' in source
+    assert ('.querySelectorAll(".bs-cut-activity, .bs-render-activity, .bs-audio-activity")'
+            in source)
     # Three uniform fields now: job, phase, and the measurement age.
     block = source[source.index("CUT_ACTIVITY_JS = r\"\"\""):]
     block = block[:block.index('"""', 20)]

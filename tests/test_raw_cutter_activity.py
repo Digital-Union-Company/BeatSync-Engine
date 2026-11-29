@@ -578,10 +578,22 @@ def test_the_tick_selects_by_class_because_two_modes_render_the_same_markup(tick
     second one. The property this test exists for is untouched and is now true of two surfaces
     instead of one. The cutter class is still named, so the cutter panels are still selected; the
     render panel deliberately does NOT carry `bs-cut-activity`, so the comma is load-bearing.
+
+    **Amended again by R15-B**, which added a THIRD token on exactly the same terms for the Audio
+    Cutter folder batch panel. Each append amends this assertion, as each previous one did -- that
+    is the maintenance, and it is deliberate rather than incidental: the list is written out in full
+    so that adding a panel has to be a decision taken here, not a selector that quietly widens.
+    Still one installer, one interval and one anchor map; the count of authorised JavaScript load
+    registrations is unchanged, which the sibling assertions below and
+    `tests/test_open_output_folder.py` both pin.
     """
-    assert 'querySelectorAll(".bs-cut-activity, .bs-render-activity")' in tick_js
+    assert ('querySelectorAll(".bs-cut-activity, .bs-render-activity, .bs-audio-activity")'
+            in tick_js)
     assert ".bs-cut-activity" in tick_js
     assert "getElementById" not in tick_js
+    # Still exactly one selector call, so the three tokens are three panels on one sweep rather
+    # than a second sweep that would need its own anchor bookkeeping.
+    assert tick_js.count("querySelectorAll") == 1
 
 
 def test_the_tick_reads_exactly_the_contract_the_renderer_publishes(tick_js):

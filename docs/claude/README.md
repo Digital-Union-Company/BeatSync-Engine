@@ -49,6 +49,7 @@ first (or its rule Read explicitly), so the contract is in context before the mu
 | `clips-preview.md` | `src/beatsync_fork/clips_review.py`, `src/clips_media_server.py`, `tests/test_clips_{review,media_server}.py`, `docs/claude/clips-preview-selector-v1.md` |
 | `video-review-transfer.md` | `src/beatsync_fork/transfer_guard.py`, `tests/test_transfer_guard.py`, `tests/test_clips_transfer_overlay.py` |
 | `audio-review.md` | `src/beatsync_fork/{audio_review,audio_cutter,audio_library}.py`, `src/audio_media_server.py`, `tests/test_audio_{review,media_server,cutter,preview_tab}.py` |
+| `audio-batch.md` | `src/beatsync_fork/{audio_batch,audio_batch_activity}.py`, `src/audio_batch_export.py`, `tests/test_audio_batch{,_loop,_ffmpeg}.py` — R15-B's Folder Batch: the outcome vocabulary, the collision-safe layout, the staged-and-validated publication, the narrow admission mutex, the real child termination, and the three testing tiers |
 | `gui-integration.md` | `src/gui.py`, `src/ui_content.py` |
 | `test-harness.md` | `tests/**/*.py`, `pytest.ini`, `requirements-dev.txt` |
 | `platform-and-packaging.md` | `install.bat`, `run.bat`, `scripts/install.ps1`, `src/logger.py`, `src/paths.py`, `README.md`, `CHANGELOG-FORK.md` |

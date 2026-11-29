@@ -20,6 +20,341 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### 2026-11-29 — R15-B Audio Cutter Folder Batch V1 (in review; **not merged, not installed, not owner-tested**)
+
+One **Start Folder Batch** press cuts a whole folder of recordings — supported audio files *and*
+audio-bearing video containers — with no per-file approval. Written on
+`feat/r15b-audio-cutter-folder-batch-v1` and published as a **draft** pull request.
+
+**What this is not:** it is not merged, not installed into the production checkout, and the operator
+has not used it. Nothing below claims otherwise.
+
+**Added**
+
+- `src/beatsync_fork/audio_batch.py` — the pure batch bookkeeping: eleven per-source outcomes, the
+  five terminal classes plus the non-terminal checkpoint status, the collision-safe output layout,
+  the totals fold, the manifest payload, the per-format output-size estimate, and every sentence the
+  operator reads. Stdlib-only; reads no clock, starts no process, touches no file.
+- `src/beatsync_fork/audio_batch_activity.py` — the live activity panel's wording and honesty rules.
+  Stdlib-only; reads no clock.
+- `src/audio_batch_export.py` — the filesystem and FFmpeg half: a **cancellable** child, the probe,
+  the detection pass, the staged-and-validated clip export, discovery, root resolution, the batch and
+  per-source directories, the manifest and the bounded checkpoint.
+- `.claude/rules/audio-batch.md` — the operative subsystem contract.
+- `tests/test_audio_batch.py`, `tests/test_audio_batch_loop.py`,
+  `tests/test_audio_batch_ffmpeg.py` — **191 tests across three deliberately separate tiers** (75 / 100 / 16).
+
+**Changed**
+
+- `src/gui.py` — a **Mode** radio on the existing Audio Cutter tab (Single File, default, or Folder
+  Batch) with two visibility groups; the batch's four registrations; the per-source loop and its
+  presentation wrapper; the admission mutex and the one-slot cancellation token; one notification
+  translator. `_cut_progress_html` gained one keyword-only `elem_prefix` **whose default reproduces
+  the pre-R15-B markup byte for byte**, because a document-wide `id` may appear once and this is the
+  third panel that renderer builds. `CUT_ACTIVITY_JS`'s selector gained **one token**.
+- `src/ui_content.py` — the Folder Batch strings, and one appended clause to
+  `INFO_AUDIO_OPEN_IN_PREVIEW` noting that a batch hands over the whole batch folder with subfolders
+  included.
+- `src/beatsync_fork/desktop_notify.py` — `JOB_AUDIO_CUTTER_BATCH` and its label.
+- `src/gui.py` (`_on_audio_cut`) — its body is **unchanged**; the tail is wrapped in the shared
+  admission mutex and a `finally` that releases it.
+
+**It composes rather than duplicates, and that is the substance of the change**
+
+The cut itself is `audio_cutter`, called unchanged once per source. `BatchSettings.as_settings()`
+returns the **exact** dict shape `gui._audio_settings` produces for a single cut, pinned against that
+resolver's own `Return` node by test — so a batch source and a single cut with the same numbers are
+provably analysed by the same code, and the six cutting controls are the *same widgets* rather than
+copies. Imported rather than re-derived: `CutterJob` / `CutterCancelled` (one cancellation
+vocabulary), `StorageExhausted` and all of `disk_guard` (one storage classifier),
+`raw_cutter_export.measure_free_space` (one free-space measurement with its three hard-won
+properties), `input_manager.scan_folder` (all-or-nothing traversal, deterministic order, NTFS
+reparse-point pruning from PR #88), `clips_review.normalize_folder_text`, and
+`raw_cutter_batch`'s `safe_component` / `checkpoint_every` / `should_checkpoint`.
+
+**The review handoff is R15-C's, entirely.** `audio_handoff_state`, `audio_open_preview_btn` and
+`_on_audio_open_in_library` are untouched; the batch writes a `MODE_BATCH` record, which is what
+makes `cut_handoff.recursive_for` answer `True` — exactly right, because one folder per source means
+Audio Review has to recurse to see the clips at all. There is no second review surface, no second
+button and no second source-discovery engine. `.claude/rules/audio-review.md` anticipated this.
+
+**R15-A stayed cancelled, and the claim is measured rather than asserted**
+
+Each source contributes one result from its **first** audio stream. No stream enumeration, no
+per-track naming or manifest dimension. The real-FFmpeg tier builds an MKV whose first audio track
+is **mono** and whose second is **stereo**: channel layout is preserved by omission (no `-ac` in any
+branch of `build_extract_command`), so the published channel count *is* the answer to which stream
+was decoded. Measured — source `a:0=1ch, a:1=2ch` → published **1ch**, **one** output folder, **one**
+manifest row. A stereo source separately stays `2ch`.
+
+**Three defects found by running it rather than by testing it, and what each cost**
+
+1. **The staging extension** — see below. Found by the real-FFmpeg tier.
+2. **A green tick over a qualified run.** The one-line status box read `✅ Batch finished.` while
+   the panel directly above it read `Batch finished with failures` in its failed tone and the
+   summary listed both problem sources. Four renderings of one classification; one disagreed. The
+   line is now selected from the terminal **class**, and a regression test asserts all four agree —
+   a test that checked only one of them is how it reached a browser.
+3. **A `Cancelling` state the loop could never publish.** Measured: a cancelled run went
+   `running` → `cancelled` 301 ms apart with no `cancelling` frame. The stop is observed inside the
+   runner, which raises, and the loop breaks straight to finalisation — there is no yield in
+   between. The **Cancel event** publishes it now, exactly as UX-RENDER-ACTIVITY R2/F2 made it do
+   for the render panel, reusing the job's own `data-job-token` so the browser's clock is corrected
+   rather than restarted. A first attempt carried the last frame's `job_ms` verbatim and rendered
+   **`00:00` seven seconds into a run**; the figure is recomputed at press time and now reads
+   `00:07`.
+
+And one defect found by **launching** the app, which no test could have caught as written:
+`_AUDIO_BATCH_PANEL: Dict[str, Any] = {}` at module level. A module-level annotation is evaluated
+at import (PEP 526) and `gui.py` imports `Dict` but not `Any` — so every test passed and the
+application would not start, because the AST harness injects `Any` for the extracted bodies'
+benefit. A **general** guard now walks every top-level statement of the real file and requires each
+name it evaluates to be a builtin, an import (including everything `from ui_content import *`
+really binds) or module-level-bound; it was proved to fail on the defect before being relied on.
+
+**The staging defect, found by the real-FFmpeg tier and findable no other way**
+
+Clips are staged and validated before publication, and the **first** end-to-end run failed on **all
+five sources at once** with *"Error opening output files: Invalid argument"*. FFmpeg infers its muxer
+from the output extension when no `-f` is given, and a staging name ending in `.part` is not a
+format — so nothing was written at all. The marker now sits *before* the extension
+(`.clip_part_001.a1b2c3d4e5f6.part.wav`), which is the rule `raw_cutter.staging_filename` already
+records for video clips, for the identical reason. An `-f` override was rejected:
+`build_extract_command` is shared with Single File and its argv must stay byte-identical there. Tier
+2 could not have caught this — its fake child writes bytes to whatever path it is handed.
+
+**A real stop, which the roadmap entry required before any control could be called Cancel**
+
+`raw_cutter_export.detect_scenes` checks its token *before* a blocking `subprocess.run` and not
+during it. `audio_batch_export._run_cancellable` launches with `Popen`, **polls the token while the
+child is alive**, and terminates → grace → kills → **reaps**. The handle is the authority, never a
+pid: FFmpeg and FFprobe start no grandchildren, so `terminate()` on the handle this module created
+is sufficient *and* stronger containment than a pid handed to `taskkill` — there is no identifier
+here that could name another process. Its stderr is drained by a thread, because `silencedetect`
+emits two lines per silence and a poll loop that left tens of kilobytes in the pipe would deadlock
+the child at the buffer limit; measured with 40 000 stderr lines (>400 KB) and no deadlock.
+
+Measured on a real FFmpeg child: cancellation fired from inside a `Popen` spy the instant the real
+detection child existed → `poll()` not `None` (reaped) and not `0` (terminated, not completed),
+nothing written, run over in well under the source's own decode time.
+
+**Admission: a new, NARROW mutex, deliberately not `_RENDER_LOCK`**
+
+It serialises exactly what the accepted scope asked — Single File against Folder Batch — and nothing
+else. The Audio Cutter touches neither `input/processing` nor `output/` nor a render's sources, so
+joining the render mutex would have been the *"globally serializing unrelated operations
+unnecessarily"* the scope forbids, and would have forced a seventh holder onto a count pinned at six.
+All four registrations carry `concurrency_limit=None` and join no group: on the pinned
+`gradio==6.19.0` a shared lane of 1 holds a competing click **undelivered** and then runs it in full,
+so the mutex can only refuse an event the queue actually delivers. `_AUDIO_BATCH_JOB` is separate
+from `_cutter_job` — sharing that slot would give the Raw Cutter's Cancel the power to stop an audio
+batch and vice versa.
+
+**Honest counts, including one the Raw Cutter batch had no need for**
+
+A video with **no audio stream** is `skipped` with a stated reason, never `failed`: a folder of
+silent screen recordings is an ordinary thing to point this at. "FFprobe failed" and "there is no
+audio stream" are told apart from the **raw probe output**, because `parse_probe().has_audio` answers
+`False` for both — correctly for a single cut, and as two different facts for a batch report.
+`skipped` also joins `completed` / `no_clips` / `partial` on the "this went right" side of the one
+notification, so such a batch is not announced as a failure of a run that did exactly what it should.
+
+**A served-page GUI smoke, on an isolated instance beside the live one**
+
+Chrome over HTTP against the candidate on its own port, with `gui.PREFS_PATH` and the Stage-5 store
+redirected into the task workspace and the launcher **refusing to serve** if any resolved location
+pointed into the production checkout. Production was measured before and after and is untouched:
+still serving on 7860, `preferences.json` unchanged (881 B, mtime three days earlier), 14 235 cache
+records unchanged, checkout clean at `751ca553`.
+
+Verified in the browser: the mode radio and both groups; **switching modes discarding nothing** (a
+source path, an output folder and a non-default −42 threshold all survived a round trip); Count
+Files; a real six-source batch with **27 distinct elapsed readings** from the browser ticker, a
+monotonic `0/6 → 6/6` bar, measured `Completed 2 / 6 (33%)` and `Clip 2 / 3` rows, and the three
+button states interlocking and restoring; Cancel landing **301 ms** after the press with honest
+counts, no orphan FFmpeg process and no surviving staging file; and the handoff navigating to
+**Media Library → Audio Review** with the exact batch folder, **subfolders ticked**, scanning
+nothing until Scan Folder was pressed and then finding the clip nested one level down.
+
+**Gradio queue behaviour was measured, not cited.** A competing **Start** from a genuine second
+browser session, while the first held the mutex, was **refused in 110 ms** in words, with an empty
+result box and an output root that was never created — not held undelivered and run afterwards,
+which is what a shared `concurrency_limit=1` lane was measured doing to renders in this same
+application. A same-session duplicate produced **one** batch folder, never a delayed second run.
+
+**Verification — three tiers, and conflating them would make a false claim in either direction**
+
+1. **75 imported-code tests** over the two stdlib-only fork modules.
+2. **100 tests executing the real shipped `gui.py` and `audio_batch_export.py` bodies** against a
+   synthesised namespace. Real in that tier: the loop, the outcome ladder, the three storage clauses,
+   the cancellation clauses, the terminal classification, staging, clip validation, the no-replace
+   `os.rename`, the measured containment check, `shutil.disk_usage`, `disk_guard`, `scan_folder`, the
+   manifest and checkpoint writes, the handoff record and the notification translator. **Replaced:
+   the FFmpeg children, and nothing else.**
+3. **16 opt-in real-FFmpeg tests** (`BEATSYNC_TEST_FFMPEG`), which is where the audio is measured.
+
+The real tier, on portable FFmpeg 8.1.2 over 9 synthetic sources: 7 completed, 1 skipped
+(`no_audio_stream`, a real silent MP4), 1 failed (`unreadable_source`, real text bytes under a `.wav`
+name); **17 clips published and 17 / 17 fully decoded to null with clean stderr**; `pcm_s16le` / `s16`
+at 48 000 Hz throughout; **0.0 ms** planned-versus-published segment duration; all three formats
+written with the right codec and decoding cleanly.
+
+**No drive was filled**, and none needed to be: the storage condition is injected at the seam that
+classifies it — the module-level floor the between-clip gate resolves at **call** time, which is
+exactly why that resolution is call-time and not a default expression.
+
+Three harness lessons are recorded in `.claude/rules/audio-batch.md` rather than left to be
+rediscovered: extract the exception classes **once** and share the objects (a re-`exec`'d class is a
+different class, so a test raising its own copy would make a correct tree look broken); execute into
+a **real registered module's** `__dict__`, because `@dataclass` resolves string annotations through
+`sys.modules`; and inject only at seams the product can actually reach — the first draft raised
+`OSError(ENOSPC)` from the runner, which the shipped code catches and reports as a `MediaRun`, so
+that state does not exist.
+
+**Two existing guards were EXTENDED, and both strengthened in the same edit**
+
+A full-suite run caught them and both were doing their job — refusing a new module-level name until
+somebody argues for it. `test_the_handoff_is_session_state_and_never_a_process_global` gained
+`_AUDIO_BATCH_HANDOFF`, **and now proves** that both permitted names are frozen tables of
+`fork_handoff.OUTCOME_*` constants rather than mutable slots for a path.
+`test_no_new_coordinator_was_introduced` gained the two admission locks **by exact name and exact
+value**, asserts the two slots are exactly `None` and `{}`, and keeps the `ScanCoordinator` ban
+absolute for every name — which is the part of R15-C's rule that is genuinely about the review page
+lifecycle, as opposed to the Audio Cutter's job admission, which did not exist when it was written.
+
+**What it does not do**
+
+No second review surface, source-discovery engine, silence planner, format table, cancellation
+vocabulary or storage classifier. No new top-level tab, progress or notification coordinator,
+environment variable, or `subprocess.run` call site in `gui.py`. No change to any render, playlist,
+Raw Cutter or Audio Review behaviour. It reaches no Stage-5 request, Qwen prompt, persisted record or
+cache identity — `CACHE_CONTRACT_VERSION` and `ANALYSIS_VERSION` are untouched — and grants no
+cleanup, deletion, migration or retention authority. Nothing is ever deleted to recover space, and a
+cancellation adds no delete path.
+
+**A remembered batch-input folder was evaluated and declined.** The accepted scope made it
+conditional (*"only if needed"*). The folder that matters is where clips **land**, and the batch
+reuses the existing `AUDIO_CUTTER_OUTPUT` destination for that. Adding a remembered *input* folder
+would have meant either a fifteenth positional input to `_on_save_folder_prefs` — whose fourteen
+inputs map positionally onto fourteen parameters followed by two defaulted ones several suites pass
+positionally — or writing `preferences.json` from inside a long-running job handler. Neither is
+justified by a pre-filled text box; the reasoning is recorded in `src/beatsync_fork/user_prefs.py`
+where the key would have gone.
+
+### Fixed — 2026-11-29 (R15-B R2: the Audio Cutter's Cancel stopped the wrong job, and its admission could be outrun)
+
+Two findings against the V1 candidate (`36b6ae4c`), both **reproduced as observable behaviour before
+anything was changed** by driving the real shipped handler bodies. Added to the same draft PR #118.
+
+**F1 — a Cancel had no idea which job it belonged to.** `_on_audio_batch_cancel` took **no
+arguments** and reached the process-global `_AUDIO_BATCH_JOB` directly, so it was a stop aimed at
+whatever happened to be installed when the click landed. Three measured consequences:
+
+- a **delayed Cancel belonging to a batch that had already finished cancelled the NEXT batch** —
+  reproduced as `job_b.cancelled == True` after batch A's own press;
+- a **second browser session**, which had never started a batch, cancelled the owner's batch **and
+  received the owner's rendered panel in its own page** — another operator's source filename,
+  position and counts. The stop was the obvious half; the read was the worse one;
+- a **refused** competing Start still drives `_on_audio_batch_run_ui`, and its frames went to the
+  shared panel slot: first its own `Discovering files` frame with a **fresh `job_token` and
+  `job_ms: 0`**, then its terminal frame **cleared the slot outright** — after which the owner's
+  Cancel could not render a `Cancelling` frame at all. So a competing click destroyed the running
+  batch's panel facts.
+
+The fix is the mechanism this application already uses for renders (`_active_render_slot`), reused
+rather than reinvented. `_AUDIO_BATCH_JOB` holds `(invocation_id, job)`; the id is minted per
+admitted batch with `uuid4`, published into that page's own `gr.State` on the first running frame and
+cleared on the terminal one; and the Cancel registration's **one** input is that string. Every slot
+accessor is identity-scoped — `_clear_audio_job` takes the panel facts out with the token on the same
+guarded lines, `_publish_audio_panel` writes only when the **job** slot names the invocation, and
+`_audio_cancel_requested` cannot read another batch's flag. **Cross-session refusal is structural
+rather than a check:** a page that never ran a batch holds `''`, which matches nothing, so there is no
+session comparison to get wrong. Everything the V1 browser measurement established is preserved — the
+job token is reused and never minted, both clocks are recomputed at press time, and a press with
+nothing running answers `gr.skip()` rather than `''`.
+
+**F2 — slow preflight ran ahead of admission, so a conflicting click could become a second job.**
+V1 ran the whole preflight *before* taking `_AUDIO_CUT_LOCK`, on the argument that a refused batch
+should hold nothing. The argument was right about the goal and wrong about the cost: that preflight
+contains an `-encoders` child, two `realpath` resolutions and **a full recursive folder scan** —
+minutes on a real library — and the single cut's version runs a real FFprobe of the operator's file.
+Reproduced: a competing Start whose scan **began** during an active job and completed after that job
+released the lock went on to **acquire it**, creating a batch directory and publishing three clips
+where the press should have been refused. The non-blocking `acquire` is now the **first** thing both
+entry points do; only pure widget resolution stays outside it. Measured after the fix: the competing
+press never reaches discovery at all and launches **zero** children.
+
+Every refusal message and the validation order are unchanged in both modes, so the only behaviour
+that differs is which answer a *contended* press gets — the truthful busy refusal instead of a probe
+it was never going to be allowed to use. A refused batch still creates no directory and announces
+nothing; it now also holds the mutex for the few milliseconds the validation takes and gives it back
+from the preflight's own `finally`, including under `GeneratorExit`. **The batch body was not
+re-indented or re-ordered:** two scopes rather than one, so the loop, the storage clauses, the
+cancellation clauses and the single finalisation are untouched.
+
+**And a third, latent, closed by the same edit.** `validated` flips **after**
+`plan_item_directories` and `_audio_tools()`. V1 ran those two unprotected between
+`_install_audio_job` and its `try`, so a missing FFmpeg raised there, **stranded the mutex**, and
+locked the operator out of *both* Audio Cutter modes until the application was restarted.
+
+**Verification.** `tests/test_audio_batch_admission.py` is new (23 tests) and **19 of its 23 were
+proved to fail on the pristine `36b6ae4c` tree** before being relied on; the other four are
+preservation and new-structure guards that correctly pass on both. Two positive controls come first,
+because a fix that refuses everything is not a fix: the owning session's Cancel still lands, reuses
+its token and renders `00:07`; and an admitted batch still runs. The refusal case asserts the owner's
+facts are **byte-identical** before, during and after a competing press. Fifteen existing tests in
+`tests/test_audio_batch_loop.py` were updated to the new contract — the arity of the slot accessors,
+the Cancel input, and the button indices, which moved from 4–6 to 5–7 because the invocation id is
+the fifth output.
+
+**Residual, stated rather than swept.** A Cancel and the generator's terminal frame are two separate
+HTTP events, and the server does not control their delivery order. The identity check closes the
+stale, cross-session and already-finalised cases deterministically, but a press whose read lands in
+the sub-millisecond window before the terminal frame clears the facts can still be delivered after
+it. The render panel carries the same residual for the same reason.
+
+**What it does not change.** No cutting algorithm, output format, layout, manifest, checkpoint,
+storage classification, notification count or handoff behaviour. The mutex stays narrow and no second
+admission coordinator was introduced — unrelated render work is still not serialised. R15-A remains
+cancelled. It reaches no Stage-5 request, Qwen prompt, persisted record or cache identity, and grants
+no cleanup, deletion, migration or retention authority.
+
+### Fixed — 2026-11-29 (R15-B R3: a refused Start disarmed the Cancel of a batch that was still running)
+
+Found during the **delegated GUI acceptance run** against candidate `60571ae4`, while closing out
+the one admission concern a static review had raised. It is confirmed, not theoretical, and it is
+the defect R2 introduced while fixing a larger one.
+
+R2 made the Folder Batch's invocation id **per-session**, which was right. It then had a *refused*
+press publish `''` into that `gr.State`. The assumption was that a refusal belongs to some other
+page — but **a refusal is delivered to a session that may have its own batch running**. Measured in
+a browser on `60571ae4`: a rapid double-press on **Start Folder Batch** delivered the refusal's own
+frames — the *"An Audio Cutter job is already running"* status line **and** its `not_run` activity
+panel — into the very session whose batch was live. Blanking the id there **disarms that session's
+Cancel for a batch that is still running**, until the owning generator's next running frame happens
+to rewrite it.
+
+The window is one frame. Across many small sources that is about a second; on a **single large
+recording** it is the whole of the `detecting silence` pass — which is precisely when an operator
+reaches for Cancel.
+
+**The fix is the one this application had already made elsewhere.** `UX-RENDER-ACTIVITY R2/F1` hit
+the identical problem on `render_invocation_state` and resolved it by having refusals yield
+`gr.skip()`, recording the reason in those words: *"a refusal is DELIVERED while another render may
+be live in the same session, and blanking that string would disarm Cancel for a render still
+running."* R15-B did not inherit that correction. It does now: a press holding no invocation id
+yields `gr.skip()` for that output on every frame including its terminal one, and only an
+**admitted** batch may clear the slot.
+
+Two tests pin both directions, because a fix that wrote nothing at all would break Cancel outright:
+a refused press must write nothing, and an admitted batch must still publish its id on every
+running frame and still clear it on the terminal one. Both were **proved to fail on `60571ae4`**
+before being relied on.
+
+Scope: eight lines of `gui.py` in `_on_audio_batch_run_ui`. No admission, cancellation, cutting,
+layout, manifest, notification or handoff behaviour changed; the mutex is untouched; no second
+coordinator; R15-A remains cancelled.
+
 ### Released — 2026-11-29 (UX-RENDER-ACTIVITY V1 + R2 merged and installed as `eecce21e`)
 
 PR #117 (head `fd49eb99`) merged into `main` as the ordinary two-parent merge commit

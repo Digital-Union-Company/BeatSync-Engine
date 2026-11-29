@@ -28,6 +28,25 @@ still **parameterised by an `_AudioSurface`** rather than inlined into its one c
 because R15-B's Folder Batch is expected to want it — so a behaviour that is wrong is still wrong in
 one place.
 
+> **[R15-B] The Folder Batch shipped, and it wanted the HANDOFF rather than a second surface.**
+> `audio_handoff_state`, `audio_open_preview_btn` and `_on_audio_open_in_library` are **untouched**:
+> the batch writes a `cut_handoff` record with `MODE_BATCH`, and everything below about the handoff,
+> the retirement and the four lifecycle holes applies to it unchanged. Two consequences worth stating
+> because they are easy to get wrong later:
+>
+> * **`MODE_BATCH` means `recursive=True`**, which is exactly right — a folder batch writes one
+>   subfolder per source, so Audio Review has to recurse to see the clips at all. That comes from
+>   `cut_handoff.recursive_for`, a function of the job's *shape*, never an operator preference.
+> * **Still ONE surface.** The parameterisation above was kept for a future second *gallery*, and
+>   R15-B deliberately did not become one: it exports and hands off, exactly as the single cut does
+>   since R15-C. `_AUDIO_SURFACE_CUT` stays gone and nothing publishes into `_AUDIO_CUT_REGISTRY`.
+>
+> One residual the batch introduces into a folder this surface scans, recorded here because this is
+> where it would be noticed: an interrupted process may leave a staged
+> `.clip_part_001.<token>.part.wav` in a clip folder, which a scan would enumerate as a clip. That is
+> the same accepted residual the Raw Cutter carries and the alternative is worse (a half-written clip
+> under its real name). **Nothing may sweep that folder.** See `.claude/rules/audio-batch.md`.
+
 ## R15-C: the Audio Cutter exports and hands off; it does not review
 
 The Raw Audio Cutter used to carry a duplicate of the whole workflow: its own destination pair,
