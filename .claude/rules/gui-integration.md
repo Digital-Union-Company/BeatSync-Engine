@@ -1064,6 +1064,58 @@ automatically.
     the batch's own recorded counts, the same string the status line is built from.
 
   Full contract: `.claude/rules/render-activity.md`.
+- **The Audio Cutter has a Folder Batch mode, and it holds a NARROW mutex of its own (R15-B).** One
+  Start Folder Batch press cuts a folder of audio files and audio-bearing videos with no per-file
+  approval. The tab gained a **Mode** radio and two visibility groups; there is **no new top-level
+  tab** and **no second set of cutting settings** — the six controls are the same widgets both modes
+  read, and `BatchSettings.as_settings()` returns the exact dict `_audio_settings` produces, pinned
+  against that resolver's own `Return` node.
+
+  ```
+  _AUDIO_CUT_LOCK        a NEW narrow mutex, taken by _on_audio_cut AND _on_audio_batch_run
+  _AUDIO_BATCH_JOB       a one-slot CutterJob token, deliberately NOT _cutter_job
+  _on_audio_batch_run    the loop; _on_audio_batch_run_ui is the presentation wrapper
+  audio_handoff_state    the EXISTING R15-C state, written with MODE_BATCH
+  ```
+
+  * **It is deliberately not `_RENDER_LOCK`.** That mutex exists because `create_music_video` clears
+    a process-global `input/processing` directory and because S2-A/D0 traced clip-extraction
+    timeouts to concurrent FFprobe reads against the drive a render extracts from. The Audio Cutter
+    touches `input/processing` not at all, writes nothing into `output/`, and reads only the
+    operator's own sources — so joining it would serialise audio cutting against every render for no
+    reason the Audio Cutter can point at, and would force a **seventh** holder onto the count
+    `tests/test_render_activity.py` pins at six precisely so a seventh has to be argued for. What it
+    *does* serialise is Single File against Folder Batch, which is all the accepted scope asked for.
+  * **All four registrations carry `concurrency_limit=None` and join no group.** Measured twice on
+    the pinned `gradio==6.19.0` — MEDIA-VERIFY-S2-A R3, then UX-RENDER-ACTIVITY R2 in this
+    application over HTTP — a shared lane of 1 holds a competing click **undelivered** and then runs
+    it in full. **The mutex can only refuse an event the queue actually delivers.**
+  * **All validation happens before the mutex**, so a refused batch holds no lock, creates no
+    directory and **publishes no notification** — the discipline a refused Raw Cutter press follows.
+  * **The handoff is R15-C's, untouched.** The batch writes `audio_handoff_state` and the existing
+    `audio_open_preview_btn` / `_on_audio_open_in_library` read it unchanged, so there is no second
+    review surface and no second source-discovery engine. Every running and refused frame writes
+    `None`, so a batch still working cannot leave the offer pointing at the previous job.
+  * **`audio_mode.change` writes VISIBILITY ONLY.** It is not an output of the source box, the folder
+    box, any of the six cutting controls, the plan table, the report or any state — which is how
+    "switching modes discards nothing" is guaranteed rather than intended.
+  * **The batch writes no Single File widget.** Those keep their own accurate server-side refusal,
+    the same trade UX-RENDER-ACTIVITY made for the two Raw Cutter buttons.
+  * **`_cut_progress_html` gained one keyword-only `elem_prefix`** whose default reproduces the
+    pre-R15-B markup **byte for byte**; a document-wide `id` may appear once and this is the third
+    panel that renderer builds. A string default keeps its AST-extraction namespace at two names.
+  * **`CUT_ACTIVITY_JS`'s selector gained ONE token** (`.bs-audio-activity`), exactly as
+    UX-RENDER-ACTIVITY added its own. Still one installer, one interval, one anchor map, no network
+    call — and the two assertions that spell the selector out in full were amended, which is the
+    maintenance each append performs.
+  * **`gui.py` gained no `subprocess.run` call site**: every child is launched by
+    `audio_batch_export`, and the pinned count of two (the delivery preview and the Director) is
+    untouched.
+  * **ONE notification for the whole batch**, never one per source or clip, through the eighth
+    authorised producer and a seventh translator. `skipped` joins `completed`/`no_clips`/`partial` on
+    the "this went right" side, so a folder of silent screen recordings is not announced as a failure.
+
+  Full contract: `.claude/rules/audio-batch.md`.
 - **The asyncio Proactor patch that swallows benign `WinError 10054` pipe resets is intentional**, not
   dead code.
 
@@ -1092,6 +1144,7 @@ automatically.
 | the **Verify Sources** button, its report box, the FFprobe metadata probe, or render↔verification exclusion (S2-A) | `.claude/rules/source-verification.md` **+** `.claude/rules/library-preparation.md` (the cache question goes through `classify_library_sources`) **+** `.claude/rules/pipeline-core.md` (the probe shares `_run_media_command` and `FFPROBE_PATH`) — **+ `.claude/rules/prep-activity.md`** if you touch either frames generator, `_activity_frames`, `_prep_phase` or `_run_prep_in_worker`'s event wait |
 | the in-flight **activity** for Scan / Analyze / Verify / Sample, `_activity_frames`, `_verify_sources_frames`, `_sample_decode_frames`, `_prep_phase` or `prep_activity.py` (UX-PREP-ACTIVITY) | `.claude/rules/prep-activity.md` **+** `.claude/rules/source-verification.md` (the mutex, the pin and the staleness rule it must not disturb) **+** `.claude/rules/progress-events.md` (the generator-lifetime rule the join rests on, and the ETA ban it restates) |
 | the **Render Activity** panel, `render_activity`, `_RenderActivityReporter`, `_publish_render_activity`, either interlock handler, `_render_is_active`, `RENDER_ACTIVITY_CSS` or `render_activity.py` (UX-RENDER-ACTIVITY V1) | `.claude/rules/render-activity.md` **+** `.claude/rules/progress-events.md` (`active_measurement` / `completed_stages`, and the ETA ban) **+** `.claude/rules/render-worker.md` (the lifecycle it reads for `Cancelling`, and the generator-lifetime rule the chained restore rests on) **+** `.claude/rules/variant-lab.md` if you touch the batch's candidate context. Touching `CUT_ACTIVITY_JS` also means the Raw Cutter R12 bullet above and `tests/test_raw_cutter_activity.py`, which pins that installer |
+| the Audio Cutter's **Mode** radio, its Folder Batch half, `_AUDIO_CUT_LOCK`, `_AUDIO_BATCH_JOB`, `audio_batch.py`, `audio_batch_activity.py` or `audio_batch_export.py` (R15-B) | `.claude/rules/audio-batch.md` **+** `.claude/rules/audio-review.md` (the single cut it composes over, and the one review surface its handoff lands on) **+** `.claude/rules/raw-cutter-storage.md` (the R4-D rules it reuses rather than re-derives) **+** `.claude/rules/desktop-notifications.md` (its outcome must stay a translation of `audio_batch`'s own typed class). Touching `CUT_ACTIVITY_JS` also means the Raw Cutter R12 bullet above, `tests/test_raw_cutter_activity.py` and `tests/test_render_activity.py` — **both** spell the selector out in full |
 | Settings → **Video Analysis Cache**, the shared cache folder, the Import button, or Cache Management's analysis category | `.claude/rules/shared-analysis-cache.md` **+** `.claude/rules/stage5-cache-identity.md` (the directory is deliberately not part of identity) |
 | `_settings_on_load`, the one server-side `app.load`, `pref_collision` / `_on_collision_policy_change`, `_on_reset_folder_prefs`, or **any new saved option in the Settings panel** | the *Settings preference consistency* bullet above **+** `.claude/rules/desktop-notifications.md` (the sibling option shares both the page-load reader and the no-op-guard rule) — and `tests/test_settings_pref_consistency.py`, which executes the shipped handlers against the real store rather than asserting about them. A new option is not finished until it is in `_settings_on_load` **and** its writer carries the no-op guard |
 | Stage 0 / scan / planner timings surfaced in the UI | `.claude/rules/scale-diagnostics.md` |

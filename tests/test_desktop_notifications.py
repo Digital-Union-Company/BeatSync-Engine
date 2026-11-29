@@ -1311,8 +1311,16 @@ def _kwargs(call):
 #: Every click whose terminal outcome the accepted scope names as an event source. The `.then()`
 #: drain is chained onto each one, which is what keeps every pinned `inputs`/`outputs` list and
 #: emitted arity byte-identical.
+#:
+#: [FORK] Digital-Union (R15-B): `audio_batch_start_btn.click` is the EIGHTH, appended. A folder
+#: batch is the thing an operator walks away from, which is the whole case for announcing it -- and
+#: it is its own event source rather than a flavour of `audio_cut_btn.click` because the two have
+#: different terminal classifications, different counts and a different job label. Adding it here is
+#: deliberate: this tuple is the registry, so a producer that is not listed fails the count below
+#: rather than quietly acquiring a delivery nobody reviewed.
 _PRODUCING_CLICKS = ("process_btn.click", "render_selected_variants_btn.click",
                      "cut_run_btn.click", "cut_batch_start_btn.click", "audio_cut_btn.click",
+                     "audio_batch_start_btn.click",
                      "prep_scan_btn.click", "prep_analyze_btn.click")
 
 
@@ -1444,9 +1452,10 @@ def test_the_seven_producers_take_an_injected_session_and_no_new_input():
     from conftest import INJECTED_ANNOTATIONS
 
     tree = _tree(_GUI)
+    # [FORK] R15-B: `_on_audio_batch_run_ui` is the eighth, held to the identical rule.
     producers = ("process_video_guarded", "render_selected_variants_guarded", "_on_cut_run",
-                 "_on_cut_batch_run_ui", "_on_audio_cut", "_on_prep_scan_click",
-                 "_on_prep_analyze_click")
+                 "_on_cut_batch_run_ui", "_on_audio_cut", "_on_audio_batch_run_ui",
+                 "_on_prep_scan_click", "_on_prep_analyze_click")
     for name in producers:
         arguments = _func(tree, name).args.args
         assert arguments[-1].arg == "request", name
@@ -1477,6 +1486,10 @@ _PRODUCER_CALLS = {
     "_on_cut_batch_run_ui": ("_notify_cut_batch", 1),
     # Four: the export terminal, plus the three failures that follow the analysis.
     "_on_audio_cut": ("_notify_audio_cut", 4),
+    # [FORK] R15-B: ONE for the whole folder batch, from its single terminal frame. **Never one per
+    # source and never one per clip** -- which is exactly what this count is here to pin, because
+    # the obvious wrong implementation is a call inside the per-source loop.
+    "_on_audio_batch_run_ui": ("_notify_audio_batch", 1),
     # One, shared by Scan and Analyze, which `operation` tells apart.
     "_run_prep_in_worker": ("_notify_library", 1),
 }
@@ -1494,7 +1507,14 @@ def test_each_producer_notifies_exactly_where_it_is_authorised_to(handler, expec
 
 
 def test_the_publisher_has_exactly_the_six_translators_as_callers():
-    """Everything else must go through one of them, so no call site can invent a vocabulary."""
+    """Everything else must go through one of them, so no call site can invent a vocabulary.
+
+    [FORK] Digital-Union (R15-B): **seven** now. The name is kept so the history of this contract
+    stays readable, and the point of it is unchanged -- the set is exact, so a job handler reaching
+    `_notify_publish` directly still fails here. `_notify_audio_batch` is a translator in exactly the
+    same sense as the other six: it maps `audio_batch`'s own typed `TERMINAL_*` class and that
+    module's own `summarise` counts onto an outcome token, and derives nothing from a status string.
+    """
     tree = _tree(_GUI)
     callers = set()
     for node in ast.walk(tree):
@@ -1505,7 +1525,8 @@ def test_the_publisher_has_exactly_the_six_translators_as_callers():
                     and inner.func.id == "_notify_publish"):
                 callers.add(node.name)
     assert callers == {"_notify_render", "_notify_render_batch", "_notify_cut",
-                       "_notify_cut_batch", "_notify_audio_cut", "_notify_library"}, callers
+                       "_notify_cut_batch", "_notify_audio_cut", "_notify_audio_batch",
+                       "_notify_library"}, callers
 
 
 def test_no_translator_can_raise_into_a_finished_jobs_terminal_path(tmp_path):
@@ -2269,6 +2290,10 @@ def test_no_substitution_placeholder_survives_into_a_shipped_script(name):
 
 _INJECTED_PRODUCERS = ("process_video_guarded", "render_selected_variants_guarded",
                        "_on_cut_run", "_on_cut_batch_run_ui", "_on_audio_cut",
+                       # [FORK] R15-B: the eighth. Its body is long and it names several things
+                       # that could plausibly be called a request, so the mechanical rule is
+                       # exactly as useful here as it was for the Variant Lab batch.
+                       "_on_audio_batch_run_ui",
                        "_on_prep_scan_click", "_on_prep_analyze_click")
 
 

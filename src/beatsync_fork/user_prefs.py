@@ -56,6 +56,29 @@ AUDIO_PREVIEW_DISCARDED = "audio_preview_discarded"
 # it was a fixed property of the installation -- so it is a *new* key rather than a reuse of one.
 RENDER_OUTPUT = "render_output"
 
+# [FORK] Digital-Union (R15-B Audio Cutter Folder Batch): **no key was added here, deliberately.**
+#
+# The accepted scope made it conditional -- *"Add a narrowly scoped remembered batch-input folder
+# only if needed"* -- and it is not needed. The folder that matters is where clips LAND, and the
+# batch reuses the existing `AUDIO_CUTTER_OUTPUT` destination for exactly that, so the operator's
+# one answer to "where do finished audio clips go" serves both modes and cannot disagree with
+# itself. What would have been added is a remembered *input* folder, i.e. a text box that starts
+# pre-filled.
+#
+# Adding it was measured as costing more than it is worth, in one of two ways:
+#
+#   * every `LAST_USED_KEYS` entry is persisted by `_on_save_folder_prefs`, whose fourteen inputs
+#     map POSITIONALLY onto fourteen parameters followed by two defaulted ones that several suites
+#     pass positionally. A fifteenth would shift that contract for a convenience; or
+#   * the alternative is writing `preferences.json` from inside the batch handler -- a new write
+#     path to the preference store from a long-running job, which is precisely the kind of side
+#     channel the Settings Preference Consistency work spent two rounds removing.
+#
+# `save_preferences` also replaces the whole file and writes `""` for any key its caller omits, so a
+# key added to `KEYS` without a matching entry in that handler would be silently blanked on every
+# Save defaults press. Three ways to get it subtly wrong, for a pre-filled box; the batch folder
+# starts empty with a placeholder and a Browse button instead.
+
 #: Destinations the operator deliberately configures, versus the merely-convenient last-used
 #: inputs. Both are remembered; only the first group is presented as "defaults" in the UI.
 DESTINATION_KEYS = (CLIPS_LIBRARY, CLIPS_REJECTED, RAW_CUTTER_OUTPUT,

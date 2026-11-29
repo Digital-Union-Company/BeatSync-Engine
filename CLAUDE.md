@@ -197,6 +197,26 @@ These apply in almost every session. Each has a scoped rule with the full contra
   pristine `13cdfa48`.
   Shuffle is an explicit seeded one-time reorder — there is no randomness on the render path. →
   `.claude/rules/music-playlist.md`
+- **The Audio Cutter Folder Batch (R15-B) is the shipped single cut applied to many files, and
+  nothing more.** `audio_cutter` is called unchanged once per source;
+  `audio_batch.BatchSettings.as_settings()` returns the **exact** dict `gui._audio_settings`
+  produces, pinned against that resolver's own `Return` node, so the six cutting controls are the
+  *same widgets* both modes read and a batch provably cannot be tuned differently. **R15-A stayed
+  cancelled** — one result per source from its **first** audio stream, measured by publishing a
+  **1ch** clip from an MKV whose second track is stereo (channel layout is preserved by omission, so
+  the published channel count *is* which stream was decoded). A video with **no audio stream** is
+  `skipped` with a stated reason, never `failed`, and "FFprobe failed" is told apart from "no audio
+  stream" from the **raw probe output**, because `parse_probe().has_audio` answers `False` for both.
+  Clips are **staged, validated by FFprobe, then published by one no-replace same-directory
+  rename** — and the staging marker sits *before* the extension, because FFmpeg infers its muxer
+  from the extension and a name ending in `.part` writes nothing at all (measured, on all five
+  sources of the first real run). Admission is a **new narrow mutex, deliberately not
+  `_RENDER_LOCK`**: it serialises Single File against Folder Batch and nothing else, because the
+  Audio Cutter touches neither `input/processing` nor `output/` nor a render's sources. Cancel
+  **terminates and reaps the live FFmpeg child** rather than waiting it out, which is the one thing
+  the Raw Cutter's boundary-only stop does not do. The review handoff is **R15-C's, untouched** — a
+  `MODE_BATCH` record into the existing `audio_handoff_state`, so there is no second review surface
+  and no second source-discovery engine. → `.claude/rules/audio-batch.md`
 - **Cancellation (C3-R1A, extended into Stage 5 by FUN Stage-5 Cancel).** Exactly one
   `RenderLifecycle` per top-level render event — one Create Music Video click, or the **whole**
   2–4-candidate batch. FFmpeg-class children are terminated *and reaped* before `RenderCancelled`

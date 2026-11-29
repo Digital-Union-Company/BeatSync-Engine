@@ -1307,18 +1307,53 @@ def test_the_epoch_is_compared_inside_the_mint_not_beside_it(gui_tree: ast.Modul
         assert "_audio_page_epoch" in ast.unparse(_func(gui_tree, event)), event
 
 
+#: [FORK] Digital-Union (R15-B): the module-level `_AUDIO*` names that are allowed to hold live
+#: machinery, each with the reason it is not what this test was written to forbid.
+#:
+#: R15-C's boundary is about the **review page lifecycle**: no second `ScanCoordinator`, no second
+#: lock over pages, no second notion of "the current page". The three names below belong to the
+#: Audio **Cutter's** job admission, which is a different concern that did not exist when this test
+#: was written — and the alternative, joining `_RENDER_LOCK`, was rejected on measured grounds
+#: (see `.claude/rules/audio-batch.md`). The `ScanCoordinator` ban below stays **absolute** for
+#: every name including these, which is the part of the rule that is actually about review.
+_R15B_ADMISSION_NAMES = {
+    # The Audio Cutter's own admission mutex: Single File against Folder Batch, nothing else.
+    "_AUDIO_CUT_LOCK": "threading.Lock()",
+    # The lock guarding the two slots below.
+    "_AUDIO_JOB_LOCK": "threading.Lock()",
+}
+
+
 def test_no_new_coordinator_was_introduced(gui_tree: ast.Module, gui_source: str):
     """The boundary the task set. The epoch lives in the registry that already owns pages, and no
-    second ScanCoordinator, lock, thread or module-level lifecycle object was added for audio."""
+    second ScanCoordinator, lock, thread or module-level lifecycle object was added for audio
+    **review**.
+
+    [FORK] R15-B added a narrow admission mutex for the Audio **Cutter**, which is a different
+    concern. It is allowed **by exact name and by exact value** — so the exception cannot widen
+    into "any `_AUDIO*` name may hold a lock", and a fourth one has to be argued for here.
+    """
     for node in gui_tree.body:
         if (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id.upper().startswith("_AUDIO")):
+            name = node.targets[0].id
             value = ast.unparse(node.value)
-            assert "ScanCoordinator" not in value, f"{node.targets[0].id} is a second coordinator"
+            # Absolute, for every name: a second page coordinator is the thing R15-C forbade.
+            assert "ScanCoordinator" not in value, f"{name} is a second coordinator"
+            if name in _R15B_ADMISSION_NAMES:
+                assert value == _R15B_ADMISSION_NAMES[name], (name, value)
+                continue
             assert "Lock" not in value and "Thread" not in value, \
-                f"{node.targets[0].id} holds live machinery"
+                f"{name} holds live machinery"
     assert "_AUDIO_SCANS" not in gui_source
+    # The job and panel slots are plain, empty and module-level by the same argument the Raw
+    # Cutter's `_cutter_job` rests on: the mutex admits one audio job at a time, so there is never
+    # more than one. Asserted as values, so neither can quietly become a coordinator.
+    slots = {n.targets[0].id: ast.unparse(n.value) for n in gui_tree.body
+             if isinstance(n, ast.Assign) and len(n.targets) == 1
+             and getattr(n.targets[0], "id", "") in ("_AUDIO_BATCH_JOB", "_AUDIO_BATCH_PANEL")}
+    assert slots == {"_AUDIO_BATCH_JOB": "None", "_AUDIO_BATCH_PANEL": "{}"}, slots
 
 
 def test_the_registry_epoch_and_claim_contract():

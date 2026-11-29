@@ -2312,6 +2312,97 @@ INFO_AUDIO_BUTTONS = (
     "refuses a plan that no longer matches them."
 )
 
+# =============================================================================================
+# [FORK] Digital-Union (R15-B): Audio Cutter Folder Batch V1 — the same cut, applied to a folder.
+#
+# Every string below describes the batch half of the EXISTING tab. There is no new top-level tab
+# and no second set of cutting settings: the threshold, minimum silence, padding, minimum clip
+# length, format and soft-edges controls above are shared by both modes, which is why none of them
+# is repeated here.
+# =============================================================================================
+
+AUDIO_MODE_SINGLE = "Single File"
+AUDIO_MODE_BATCH = "Folder Batch"
+
+LABEL_AUDIO_MODE = "🎛️ Mode"
+INFO_AUDIO_MODE = (
+    "**Single File** analyses one recording and shows you the plan before it writes anything. "
+    "**Folder Batch** cuts every supported file in a folder in one go, with no per-file approval — "
+    "the settings below apply to all of them. Switching modes keeps your file, folder and settings "
+    "exactly as they are."
+)
+
+LABEL_AUDIO_BATCH_FOLDER = "📂 Input folder (recordings to cut)"
+PLACEHOLDER_AUDIO_BATCH_FOLDER = r"J:\Recordings\Session 12"
+INFO_AUDIO_BATCH_FOLDER = (
+    "Every supported audio file **and every video with an audio track** found here is cut with the "
+    "settings below. Read in place — nothing is uploaded, moved or modified. Supported: WAV, MP3, "
+    "FLAC, M4A, AAC, OGG, OPUS, WMA, MP4, MKV, MOV, M4V, AVI, WebM."
+)
+LABEL_AUDIO_BATCH_RECURSIVE = "Include subfolders"
+INFO_AUDIO_BATCH_RECURSIVE = (
+    "On, the whole tree under the input folder is cut and the output mirrors its structure. Off, "
+    "only files sitting directly in that folder are."
+)
+LABEL_AUDIO_BATCH_COUNT = "🔢 Count Files"
+INFO_AUDIO_BATCH_COUNT = (
+    "Optional. Counts the files that would be processed and reads nothing else — no file is "
+    "opened, probed or written."
+)
+LABEL_AUDIO_BATCH_DISCOVERY = "Files found"
+PLACEHOLDER_AUDIO_BATCH_DISCOVERY = (
+    "Press Count Files to see how many recordings would be processed. Nothing is read or written."
+)
+
+LABEL_AUDIO_BATCH_START = "✂️ Start Folder Batch"
+LABEL_AUDIO_BATCH_CANCEL = "⏹️ Cancel Batch"
+INFO_AUDIO_BATCH_ACTIONS = (
+    "Each source gets its own folder inside one new timestamped batch folder, so two recordings "
+    "with the same name can never overwrite each other and nothing existing is ever replaced. "
+    "**Cancel Batch really stops it** — the FFmpeg process running at that moment is ended, and "
+    "every clip already finished is kept and still offered for review."
+)
+
+LABEL_AUDIO_BATCH_PROGRESS = "Batch progress"
+LABEL_AUDIO_BATCH_STATUS = "Batch status"
+PLACEHOLDER_AUDIO_BATCH_STATUS = "Nothing is running."
+LABEL_AUDIO_BATCH_SUMMARY = "Batch result"
+PLACEHOLDER_AUDIO_BATCH_SUMMARY = (
+    "The per-source result appears here when the batch finishes, is cancelled, or stops."
+)
+
+AUDIO_BATCH_RUNNING_TITLE = "Cutting a folder of recordings"
+AUDIO_BATCH_DONE_TITLE = "Batch finished"
+AUDIO_BATCH_PARTIAL_TITLE = "Batch finished with failures"
+AUDIO_BATCH_CANCELLED_TITLE = "Batch cancelled"
+AUDIO_BATCH_FAILED_TITLE = "Batch stopped on an unexpected error"
+AUDIO_BATCH_STORAGE_FULL_TITLE = "Batch stopped — the output drive is full"
+AUDIO_BATCH_RECORD_LOST_TITLE = "Batch finished but the record was lost"
+AUDIO_BATCH_NOT_RUN_TITLE = "Batch did not run"
+
+AUDIO_BATCH_DONE_STATUS = "✅ Batch finished."
+# [FORK] Digital-Union (R15-B): a batch that reached the end of its list with a failed source is
+# NOT a clean success, and this line is the one place that said it was. Caught by the browser smoke
+# rather than by a test: the panel directly above read "Batch finished with failures" in its failed
+# tone and the summary listed both problem sources, while this box showed a green tick — three
+# renderings of one classification and one of them disagreeing. It is selected from the terminal
+# CLASS, never from a count or from the summary text.
+AUDIO_BATCH_DONE_WITH_FAILURES_STATUS = "⚠️ Batch finished, with failures. See the result below."
+AUDIO_BATCH_CANCELLED_STATUS = "⏹️ Batch cancelled. Finished clips were kept."
+AUDIO_BATCH_STORAGE_FULL_STATUS = "🛑 Batch stopped — the output drive is full."
+AUDIO_BATCH_PROGRESS_NOTE = (
+    "Each clip is written to a temporary name, checked, and only then published under its real "
+    "name — so a clip interrupted part-way through never appears as a finished one."
+)
+AUDIO_BATCH_CANCEL_REQUESTED = (
+    "⏹️ Stop requested. Ending the FFmpeg process for the current source; finished clips are kept."
+)
+AUDIO_BATCH_CANCEL_IDLE = "No audio batch is running."
+AUDIO_BATCH_BUSY_MESSAGE = (
+    "❌ An Audio Cutter job is already running. Wait for it to finish, or press Cancel Batch, then "
+    "start this one. Nothing was read or written."
+)
+
 # [FORK] Digital-Union (R15-C): eleven strings were removed from here with the Audio Cutter's own
 # review half, because nothing renders them any more:
 #
@@ -2504,7 +2595,12 @@ INFO_AUDIO_OPEN_IN_PREVIEW = (
     "**Media Library → Audio Review**, which is where exported clips are kept or discarded. It "
     "only fills the folder in — you still press Scan Folder there, and nothing is read, moved or "
     "renamed until you do. Any review already open in Audio Review is cleared first, so a Keep or "
-    "Discard can never be applied to the folder you just navigated away from."
+    "Discard can never be applied to the folder you just navigated away from.\n\n"
+    # [FORK] Digital-Union (R15-B): one sentence, because the button is now reached from two job
+    # shapes and the shape decides whether subfolders are included. The record carries that
+    # (`cut_handoff.recursive_for`), so this is describing it rather than instructing anything.
+    "After a **Folder Batch** it hands over the whole batch folder with subfolders included, so "
+    "every source's clips are reviewed together in one pass."
 )
 #: [FORK] Digital-Union (R15-C): pressed with no finished cut behind it. It names the reason rather
 #: than a folder, because there is no folder -- and deliberately points at Audio Review's own

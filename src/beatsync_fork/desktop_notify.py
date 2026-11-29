@@ -51,6 +51,12 @@ JOB_VARIANT_BATCH = "variant_batch"
 JOB_RAW_CUTTER = "raw_cutter"
 JOB_RAW_CUTTER_BATCH = "raw_cutter_batch"
 JOB_AUDIO_CUTTER = "audio_cutter"
+# [FORK] Digital-Union (R15-B): the Audio Cutter's folder batch is its own job kind, for the same
+# reason `JOB_RAW_CUTTER_BATCH` is separate from `JOB_RAW_CUTTER`. A folder batch is the thing an
+# operator walks away from, and a toast reading "Audio Cutter finished" after a 60-source run tells
+# them nothing about which of the two jobs they started it was. **Exactly ONE notification is
+# published for the whole admitted batch** -- never one per source and never one per clip.
+JOB_AUDIO_CUTTER_BATCH = "audio_cutter_batch"
 JOB_LIBRARY_ANALYSIS = "library_analysis"
 JOB_LIBRARY_SCAN = "library_scan"
 
@@ -63,6 +69,7 @@ JOB_LABELS = {
     JOB_RAW_CUTTER: "Raw Cutter",
     JOB_RAW_CUTTER_BATCH: "Raw Cutter batch",
     JOB_AUDIO_CUTTER: "Audio Cutter",
+    JOB_AUDIO_CUTTER_BATCH: "Audio Cutter batch",
     JOB_LIBRARY_ANALYSIS: "Library analysis",
     JOB_LIBRARY_SCAN: "Library scan",
 }
@@ -603,7 +610,8 @@ def outcome_from_counts(completed, failed, *, cancelled=False):
 
 __all__ = [
     "JOB_RENDER", "JOB_VARIANT_BATCH", "JOB_RAW_CUTTER", "JOB_RAW_CUTTER_BATCH",
-    "JOB_AUDIO_CUTTER", "JOB_LIBRARY_ANALYSIS", "JOB_LIBRARY_SCAN",
+    "JOB_AUDIO_CUTTER", "JOB_AUDIO_CUTTER_BATCH",
+    "JOB_LIBRARY_ANALYSIS", "JOB_LIBRARY_SCAN",
     "JOB_LABELS", "JOB_KINDS",
     "OUTCOME_SUCCESS", "OUTCOME_PARTIAL", "OUTCOME_FAILED", "OUTCOME_CANCELLED",
     "OUTCOMES", "OUTCOME_VERBS", "OUTCOME_BODIES",
