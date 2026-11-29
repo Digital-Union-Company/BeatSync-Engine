@@ -20,7 +20,53 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
-### Auto Repeat to Fit R4 — one bound per artifact is not a bound on the job — 2026-11-29 (**source only, not released**)
+### Released — 2026-11-29 (Auto Repeat to Fit V1 + R2 + R3 + R4 merged as `0a8f832f` and installed)
+
+PR #119 (head `7e39dda5`) merged into `main` as the ordinary two-parent merge commit **`0a8f832f`**,
+and installed as the current production release. The merged tree is `dd325e13` — **byte-for-byte the
+tree the acceptance gate tested**, because a merge commit's tree is the merge result and `main`
+(`c369934a`) was a direct ancestor of the candidate, so no unreviewed source entered `main`. Verified
+from the GitHub API rather than from a local ref. Four commits landed: V1 (`f75b6ffa`), R2
+(`d3ab35a5`), R3 (`7dd714d8`) and R4 (`7e39dda5`). The production checkout
+`I:\GITHUB\BeatSync-Engine` on `runtime/digitalunion-main` was advanced by a **fast-forward only**
+merge to `0a8f832f`, and its working tree is `dd325e13` with zero modified paths.
+
+**Owner approval is EVIDENCE-BASED, and that distinction is the point of this paragraph.** The owner
+authorised the capacity correction, the merge and the install after accepting the delegated V1 / R2 /
+R3 GUI and technical evidence. **The owner did not personally perform an attended playtest.** Nothing
+in this repository should be read as claiming manual owner testing of Auto Repeat to Fit.
+
+What the approval rests on, all of it machine-measured rather than observed by a person:
+
+- the resolver choosing **3× / 2× / 1× / 3× (playlist)**, each independently re-derived as minimal,
+  with 900 / 600 / 300 / 1350 frames exact, and a 361 s clip refused with nothing rendered;
+- 12/12 mutation controls caught;
+- the four write boundaries each gated, the first PCM write **bounded** as well as predicted, and a
+  `-fs`-stopped decode refused by size rather than accepted as a complete cycle;
+- R4's cumulative-allowance correction, reproduced on the R3 tree first (**2.34×** the allowance,
+  peaking at **4.68×**) and verified corrected by 12/12 real-FFmpeg probes;
+- an ordinary playlist master **byte-identical** to one built with no `-fs` anywhere (same SHA-256);
+- the full repository suite: **12 390 passed, 25 skipped, 0 failed**.
+
+**Residual limitations carried into this release by explicit owner authorisation**, recorded here
+rather than resolved:
+
+1. one observed **1349-frame** result against an expected 1350 (53.960 s video, 54.000 s audio).
+   Twelve subsequent automatic/manual comparison renders produced exact counts with matching decoded
+   checksums. **The precise cause remains unestablished**; a pre-existing rendering-core mechanism is
+   plausible, but the comparison does not prove that mechanism caused the occurrence. The rendering
+   core was **not** modified, no frame-count assertion was weakened and no frame padding was added;
+2. **sample width** on the FFprobe fallback geometry path is asserted from the requested encoding,
+   not independently measured;
+3. native picker dialogs, listening quality and OS-visible desktop notifications remain
+   **unverified**;
+4. R3 verified the terminal Variant Lab outcome but **not** the notification envelope;
+5. **no attended owner playtest** was performed.
+
+The four entries below are preserved **as written**, each describing its own round at the time it was
+authored. They are the record of what was built; this note is the record of what shipped.
+
+### Auto Repeat to Fit R4 — one bound per artifact is not a bound on the job — 2026-11-29 (as written; see the release note above for what actually shipped)
 
 The final capacity correction of roadmap item 7a. R3's resolver, rendering behaviour, voice
 placement, frame-lock contract, Stage-5 cache identity and accepted GUI presentation are preserved
@@ -98,7 +144,7 @@ present, no bare `except:`, every clause discarding and re-raising), and a laten
 itself is fixed on the way — `ast.unparse(h.type)` raises on a bare `except`, so its own
 bare-except check could never have been reached to fail.
 
-### Auto Repeat to Fit R3 — the first write is bounded, and a geometry has two instruments — 2026-11-29 (**source only, not released**)
+### Auto Repeat to Fit R3 — the first write is bounded, and a geometry has two instruments — 2026-11-29 (as written; see the release note above for what actually shipped)
 
 R3 of roadmap item 7a, a bounded final gate. R2's resolver, rendering behaviour, voice placement and
 accepted GUI presentation are preserved exactly; **no timeline, extraction or assembly module is
@@ -162,7 +208,7 @@ one new observation: that branch emits **no diagnostic**, which is why the speci
 be attributed from the retained evidence. Making it observable is a rendering-core change and is
 deliberately left to its own task.
 
-### Auto Repeat to Fit R2 — capacity and integration hardening — 2026-11-29 (**source only, not released**)
+### Auto Repeat to Fit R2 — capacity and integration hardening — 2026-11-29 (as written; see the release note above for what actually shipped)
 
 R2 of roadmap item 7a. V1's resolver, rendering behaviour and accepted GUI presentation are
 preserved exactly; what changes is **where a capacity gate sits and what it counts**.
@@ -227,7 +273,7 @@ terminal notification envelope, manual slider at 7 ignored, shared impossible pl
 the batch with one candidate not attempted). **The native Add tracks dialog remains unverified** —
 the launcher fixture replaces only the PowerShell child that holds it.
 
-### Auto Repeat to Fit Voice Layers V1 — 2026-11-29 (roadmap item 7a; **source only, not released**)
+### Auto Repeat to Fit Voice Layers V1 — 2026-11-29 (roadmap item 7a; as written; see the release note above for what actually shipped)
 
 R7.3's **fourth** overflow mode, and the resolver `.claude/rules/music-repeat.md` recorded as the
 one thing it was waiting on. One sentence of product: *if my voice clips do not fit, play the music
