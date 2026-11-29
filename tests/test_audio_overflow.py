@@ -709,11 +709,19 @@ def test_the_widget_exists_stores_internal_policy_names_and_defaults_to_strict()
     with open(_GUI, "r", encoding="utf-8") as handle:
         source = handle.read()
     assert "voice_overflow = gr.Radio(" in source
-    block = source[source.index("voice_overflow = gr.Radio("):][:1200]
+    # [FORK] Auto Repeat to Fit V1: 2400 rather than 1200. The window has to reach past the fourth
+    # choice to the `info=` below it, and that choice carries the comment explaining why its value
+    # comes from `fork_auto_repeat` rather than `fork_audio_mix`.
+    block = source[source.index("voice_overflow = gr.Radio("):][:2400]
     for policy in ("OVERFLOW_STRICT", "OVERFLOW_SKIP", "OVERFLOW_TRIM"):
         assert f"fork_audio_mix.{policy}" in block, policy
     assert "value=fork_audio_mix.DEFAULT_OVERFLOW_POLICY" in block
     assert "info=INFO_VOICE_OVERFLOW" in block, "the control needs its tooltip"
+    # [FORK] Auto Repeat to Fit V1: the fourth choice, whose value belongs to the OTHER module
+    # because it is not a placement policy. The three above still come from `fork_audio_mix`, which
+    # is what keeps `OVERFLOW_POLICIES` exactly the set the planner understands.
+    assert "fork_auto_repeat.OVERFLOW_AUTO_REPEAT" in block
+    assert "CHOICE_VOICE_OVERFLOW_AUTO_REPEAT" in block
 
 
 def test_the_tooltip_explains_all_three_modes():
@@ -722,6 +730,21 @@ def test_the_tooltip_explains_all_three_modes():
     for phrase in ("Strict", "Skip", "Trim", "0.5", "Avoid drops", "filename"):
         assert phrase in info, phrase
     assert "never modified" in info, "it must say the user's audio files are left alone"
+
+
+def test_the_tooltip_also_explains_the_fourth_mode_and_its_consequences():
+    """[FORK] Auto Repeat to Fit V1. An operator picking this option gets a LONGER VIDEO, which is
+    a consequence none of the other three has, so the text has to say so — along with the ceiling,
+    that the count is the smallest one that works, that nothing is dropped or shortened, that the
+    slider is switched off while it is selected, and that a playlist repeats whole."""
+    import ui_content
+    info = ui_content.INFO_VOICE_OVERFLOW
+    for phrase in ("Repeat Music to Fit", "30", "smallest", "longer",
+                   "Nothing is skipped and nothing is shortened", "refused",
+                   "whole ordered playlist", "slider"):
+        assert phrase in info, phrase
+    assert "30" in ui_content.CHOICE_VOICE_OVERFLOW_AUTO_REPEAT, (
+        "the ceiling belongs in the choice label too, before the operator picks it")
 
 
 @pytest.mark.parametrize("handler", [

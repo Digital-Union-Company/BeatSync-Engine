@@ -135,7 +135,9 @@ four paths: a failing, timing-out, cancelled or empty-output decoder each left a
 ## The audio master: decode each, join once, then verify the SAMPLE COUNT
 
 ```
-1. DECODE EACH   ffmpeg -i <track> -vn -map 0:a:0 -c:a pcm_s24le -ar 48000 -ac 2   NN.wav
+1. DECODE EACH   ffmpeg -i <track> -vn -map 0:a:0 -c:a pcm_s24le -ar 48000 -ac 2 -fs <remaining>
+                 ...and the REMAINING allowance is re-derived per track          NN.wav
+1b. CHECK        the joined master, from the tracks' MEASURED geometry: ceiling, and room left
 2. JOIN          ffmpeg -f concat -safe 0 -i list.txt -c copy                      master.wav
 3. VERIFY        master frames == SUM of the decoded tracks' frames, EXACTLY
                  and the probed duration agrees to within 1 ms
@@ -187,6 +189,19 @@ four paths: a failing, timing-out, cancelled or empty-output decoder each left a
   before the operator commits. A soundtrack above `MAX_MASTER_BYTES` is refused outright: a WAV
   `data` size is a 32-bit field, so a longer one would be written with a wrapped header and would
   desynchronise.
+- **Each per-track decode is BOUNDED as well as predicted (R3 / F1).** `_refuse_impossible_sizes`
+  sums the tracks' own **container** durations, so a container that under-reports admits a decode
+  larger than the figure it was admitted on — the same exposure R3 found and closed on the decoded
+  cycle. `build_decode_command`'s third argument is `audio_master.decode_write_bound(...)`, applied
+  as FFmpeg's own `-fs`; `0` emits the pre-R3 argv unchanged. The prediction and the bound are given
+  the **same** free-space figure, resolved once, because measuring twice would let them disagree
+  about one volume inside one call. Reaching the bound is a `PlaylistBuildError` — this render's
+  volume, not the operator's file — raised **before** `measure_frames`, because `-fs` exits 0 and
+  FFmpeg rewrites the header to match what it wrote, so every later measurement agrees with the
+  truncation. The reading rule for the secondary instrument now lives in `audio_master`
+  (`parse_probe_geometry`, `PROBE_GEOMETRY_ENTRIES`) because `music_repeater` needs the identical
+  one; `probe_frame_count` delegates to it and keeps only the invocation. See
+  `.claude/rules/audio-capacity.md`.
 
 ## Repeat Playlist capacity and format limits (R2 / F3)
 
@@ -225,11 +240,40 @@ required = peak + MIN_FREE_SCRATCH_BYTES
   `capacity_verdict`, so the two cannot disagree and the operator learns before committing.
 - **One definition of the ceiling**, in the pure module, because R2 needs the same number for two
   artifacts. Two copies of a limit are two limits waiting to disagree.
-- **R10's own module is deliberately untouched.** The task's instruction is to preserve Single
-  Track and Repeat Music behaviour, so the guard lives on the playlist path. **Known limitation,
-  recorded rather than fixed:** a 30× *single-track* render of a song longer than about 8¼ minutes
-  exceeds the same ceiling and is still unguarded. That is pre-existing R10 behaviour, out of R16's
-  scope, and fixing it belongs in a task that may change `music_repeater.py`.
+- **`capacity_verdict` is THE capacity calculator in this application, and Auto Repeat to Fit
+  generalised it rather than writing a second one.** Two keyword-only parameters were added, both
+  defaulting to R16's own answer so every pre-existing call is byte-identical — and both of R16's
+  messages are pinned against their literals by test:
+
+  * **`peak_bytes`**. `repeat_peak_bytes` is now a *named case* of `repeat_render_peak_bytes`,
+    which takes the larger of two moments instead of only the concatenate one:
+
+    ```
+    concatenate   [playlist master] + R10's decoded cycle copy + the repeated master  = P + 1 + N
+    mix down      [playlist master] + the repeated master + the mixed voice master    = P + 2N
+    ```
+
+    For every `N >= 2` the **mixdown** moment is larger, and automatic mode *always* has voice
+    clips — so counting only the concatenate moment there would be the same mistake R16's own
+    `(N + 2)` was introduced to correct, one artifact further along. `repeat_peak_bytes`'s answer
+    is unchanged for every existing caller.
+  * **`wording`**, a `CapacityWording` record of prose only. The arithmetic is shared; what a
+    refusal *calls* the artifact is per-feature, because "shorten the playlist" is unhelpful advice
+    to someone rendering a single track, and the automatic variants must not say "lower the repeat
+    count" at all — in automatic mode the operator did not choose it. `{fits}` moved out of the
+    sentence and into the remedy for exactly that reason.
+- **R10's own module was untouched by R16.** The task's instruction was to preserve Single Track
+  and Repeat Music behaviour, so the guard lived on the playlist path, and the single-track
+  exposure was recorded as *"fixing it belongs in a task that may change `music_repeater.py`"*.
+
+  **Auto Repeat to Fit is that task, and it closed the exposure for the automatic path** — it
+  checks the resolved count against the format ceiling and the measured volume before anything is
+  written, using the generalised peak above. **Two residuals are deliberately left open rather than
+  changed under an automatic-mode heading:** a *manual* `Repeat Music` 30× of a long single track
+  is still unguarded, and the *manual* `Repeat Playlist` gate above still counts only the
+  concatenate moment, so a manual playlist repeat **with voice** is checked less strictly than an
+  automatic one. Both are pre-existing, and an automatic refusal is strictly stronger than the
+  manual one — never weaker.
 
 ## Validation is of the WHOLE selection, and never returns a subset
 
@@ -409,8 +453,9 @@ Nothing about a playlist reaches `creative.py`, `creative_recipe.py`, `variant_l
 `variation.py` — creative variation must never modify the soundtrack's order or length.
 
 **The Variant Lab freezes it once**, from its own submitted arguments, before the candidate loop —
-exactly as it freezes the audio file, the source set, the encoder, `voice_overflow` and the repeat
-count. Comparing candidates is only meaningful when the thing that differs between them is their
+exactly as it freezes the audio file, the source set, the encoder, `voice_overflow` (which since
+Auto Repeat to Fit also carries the automatic-mode declaration, so that feature needed no batch
+change at all) and the repeat count. Comparing candidates is only meaningful when the thing that differs between them is their
 creative settings. Measured on a real 2-candidate batch over a 3-track playlist: both candidates
 450 frames, both 18.000000 s, and **byte-identical audio** (`ee7adf2d…`) with different video.
 
@@ -479,10 +524,87 @@ none of them.
 measurements (including a 2× playlist publishing **900 of 900** frames with A/V 0.0 ms apart and
 the tone sequence **A B C A B C**), and 1 579 focused regression tests.
 
-**Known limitations, measured and left open:** the L2 cache miss described above; and a 30×
-**single-track** render of a song longer than about 8¼ minutes still exceeds the one-WAV ceiling
-unguarded — pre-existing R10 behaviour, outside R16's scope, and fixing it belongs in a task
-permitted to change `music_repeater.py`. **Not implemented and deliberately so:** crossfades, DJ
+**Known limitations, measured and left open:** the L2 cache miss described above; and a *manual*
+30× **single-track** render of a song longer than about 8¼ minutes still exceeds the one-WAV
+ceiling unguarded — pre-existing R10 behaviour and outside R16's scope. Auto Repeat to Fit
+(`.claude/rules/auto-repeat.md`) closed that exposure for the **automatic** path, where the count is
+chosen rather than typed; the manual sliders are unchanged. **Not implemented and deliberately so:** crossfades, DJ
 mixing, automatic loudness mastering, per-song repeat, and a CLI flag — `video_processor.py`'s
 headless entry point renders a single audio file, exactly as it did, and R16 adds nothing to its
 argv.
+
+
+## R2 — the gate's two corrections, and where the calculator went
+
+[FORK] Auto Repeat to Fit R2. `playlist_repeat_capacity` now asks for the **requirement** rather
+than the occupancy, which moves it in both directions at once:
+
+- it no longer demands space for the **playlist master**, which is already on disk at that moment
+  and therefore already absent from the free space the figure is compared against. R16 counted it,
+  so the gate over-demanded one whole cycle and could refuse a render that would have fitted;
+- it now counts the **mixed voice master** when `mixed_master=True` says one will follow — a
+  full-length artifact that coexists with the repeated master. R16 counted only the concatenate
+  moment, so for every `N >= 2` with Audio Layers or Smart Mix active the gate under-demanded,
+  which is how a check passes and the write then fails. `gui.py` reads the flag from
+  `prepared_voices`, a decided fact at that point, never speculated from a Smart Mix setting that
+  may still resolve to zero placements.
+
+`mixed_master` defaults to `False`, so a caller that does not say keeps R16's own concatenate-only
+question — narrowed by the double-count fix and widened by nothing it did not ask for.
+
+**The calculator itself moved to `beatsync_fork/audio_master.py`** — moved, not copied, with every
+name re-exported here, so no caller and no pinned message changed. The reason is in
+`.claude/rules/audio-capacity.md`, and it is not cosmetic: R10 must not know a playlist exists, and
+importing a shared calculator out of a module called `music_playlist` would have broken the guard
+that protects exactly that claim. `MIN_FREE_SCRATCH_BYTES` moved with it for the same reason
+`MAX_MASTER_BYTES` already lived in the pure module, and `music_playlist_builder` re-exports it.
+
+`test_neither_r10_module_LEARNED_about_a_playlist` now reads the **executable** source of both R10
+modules rather than the raw file, because `music_repeater`'s comments have to explain why the
+calculator it imports lives where it does — that explanation is the invariant being *defended*, and
+a guard failing on it was testing prose. The guard still catches every import, identifier,
+parameter and call; `test_the_wording_parameter_carries_no_arithmetic` pins the one thing stripped
+comments could otherwise have hidden.
+
+## R4 — the allowance is per TRACK, and the join is measured before it runs
+
+[FORK] Auto Repeat to Fit R4 / F1. R3 bounded each decode with FFmpeg's own `-fs`, and derived that
+bound **once** before the loop. Every decoded track stays on disk until the join has read it, so the
+same allowance was handed out again for each track and spent several times over:
+
+> Measured on the R3 tree before any edit: three fixtures whose containers declared **0.2 s** each,
+> on an allowance of 2 216 102 bytes, decoded to 5 184 102 bytes — **2.34×** — with every individual
+> track passing `reached_by` honestly, because the largest was 2 016 102. The up-front estimate
+> understated the playlist by 5 011 506 bytes and had no way to find out.
+
+Two changes, both inside the existing builder and the existing calculator:
+
+- **the remaining allowance is re-derived before each decode**, from the one opening free-space
+  measurement less the **measured** sizes of the artifacts this invocation has already written. The
+  volume is measured once so the budget cannot grow again mid-playlist; the written bytes are
+  subtracted rather than re-measured because free space already excludes what is on disk, and doing
+  both would count every finished track twice. Measured after: the per-track bound falls
+  41 611 392 → 24 331 290 → 4 171 188 across a three-track playlist and refuses the third by name,
+  where R3's single bound admitted all three for 1.21× its allowance;
+- **the join is checked against the tracks' MEASURED geometry** (`_refuse_for_measured_join`), which
+  is the first moment both questions can be asked without a qualifier — the joined master's own WAV
+  ceiling, and whether it fits beside the decoded tracks. It reuses the same calculator with the
+  loop's running total, so there is no second definition of "room left", and asks for no `-fs`
+  margin because the join carries no `-fs`.
+
+**`-fs` is a stop-when-exceeded, not a byte reservation**, which R3 described as "at most the packet
+in flight" and is measured to be wrong — up to 259 366 bytes, three orders of magnitude past one
+24 576-byte PCM packet. `FS_OVERSHOOT_MARGIN_BYTES` is the gap between what FFmpeg is told and what
+it may write; the measurements and why the constant has the shape it does are in
+`.claude/rules/audio-capacity.md`.
+
+One consequence is recorded rather than hidden: the builder's `opening_bound.impossible` branch,
+which R3 documented as unreachable defence in depth, **is now a live path** — the margin can exceed
+what an under-reporting playlist's estimate left behind, and that refusal lands before any FFmpeg is
+started. The comment in the source is corrected.
+
+Unchanged by all of it: the whole-selection validation, the consumption-boundary identity re-check,
+the exact sample-count verification, the 1 ms cross-check, cancellation propagating untyped, and the
+single `finally` that cleans every owned path on every terminal path. An ordinary playlist still
+produces a **byte-identical** master — verified against one built with no `-fs` anywhere, same
+SHA-256.

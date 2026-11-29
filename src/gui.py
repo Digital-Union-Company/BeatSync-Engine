@@ -367,6 +367,14 @@ import music_repeater
 # playlist** by construction rather than by a new code path.
 from beatsync_fork import music_playlist as fork_playlist
 import music_playlist_builder
+# [FORK] Digital-Union (Auto Repeat to Fit V1): R7.3's fourth overflow mode, and the resolver
+# `.claude/rules/music-repeat.md` recorded as the one thing it was waiting on. Pure: it decides a
+# NUMBER, by asking the shipped voice-placement planner whether each candidate repeat count places
+# every clip in full. It decodes, probes, concatenates, renders and measures nothing -- R10's
+# `music_repeater` still owns the physical master (now through its own `prepare_cycle` /
+# `repeat_prepared_cycle` halves) and `music_playlist` still owns the one capacity calculator.
+# Imported here beside both for the same reasons.
+from beatsync_fork import auto_repeat as fork_auto_repeat
 
 #: [FORK] Digital-Union (Audio Layers V1 / D): where the placement read-out rides between the
 #: worker and the generator. It lives in `session_state` as ordinary render bookkeeping — the
@@ -3058,6 +3066,25 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
                        # Single Track render resolves no new module, builds no file and takes exactly
                        # the statements it took before.
                        playlist: tuple = (),
+                       # [FORK] Digital-Union (Auto Repeat to Fit V1): did the operator choose
+                       # R7.3's fourth mode? A plain BOOLEAN, resolved at the render boundary in
+                       # `_process_video_guarded_unlocked` from the one `voice_overflow` widget
+                       # value, exactly as the creative profile, both mix configs, the repeat count
+                       # and the playlist are. Appended with the legacy default and placed BEFORE
+                       # `lifecycle`, which the cancellation seam requires to stay last.
+                       #
+                       # A bool rather than the policy string, for the same measured reason
+                       # Freestyle threads a plain tuple and R16 threads plain primitives: several
+                       # suites AST-extract this function and execute it against a synthesised
+                       # namespace in which no fork module exists, so the body must not have to
+                       # call `fork_auto_repeat.is_auto(...)` to find out which path it is on.
+                       #
+                       # `False` is not a neutral value of a new code path -- it is the ONLY value
+                       # for which none of the code below runs at all. Every statement this feature
+                       # adds sits behind `if auto_repeat:` or `if auto_repeat_resolution:`, so a
+                       # Strict / Skip / Trim render resolves no new module, decodes no cycle,
+                       # consults no planner and takes exactly the statements it took before.
+                       auto_repeat: bool = False,
                        # [FORK] Digital-Union (C3-R1A): appended LAST with a default, same reasoning.
                        # `None` preserves today's exact behaviour -- no boundary check anywhere
                        # below ever fires, and RENDER_OUTCOME_KEY is still written truthfully.
@@ -3085,6 +3112,14 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
     # below read. `None` on a Single Track render, which is what keeps every added statement
     # unreached and the legacy path structurally intact.
     playlist_master_path = None
+    # [FORK] Digital-Union (Auto Repeat to Fit V1): two bare declarations before the `try`, for
+    # exactly the reasons the three above are -- the `finally` below discards the decoded cycle on
+    # every path including the early returns, and the resolution doubles as the "did automatic mode
+    # decide anything?" fact the report lines below read. Both `None` on a Strict / Skip / Trim
+    # render, which is what keeps every added statement unreached and the legacy path structurally
+    # intact. They resolve nothing: neither expression names a module.
+    auto_repeat_cycle = None
+    auto_repeat_resolution = None
     # [FORK] Digital-Union (Smart Mix V1 / E): same lifetime, same reason — the success panel asks
     # afterwards whether any SFX was actually used.
     smart_mix_plan = None
@@ -3414,16 +3449,23 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
             # wrote 10.4 GB past the 3.9 GB one-WAV ceiling, and failed only on R10's own duration
             # check *after* the write. Refusing here costs nothing; refusing there costs the write.
             #
-            # It is deliberately scoped to the playlist path. Single Track and Repeat Music keep
-            # exactly the behaviour they had -- the task's explicit instruction -- so a 30x
-            # single-track render of a very long song is unchanged, including its pre-existing
-            # exposure to the same ceiling, which is recorded as a known limitation rather than
-            # fixed here under a playlist heading.
+            # It was deliberately scoped to the playlist path in R16: Single Track and Repeat Music
+            # kept exactly the behaviour they had -- that task's explicit instruction -- so a 30x
+            # single-track render of a very long song was unchanged, including its pre-existing
+            # exposure to the same ceiling, recorded as a known limitation rather than fixed under
+            # a playlist heading. [FORK] Auto Repeat to Fit R2 / F1 is the task permitted to close
+            # it, and does so in `music_repeater` itself, at the write boundaries every shape
+            # passes through -- so this gate is no longer the only one, merely the earliest.
+            #
+            # [FORK] Auto Repeat to Fit R2 / F1: `mixed_master` is what makes this figure honest
+            # for an Audio Layers render. R16 counted only the concatenate moment, so with voice
+            # selected the gate under-demanded by a whole full-length master.
             if music_repeat > 1:
                 try:
                     music_playlist_builder.raise_for_capacity(
                         music_playlist_builder.playlist_repeat_capacity(
-                            prepared_playlist.total_seconds, music_repeat, session_dir))
+                            prepared_playlist.total_seconds, music_repeat, session_dir,
+                            mixed_master=bool(prepared_voices)))
                 except music_playlist_builder.PlaylistInputError as exc:
                     # A fact about what was REQUESTED -- the repeat count and the playlist are both
                     # batch-frozen, so every candidate would hit it identically.
@@ -3465,6 +3507,148 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
         )
         _stage5_summary(console_logger, beat_info.get("video_analysis"))
 
+        # [FORK] Digital-Union (Auto Repeat to Fit V1): the ONE place a repeat count is DECIDED
+        # rather than read, and the fourth mode of R7.3's `When voice clips do not fit`.
+        #
+        # **Why here, and not earlier.** The task's instruction is to resolve the count before
+        # expensive video analysis "wherever safely compatible with the existing pipeline", and it
+        # is not: the beat grid and the sections the planner needs are produced by Stages 1-3,
+        # which run inside the *same* `analyze_beats_auto` call as Stage 5. There is no seam
+        # between them that does not mean a second analysis pass over the same music -- which is
+        # precisely what "use a single analysis of the base soundtrack" forbids. So this is the
+        # earliest safe point: immediately after the one analysis returns, and before anything
+        # physical is built. Stage 6 extraction and encoding, which is where a render's real cost
+        # is, has not started.
+        #
+        # What it costs: ONE decode of the music to a canonical PCM cycle (R10's own step 1,
+        # reused through `prepare_cycle` rather than re-implemented) plus pure in-memory
+        # arithmetic. There is no 30-master search, no second analysis, and no second render: only
+        # the chosen count is ever concatenated, by R10's existing block a few lines below, from
+        # this very cycle.
+        #
+        # The submitted Repeat Music slider value is NOT read on this path -- the render boundary
+        # forced `music_repeat` to 1 when automatic mode was declared -- so the operator's manual
+        # value survives in their session untouched while provably influencing nothing.
+        if auto_repeat:
+            if event_callback is not None:
+                event_callback(ProgressEvent(
+                    stage=6, kind=EventKind.STATE,
+                    message="Repeat Music to Fit: measuring one repetition",
+                    data={"phase": "auto_repeat"}))
+            try:
+                # [FORK] Auto Repeat to Fit R2 / F2: `estimated_seconds` is what arms the gate on
+                # the FIRST PCM write. It is the analysed duration of the very audio file about to
+                # be decoded -- a good estimate, and still an estimate, which is why the verdict it
+                # produces says "about". Omitting it would leave this write exactly as unguarded as
+                # it was in V1.
+                auto_repeat_cycle = music_repeater.prepare_cycle(
+                    local_audio_path, session_dir, lifecycle=lifecycle,
+                    estimated_seconds=float(beat_info.get('audio_duration') or 0.0))
+            except music_repeater.MusicRepeatRequestError as exc:
+                # SHARED_FATAL. The WAV format ceiling is a fact about the music file itself, which
+                # is frozen for a whole batch, so every candidate would hit it identically -- the
+                # same split R16 makes for a playlist. Ordered BEFORE the base clause below, which
+                # would otherwise swallow it: it is a subclass, deliberately, so that a caller which
+                # has not learned the distinction keeps the conservative classification.
+                session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.SHARED_FATAL
+                return None, f'❌ Repeat Music to Fit: {exc}', session_state
+            except music_repeater.MusicRepeatError as exc:
+                # UNKNOWN_FATAL and fail-closed, for exactly R10's reason: a decode failure on
+                # this render's OWN generated artifact is indistinguishable here from a broken
+                # binary or a full disk, and this repository has no structured FFmpeg diagnostic
+                # classification able to tell them apart. A capacity refusal on one volume at one
+                # instant lands here too, and fail-closed is right for it as well.
+                session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.UNKNOWN_FATAL
+                return None, f'❌ Repeat Music to Fit: {exc}', session_state
+
+            def _auto_repeat_attempt(attempt):
+                """One STATE event per count tried. Measured activity, never a percentage.
+
+                There is deliberately no fraction and no ETA: how many counts will be tried is not
+                known until one of them fits, so any denominator would be invented.
+                """
+                if event_callback is not None:
+                    event_callback(ProgressEvent(
+                        stage=6, kind=EventKind.STATE,
+                        message=(f"Repeat Music to Fit: tried {attempt.repeat}x "
+                                 f"({'fits' if attempt.feasible else 'does not fit'})"),
+                        data={"phase": "auto_repeat", "tried": int(attempt.repeat),
+                              "feasible": bool(attempt.feasible)}))
+
+            try:
+                auto_repeat_resolution = fork_auto_repeat.resolve(
+                    prepared_voices,
+                    audio_mix or fork_audio_mix.AudioMixConfig(),
+                    base_duration=float(beat_info.get('audio_duration') or 0.0),
+                    base_times=beat_info.get('times'),
+                    base_sections=beat_info.get('sections'),
+                    cycle_seconds=auto_repeat_cycle.cycle_seconds,
+                    # The token is read through a zero-argument callable, never handed over as a
+                    # lifecycle: the pure module must not learn that `RenderLifecycle` exists. The
+                    # same discipline `qwen_progress.stream_worker_process` follows.
+                    cancel_check=(None if lifecycle is None else lifecycle.raise_if_cancelled),
+                    on_attempt=_auto_repeat_attempt,
+                )
+            except fork_auto_repeat.AutoRepeatInfeasible as exc:
+                # SHARED_FATAL, and unconditionally so -- the same argument `AudioMixPlanError`
+                # carries. Feasibility is decided by the voice selection, `start_delay_seconds`,
+                # `min_gap_seconds`, `avoid_drops` and `voice_overflow`, every one of which the
+                # Variant Lab batch freezes once from its own submitted arguments. The only audio
+                # value a candidate varies, `music_under_voice_percent`, reaches the duck floor
+                # *after* placement has already succeeded. So no candidate recipe can rescue it.
+                #
+                # There is deliberately NO fallback to Skip or Trim: the operator chose the one
+                # mode that promises every clip plays in full, and quietly dropping speech instead
+                # is the exact failure Audio Layers exists to refuse.
+                session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.SHARED_FATAL
+                return None, f'❌ Repeat Music to Fit: {exc}', session_state
+            except fork_auto_repeat.AutoRepeatError as exc:
+                # The planner answered something this feature cannot interpret -- a contract
+                # violation rather than a statement about the operator's files. Fail closed.
+                session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.UNKNOWN_FATAL
+                return None, f'❌ Repeat Music to Fit: {exc}', session_state
+
+            # The capacity gate, for the count that was CHOSEN rather than typed -- which is the
+            # whole reason it has to exist here. `music_playlist`'s one calculator does the
+            # arithmetic; this path supplies its own peak shape (automatic mode always has voice,
+            # so a full-length mixed master always coexists with the repeated one) and its own
+            # prose. It also closes the pre-existing SINGLE-TRACK exposure that
+            # `.claude/rules/music-playlist.md` recorded as "fixing it belongs in a task permitted
+            # to change `music_repeater.py`" -- this is that task.
+            #
+            # It refuses; it never silently lowers the count, and it never truncates the
+            # soundtrack to fit. A smaller count was already proven not to fit the voice clips.
+            auto_repeat_capacity = fork_auto_repeat.capacity_for(
+                auto_repeat_resolution,
+                free_bytes=music_playlist_builder.free_space(session_dir),
+                min_free_bytes=music_playlist_builder.MIN_FREE_SCRATCH_BYTES)
+            if not auto_repeat_capacity.ok:
+                # The same split R16 makes, and for the same batch semantics: a FORMAT refusal is a
+                # fact about what was asked for, and every placement input is batch-frozen, so
+                # every candidate would hit it identically. A SPACE refusal is a fact about one
+                # volume at one instant, which a later candidate might not hit -- fail closed
+                # rather than claiming the batch is doomed.
+                session_state[RENDER_OUTCOME_KEY] = (
+                    RenderOutcomeKind.SHARED_FATAL
+                    if auto_repeat_capacity.reason == fork_playlist.REFUSAL_FORMAT
+                    else RenderOutcomeKind.UNKNOWN_FATAL)
+                return None, (f'❌ Repeat Music to Fit: {auto_repeat_capacity.message}'), session_state
+
+            music_repeat = auto_repeat_resolution.repeat
+            if console_logger:
+                for line in auto_repeat_resolution.report_lines():
+                    console_logger.line(line)
+            if event_callback is not None:
+                event_callback(ProgressEvent(
+                    stage=6, kind=EventKind.STATE,
+                    message=(f"Repeat Music to Fit: {music_repeat}x chosen · "
+                             f"{auto_repeat_resolution.placed} of "
+                             f"{auto_repeat_resolution.supplied} voice clips fit"),
+                    data={"phase": "auto_repeat", "repeat": int(music_repeat),
+                          "counts_tried": int(len(auto_repeat_resolution.attempts)),
+                          "effective_seconds":
+                              float(auto_repeat_resolution.effective_seconds)}))
+
         # [FORK] Digital-Union (FUN R10 Repeat Music): the ONE place the music becomes longer.
         #
         # Note what has already happened above: `analyze_beats_auto` was handed `local_audio_path`
@@ -3490,12 +3674,67 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
                     message=f"Preparing repeated music ({music_repeat}x)",
                     data={"phase": "music_repeat", "repeat": int(music_repeat)}))
             try:
-                repeated = music_repeater.build_repeated_music(
-                    music_path=local_audio_path,
-                    repeat=music_repeat,
-                    session_dir=session_dir,
-                    lifecycle=lifecycle,
-                )
+                # [FORK] Auto Repeat to Fit V1: ONE added branch, and the only change this feature
+                # makes to R10's block. When automatic mode has already decoded and MEASURED the
+                # cycle -- it had to, to answer the feasibility question at all -- the master is
+                # concatenated from that same artifact rather than decoding the music a second
+                # time. Everything after this `try` is untouched and shared: the same
+                # `RepeatedMusic`, the same extension, the same logging, the same events, the same
+                # classification. Which also means `repeated.cycle_seconds` is literally the float
+                # the resolver stamped its geometry with, not a second measurement of it.
+                #
+                # [FORK] Auto Repeat to Fit R2 / F1 + F2: both branches declare the shape they are
+                # in, so the one capacity calculator counts the right artifacts, and each declares
+                # whose refusal a refusal would be. This is where the MANUAL Single Track repeat
+                # acquires its guard: `build_repeated_music` is the manual path, and it is the call
+                # that had no capacity or format check of any kind before R2.
+                #
+                # `mixed_master` is the correction that matters. A repeat followed by an Audio
+                # Layers or Smart Mix mixdown holds a SECOND full-length master, so the requirement
+                # is 2N rather than N; counting only the concatenate moment is how a check passes
+                # and the write then fails. It is read from `prepared_voices`, which is a decided
+                # fact by this point -- never speculated from a Smart Mix setting that may still
+                # resolve to zero placements. The mixdown has its own boundary gate for that case.
+                #
+                # The label a refusal carries names the control the operator actually used, for
+                # the same reason `music_repeat.summary_line` takes one: in automatic mode the
+                # count was chosen rather than typed, and reporting it under the manual control's
+                # name would send them to a slider they did not touch.
+                _repeat_shape = dict(mixed_master=bool(prepared_voices))
+                _repeat_label = ('Repeat Music to Fit' if auto_repeat_cycle is not None
+                                 else 'Repeat Music')
+                if auto_repeat_cycle is not None:
+                    repeated = music_repeater.repeat_prepared_cycle(
+                        auto_repeat_cycle, music_repeat, session_dir, lifecycle=lifecycle,
+                        # Automatic wording: this operator did not choose the count, so "lower the
+                        # repeat count" is advice they cannot act on.
+                        wording=fork_auto_repeat.AUTO_REPEAT_WORDING,
+                        **_repeat_shape)
+                    # [FORK] Auto Repeat to Fit R2 / F2: release the decoded cycle the moment the
+                    # concatenation has returned, rather than holding it to the `finally`. It has
+                    # answered every feasibility question it will ever be asked and the master is
+                    # written, so from here it is a full-length PCM file nothing reads -- and it
+                    # would otherwise coexist with the mixdown, which is a cycle of scratch the
+                    # requirement arithmetic above deliberately does not reserve. The `finally`
+                    # keeps its own discard as a backstop; both are best-effort and idempotent.
+                    music_repeater.discard_repeated_master(auto_repeat_cycle.path)
+                    auto_repeat_cycle = None
+                else:
+                    repeated = music_repeater.build_repeated_music(
+                        music_path=local_audio_path,
+                        repeat=music_repeat,
+                        session_dir=session_dir,
+                        lifecycle=lifecycle,
+                        # The analysed duration of the file about to be decoded -- an estimate, and
+                        # the only one available before the decode exists to be measured.
+                        estimated_seconds=float(beat_info.get('audio_duration') or 0.0),
+                        **_repeat_shape,
+                    )
+            except music_repeater.MusicRepeatRequestError as exc:
+                # SHARED_FATAL: the WAV format ceiling is a fact about the music file and the
+                # repeat count, both frozen for a whole batch. Ordered before the base clause.
+                session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.SHARED_FATAL
+                return None, f'❌ {_repeat_label}: {exc}', session_state
             except music_repeater.MusicRepeatError as exc:
                 # UNKNOWN_FATAL, and fail-closed on purpose. A repeat failure is a timeout, a
                 # non-zero FFmpeg, a missing/empty master or a duration mismatch on this render's
@@ -3511,7 +3750,7 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
                 # that silently ignored the request, which is precisely what Audio Layers refuses
                 # to do for voice.
                 session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.UNKNOWN_FATAL
-                return None, f'❌ Repeat Music: {exc}', session_state
+                return None, f'❌ {_repeat_label}: {exc}', session_state
             repeated_master_path = repeated.path
             # The extension is pure and returns NEW containers: `beat_info` is rebound rather than
             # mutated, so the analysis result the pipeline produced (and the process-local Stage-3
@@ -3545,7 +3784,49 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
         if playlist_master_path:
             beat_info[fork_playlist.BUS_KEY] = prepared_playlist.bus_record()
 
+        # [FORK] Digital-Union (Auto Repeat to Fit V1): this feature's own diagnostics record,
+        # placed on the bus AFTER the repeat extension for exactly the reason the playlist's is --
+        # `extend_beat_info` returns fresh containers and would otherwise drop it. Reporting only:
+        # nothing in Stage 4, Stage 5, Stage 6 or any cache reads this key, and
+        # `auto_repeat.summary_line` is its one reader.
+        #
+        # The repeat count appears in R10's record too, and that is not a duplication of one fact
+        # with two views: R10's says *how many repetitions this render played*, which is the same
+        # number a manual 3x render records; this one says *that the number was chosen
+        # automatically, out of which range, after how many counts were refused*. The second fact
+        # is the one the operator cannot get anywhere else.
+        if auto_repeat_resolution is not None:
+            beat_info[fork_auto_repeat.BUS_KEY] = auto_repeat_resolution.bus_record()
+
         beat_times = beat_info.get('times', selected_beats)
+
+        # [FORK] Digital-Union (Auto Repeat to Fit V1): the agreement check, and the last moment
+        # before anything expensive. The resolution was reached from the MEASURED cycle using
+        # `music_repeat`'s own extension arithmetic, so it already asked about the geometry this
+        # render would use; this confirms it from the other direction, against the finished bus --
+        # the duration the extension actually stamped, the beat array it actually produced, the
+        # sections it actually re-indexed.
+        #
+        # `build_mixed_master` would refuse an infeasible plan anyway, under `strict`, and that is
+        # the real guarantee that no render is published from a voice plan that does not fit. What
+        # this adds is a truthful *diagnosis*: without it a disagreement would surface as a bare
+        # `AudioMixPlanError` naming one clip, and would read as a problem with the operator's
+        # voice files rather than as a geometry mismatch inside this feature.
+        if auto_repeat_resolution is not None and prepared_voices:
+            auto_repeat_confirmed = fork_auto_repeat.confirm(
+                prepared_voices,
+                audio_mix or fork_audio_mix.AudioMixConfig(),
+                music_duration=float(beat_info.get('audio_duration') or 0.0),
+                beat_times=beat_times,
+                sections=beat_info.get('sections'),
+                repeat=music_repeat)
+            if not auto_repeat_confirmed.feasible:
+                # SHARED_FATAL for the same reason the resolution's own refusal is: every
+                # placement input is batch-frozen, so every candidate would reach the identical
+                # mismatch.
+                session_state[RENDER_OUTCOME_KEY] = RenderOutcomeKind.SHARED_FATAL
+                return None, ('❌ Repeat Music to Fit: ' + fork_auto_repeat.mismatch_message(
+                    auto_repeat_resolution, auto_repeat_confirmed)), session_state
 
         # [FORK] Digital-Union (Audio Layers V1 / D): the ONE audio substitution, and the only
         # place voice touches the render.
@@ -3676,7 +3957,25 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
             # also builds a master, and a voice report reading "Music + 0 voice clips" would be a
             # read-out of something the user never asked for.
             if prepared_voices:
-                session_state[AUDIO_LAYERS_REPORT_KEY] = '\n'.join(audio_plan.report_lines())
+                # [FORK] Digital-Union (Auto Repeat to Fit V1): the resolution's own block is
+                # PREFIXED to the plan's lines, never merged into them and never reformatted. Two
+                # reasons, and the second is the stronger one:
+                #
+                #   * the plan's own `When voice does not fit:` line truthfully reads
+                #     `Strict / Error`, because that IS the policy the planner ran under -- nothing
+                #     was dropped or shortened. Rewriting that line would make the report lie about
+                #     the planner to make it agree with the control's label;
+                #   * `audio_plan.report_lines()` stays the single formatter of everything it owns.
+                #     This block is a different subsystem's read-out, concatenated, with `gui.py`
+                #     formatting neither.
+                #
+                # It comes first because it explains the length the placements below are measured
+                # against.
+                _layers_report = list(audio_plan.report_lines())
+                if auto_repeat_resolution is not None:
+                    _layers_report = (list(auto_repeat_resolution.report_lines()) + ['']
+                                      + _layers_report)
+                session_state[AUDIO_LAYERS_REPORT_KEY] = '\n'.join(_layers_report)
                 if console_logger:
                     for line in audio_plan.report_lines():
                         console_logger.line(line)
@@ -3939,6 +4238,19 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
                 'REPEAT PLAYLIST' if playlist_master_path else 'REPEAT MUSIC')
             if repeat_summary:
                 status_msg = f"{status_msg}\n\n{repeat_summary}"
+        # [FORK] Digital-Union (Auto Repeat to Fit V1): one further line, and ONLY when automatic
+        # mode actually decided something — a Strict / Skip / Trim panel is character for character
+        # what it was. Placed AFTER the repeat line so the panel reads in the order the facts were
+        # established: how long the music became, then that the number was chosen rather than
+        # typed.
+        #
+        # Read back off the bus through the pure module's single reader, exactly as the two above
+        # are and for the same reason: the panel must report what the render DID. `summary_line`
+        # answers `''` for every shape it does not recognise, including a bus with no record at all.
+        if auto_repeat_resolution is not None:
+            auto_repeat_summary = fork_auto_repeat.summary_line(beat_info)
+            if auto_repeat_summary:
+                status_msg = f"{status_msg}\n\n{auto_repeat_summary}"
         # [FORK] Digital-Union (Audio Layers V1 / D): one concise line, and ONLY when voice was
         # actually used — a render without voice keeps the existing panel character for character.
         if audio_plan is not None and prepared_voices:
@@ -4068,6 +4380,17 @@ def _process_video_impl(audio_file: str, video_files: VideoFilesInput,
         # path" a structural property instead of a value coincidence.
         if playlist_master_path:
             music_playlist_builder.discard_playlist_master(playlist_master_path)
+        # [FORK] Digital-Union (Auto Repeat to Fit V1): the decoded cycle has the same lifetime and
+        # the same reasoning once more — invocation-owned scratch in `session_dir`, discarded on
+        # success, on failure and on cancellation. It is this function's to discard rather than
+        # `prepare_cycle`'s, because the search that needed it and the concatenate that consumes it
+        # are two separate steps here; `repeat_prepared_cycle` deliberately does NOT remove it, so
+        # the one frame that knows when it is finished with it is the one that removes it.
+        #
+        # Guarded for the same structural reason as the two above: every statement this feature
+        # adds to this function sits behind an auto-repeat guard.
+        if auto_repeat_cycle is not None:
+            music_repeater.discard_repeated_master(auto_repeat_cycle.path)
 
 
 # =============================================================================================
@@ -4335,6 +4658,13 @@ def process_video(audio_file: str, video_files: VideoFilesInput,
                  # file by the time the pipeline sees it, not a different lifecycle. Placed before
                  # `lifecycle`, which the cancellation seam requires to stay last.
                  playlist: tuple = (),
+                 # [FORK] Digital-Union (Auto Repeat to Fit V1): the automatic-mode declaration as
+                 # a plain bool, threaded through untouched. This generator's worker thread, its
+                 # synchronous join on generator close, the render mutex and the concurrency group
+                 # are all unchanged — a render whose length was chosen rather than typed is still
+                 # one render, not a different lifecycle. Placed before `lifecycle`, which the
+                 # cancellation seam requires to stay last.
+                 auto_repeat: bool = False,
                  # [FORK] Digital-Union (UX-RENDER-ACTIVITY V1): the render event's ONE activity
                  # reporter, threaded in rather than constructed here — because this generator is
                  # called once per candidate and a reporter made here would restart the batch's
@@ -4406,6 +4736,9 @@ def process_video(audio_file: str, video_files: VideoFilesInput,
                     # [FORK] R16: the frozen ordered soundtrack, threaded through without
                     # reinterpretation. `()` is a Single Track render.
                     playlist=playlist,
+                    # [FORK] Auto Repeat to Fit V1: the automatic-mode declaration, threaded
+                    # through without reinterpretation. `False` is a Strict / Skip / Trim render.
+                    auto_repeat=auto_repeat,
                     lifecycle=lifecycle,
                 )
         except RenderCancelled:
@@ -4543,7 +4876,7 @@ SOURCE_MODE_VALUES = {
 
 
 def _on_repeat_music_change(audio_file, repeat_value, music_source=None,
-                            playlist_state=None) -> Tuple:
+                            playlist_state=None, voice_overflow=None) -> Tuple:
     """[FORK] Digital-Union (FUN R10 Repeat Music): the pre-render "03:30 x 5 = 17:30" read-out.
 
     Writes **two** read-only Markdowns and nothing else. It is deliberately not a source or
@@ -4576,7 +4909,30 @@ def _on_repeat_music_change(audio_file, repeat_value, music_source=None,
     `music_source` and `playlist_state` default to `None` so every existing direct caller — and
     every test that calls this with two arguments — stays valid, and `normalize_mode(None)` resolves
     to Single Track, which is the safe answer.
+
+    [FORK] Digital-Union (Auto Repeat to Fit V1): it is now **overflow-aware as well**, and this is
+    where the "do not display a fabricated duration estimate before feasibility is known" rule is
+    enforced. In automatic mode the slider's value is not what repeats — the resolver's answer is,
+    and that answer does not exist until the analysis has run — so multiplying the music's length
+    by whatever the disabled slider happens to hold would show the operator a confident figure for
+    a render that will not happen. It answers the automatic notice instead.
+
+    It is checked **first**, before the mode branch, because automatic mode applies to Single Track
+    and Playlist alike: the resolver repeats whatever one audio file it is handed, exactly as R10
+    does. `voice_overflow` defaults to `None` for the same reason the two R16 parameters do, and
+    `is_auto(None)` is `False`, so every existing direct caller and every two-argument test stays
+    valid and keeps getting the estimate.
+
+    **This is why the parameter is threaded through all eight playlist/mode handlers** rather than
+    written by the overflow radio alone: those handlers are the other writers of this read-out, so
+    without it, editing the queue while automatic mode was armed would repaint exactly the
+    fabricated estimate this branch exists to suppress.
     """
+    # [FORK] Auto Repeat to Fit V1: automatic mode first -- it overrides both music modes, because
+    # the count is not a value the operator supplied in either of them.
+    if fork_auto_repeat.is_auto(voice_overflow):
+        return (fork_auto_repeat.estimate_markdown(),
+                fork_playlist.summary_markdown(playlist_state))
     # [FORK] R16: in playlist mode the lengths are already known, so nothing is probed.
     if fork_playlist.is_playlist(music_source):
         return (fork_playlist.repeat_estimate_markdown(playlist_state, repeat_value),
@@ -4620,7 +4976,45 @@ def _on_repeat_music_change(audio_file, repeat_value, music_source=None,
 # ---------------------------------------------------------------------------------------------
 
 
-def _playlist_frame(playlist, selection, notice, audio_file, repeat_value) -> Tuple:
+def _on_voice_overflow_change(voice_overflow, audio_file, repeat_value,
+                              music_source=None, playlist_state=None) -> Tuple:
+    """[FORK] Digital-Union (Auto Repeat to Fit V1): the repetition control's interlock.
+
+    `(repeat_music_update, repeat_music_estimate, playlist_summary)` — three outputs, and this is
+    the **one and only event in the application that writes `repeat_music`**.
+
+    That is a deliberate, audited exception to a standing rule, not an oversight.
+    `test_music_repeat.py::test_the_slider_has_no_writer_anywhere_in_the_app` asserted **zero**
+    writers, on the grounds that the length of the video is the operator's decision and not a value
+    to generate; R16 went out of its way to rename the control with a sibling Markdown heading
+    rather than write `gr.update(label=…)` to it for exactly that reason. The guard is now
+    **extended by exactly one named entry and pinned as an exact list** — the same way the three
+    Variant Lab audio writers and the six creative sliders' writer matrices were extended — because
+    the rule's purpose is that nothing may *decide the length on the operator's behalf*, and that
+    purpose is served rather than defeated here: automatic mode is the operator choosing to hand
+    the length over, and the control has to show that it no longer applies.
+
+    **`value=` is never written, and that is the load-bearing half.** The slider keeps whatever
+    number the operator set, so switching back to Strict / Skip / Trim restores their manual value
+    exactly — there is nothing to "restore" because nothing was taken away. A test asserts this
+    function's `gr.update(` calls carry no `value=` keyword, so the guarantee is structural rather
+    than a promise in a docstring.
+
+    It writes **no other execution widget**: not `audio_input`, not `playlist_state`, not
+    `music_source`, not a video-source or preparation widget, not `source_state`, not
+    `status_output` and not a creative control. So choosing an overflow mode cannot clear a
+    confirmed video source set, start a scan, or change anything about the edit.
+
+    The read-out is delegated to `_on_repeat_music_change`, which stays the **one** function in the
+    app that decides what a repeat count means for the screen — so this handler formats nothing.
+    """
+    automatic = fork_auto_repeat.is_auto(voice_overflow)
+    estimate, summary = _on_repeat_music_change(
+        audio_file, repeat_value, music_source, playlist_state, voice_overflow)
+    return (gr.update(interactive=not automatic), estimate, summary)
+
+
+def _playlist_frame(playlist, selection, notice, audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """The one projection every playlist handler returns, in `playlist_outputs` order.
 
     `(playlist_state, playlist_summary, playlist_selected, playlist_notice, repeat_music_estimate)`.
@@ -4629,7 +5023,7 @@ def _playlist_frame(playlist, selection, notice, audio_file, repeat_value) -> Tu
     """
     entries = fork_playlist.entries_of(playlist)
     estimate, summary = _on_repeat_music_change(
-        audio_file, repeat_value, fork_playlist.MODE_PLAYLIST, entries)
+        audio_file, repeat_value, fork_playlist.MODE_PLAYLIST, entries, voice_overflow)
     return (entries,
             summary,
             gr.update(choices=fork_playlist.choice_labels(playlist),
@@ -4676,7 +5070,7 @@ def _playlist_probe_chosen(paths) -> Tuple:
     return tuple(entries), skipped
 
 
-def _on_playlist_add(playlist_state, audio_file, repeat_value) -> Tuple:
+def _on_playlist_add(playlist_state, audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """Add tracks: one native multi-select dialog, then append in filename order.
 
     The dialog is the same machinery every folder field in this app uses, and its contract is the
@@ -4689,7 +5083,7 @@ def _on_playlist_add(playlist_state, audio_file, repeat_value) -> Tuple:
     if current.count >= fork_playlist.MAX_TRACKS:
         return _playlist_frame(current, (),
                                PLAYLIST_NOTICE_FULL.format(limit=fork_playlist.MAX_TRACKS),
-                               audio_file, repeat_value)
+                               audio_file, repeat_value, voice_overflow)
     # Reopen where the operator last was: the folder of the track they added most recently, else
     # the folder of whatever Single Track file is loaded. Deliberately NOT a saved folder
     # preference — none of the nine is a music-source folder, and borrowing one would make a
@@ -4703,11 +5097,11 @@ def _on_playlist_add(playlist_state, audio_file, repeat_value) -> Tuple:
                 'Music', fork_playlist.SUPPORTED_TRACK_EXTENSIONS))
     except Exception:                              # noqa: BLE001 - browsing is never fatal
         return _playlist_frame(current, (), PLAYLIST_NOTICE_PICKER_UNAVAILABLE,
-                               audio_file, repeat_value)
+                               audio_file, repeat_value, voice_overflow)
     if status != fork_folders.PICKED or not chosen:
         notice = (PLAYLIST_NOTICE_CANCELLED if status == fork_folders.CANCELLED
                   else PLAYLIST_NOTICE_PICKER_UNAVAILABLE)
-        return _playlist_frame(current, (), notice, audio_file, repeat_value)
+        return _playlist_frame(current, (), notice, audio_file, repeat_value, voice_overflow)
 
     entries, skipped = _playlist_probe_chosen(chosen)
     updated = fork_playlist.add_tracks(current, entries)
@@ -4717,42 +5111,42 @@ def _on_playlist_add(playlist_state, audio_file, repeat_value) -> Tuple:
         lines.append(PLAYLIST_NOTICE_SKIPPED.format(skipped=skipped))
     if updated.count >= fork_playlist.MAX_TRACKS:
         lines.append(PLAYLIST_NOTICE_FULL.format(limit=fork_playlist.MAX_TRACKS))
-    return _playlist_frame(updated, (), ' '.join(lines), audio_file, repeat_value)
+    return _playlist_frame(updated, (), ' '.join(lines), audio_file, repeat_value, voice_overflow)
 
 
-def _on_playlist_remove(playlist_state, selection, audio_file, repeat_value) -> Tuple:
+def _on_playlist_remove(playlist_state, selection, audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """Remove the selected tracks. Nothing on disk is deleted — this is a queue, not a library."""
     current = fork_playlist.playlist_from_entries(playlist_state)
     updated, new_selection = fork_playlist.remove_tracks(current, selection)
     removed = current.count - updated.count
     notice = (f"Removed {removed} track(s) from the playlist. No files were deleted."
               if removed else PLAYLIST_NOTICE_NOTHING_SELECTED)
-    return _playlist_frame(updated, new_selection, notice, audio_file, repeat_value)
+    return _playlist_frame(updated, new_selection, notice, audio_file, repeat_value, voice_overflow)
 
 
-def _on_playlist_move_up(playlist_state, selection, audio_file, repeat_value) -> Tuple:
+def _on_playlist_move_up(playlist_state, selection, audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """Move the selected tracks one position earlier. The selection follows them."""
     current = fork_playlist.playlist_from_entries(playlist_state)
     updated, new_selection = fork_playlist.move_up(current, selection)
     if not new_selection:
         return _playlist_frame(current, (), PLAYLIST_NOTICE_NOTHING_SELECTED,
-                               audio_file, repeat_value)
+                               audio_file, repeat_value, voice_overflow)
     notice = '' if updated.as_entries() != current.as_entries() else PLAYLIST_NOTICE_AT_TOP
-    return _playlist_frame(updated, new_selection, notice, audio_file, repeat_value)
+    return _playlist_frame(updated, new_selection, notice, audio_file, repeat_value, voice_overflow)
 
 
-def _on_playlist_move_down(playlist_state, selection, audio_file, repeat_value) -> Tuple:
+def _on_playlist_move_down(playlist_state, selection, audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """Move the selected tracks one position later. The selection follows them."""
     current = fork_playlist.playlist_from_entries(playlist_state)
     updated, new_selection = fork_playlist.move_down(current, selection)
     if not new_selection:
         return _playlist_frame(current, (), PLAYLIST_NOTICE_NOTHING_SELECTED,
-                               audio_file, repeat_value)
+                               audio_file, repeat_value, voice_overflow)
     notice = '' if updated.as_entries() != current.as_entries() else PLAYLIST_NOTICE_AT_BOTTOM
-    return _playlist_frame(updated, new_selection, notice, audio_file, repeat_value)
+    return _playlist_frame(updated, new_selection, notice, audio_file, repeat_value, voice_overflow)
 
 
-def _on_playlist_shuffle(playlist_state, audio_file, repeat_value) -> Tuple:
+def _on_playlist_shuffle(playlist_state, audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """Shuffle **once**, now, with a freshly minted recorded seed.
 
     This is the owner's explicit requirement and it is structural rather than careful: the shuffled
@@ -4771,30 +5165,30 @@ def _on_playlist_shuffle(playlist_state, audio_file, repeat_value) -> Tuple:
         return _playlist_frame(current, (),
                                PLAYLIST_NOTICE_SHUFFLE_TOO_SHORT if current.count
                                else PLAYLIST_NOTICE_SHUFFLE_EMPTY,
-                               audio_file, repeat_value)
+                               audio_file, repeat_value, voice_overflow)
     seed = fork_variation.random_seed()
     updated, new_selection = fork_playlist.shuffle(current, seed)
     return _playlist_frame(updated, new_selection,
                            PLAYLIST_NOTICE_SHUFFLED.format(seed=seed),
-                           audio_file, repeat_value)
+                           audio_file, repeat_value, voice_overflow)
 
 
-def _on_playlist_sort(playlist_state, audio_file, repeat_value) -> Tuple:
+def _on_playlist_sort(playlist_state, audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """Sort by name: stable, case-insensitive, filename first."""
     current = fork_playlist.playlist_from_entries(playlist_state)
     updated, new_selection = fork_playlist.sort_by_name(current)
     return _playlist_frame(updated, new_selection, PLAYLIST_NOTICE_SORTED,
-                           audio_file, repeat_value)
+                           audio_file, repeat_value, voice_overflow)
 
 
-def _on_playlist_clear(audio_file, repeat_value) -> Tuple:
+def _on_playlist_clear(audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """Empty the queue. Nothing on disk is touched."""
     updated, new_selection = fork_playlist.clear()
     return _playlist_frame(updated, new_selection, PLAYLIST_NOTICE_CLEARED,
-                           audio_file, repeat_value)
+                           audio_file, repeat_value, voice_overflow)
 
 
-def _on_music_source_change(music_source, playlist_state, audio_file, repeat_value) -> Tuple:
+def _on_music_source_change(music_source, playlist_state, audio_file, repeat_value, voice_overflow=None) -> Tuple:
     """Switch between Single Track and Playlist: show one panel, hide the other, rename the control.
 
     Writes the two panels' visibility, the repetition control's **heading**, and the two read-outs.
@@ -4810,7 +5204,7 @@ def _on_music_source_change(music_source, playlist_state, audio_file, repeat_val
     """
     playlist_mode = fork_playlist.is_playlist(music_source)
     estimate, summary = _on_repeat_music_change(
-        audio_file, repeat_value, music_source, playlist_state)
+        audio_file, repeat_value, music_source, playlist_state, voice_overflow)
     return (gr.update(visible=not playlist_mode),
             gr.update(visible=playlist_mode),
             HEADING_REPEAT_PLAYLIST if playlist_mode else HEADING_REPEAT_MUSIC,
@@ -6081,6 +6475,38 @@ def _process_video_guarded_unlocked(audio_file: str,
         semantic_emphasis=semantic_emphasis,
     )
 
+    # [FORK] Digital-Union (Auto Repeat to Fit V1): the ONE place R7.3's fourth mode is separated
+    # from its three placement policies, at the same render boundary everything else is resolved
+    # at. Two things happen, and both are deliberately done here rather than deeper down:
+    #
+    #   * `voice_overflow` is rebound to the PLANNER's policy. Automatic mode is not a statement
+    #     about what may be done to a clip that does not fit -- it is a statement about the length
+    #     of the music -- so the planner runs under `strict`: every clip plays in full or the
+    #     render refuses. `placement_policy` makes that explicit. (`AudioMixConfig` would also
+    #     resolve the raw value to `strict`, since R7.3's normaliser falls back to it for anything
+    #     unrecognised, but relying on a documented fallback for a value we KNOW about would be
+    #     correct by accident.)
+    #
+    #   * `repeat_music` is NEUTRALISED. In automatic mode the slider is disabled on screen, but a
+    #     queued event, a stale tab or a direct API call can still submit whatever value it holds,
+    #     and the resolver -- not that value -- decides the count. Forcing the pre-resolution count
+    #     to 1 is what makes "the manual value survives in the session while provably influencing
+    #     nothing" structural: the playlist's own pre-analysis repeat-capacity gate, the playlist
+    #     builder's pre-admission estimate and R10's whole block all read this one int, and in
+    #     automatic mode they all read 1 until `_process_video_impl` has resolved the real count.
+    #
+    # The `== 'auto_repeat'` test is a plain comparison against a STRING LITERAL, deliberately:
+    # this function is AST-extracted and executed by several suites against synthesised namespaces
+    # in which no fork module exists, so asking `fork_auto_repeat.is_auto(...)` unconditionally
+    # would raise at call time on every legacy render. The same measured discipline `repeat_music`'s
+    # integer literal and `voice_overflow`'s own `'strict'` literal already record. A test pins the
+    # literal equal to `fork_auto_repeat.OVERFLOW_AUTO_REPEAT`.
+    auto_repeat = False
+    if voice_overflow == 'auto_repeat':
+        auto_repeat = True
+        voice_overflow = fork_auto_repeat.placement_policy(voice_overflow)
+        repeat_music = 1
+
     # [FORK] Digital-Union (Audio Layers V1 / D): the four raw audio-layer widget values are
     # collapsed into one normalised `AudioMixConfig` here, at the same render boundary the creative
     # profile uses, so nothing downstream ever sees an untrusted widget value. Nothing here can
@@ -6103,6 +6529,11 @@ def _process_video_guarded_unlocked(audio_file: str,
         # [FORK] R7.3: normalised on construction like every other field, and unrecognised values
         # resolve to `strict` -- so a broken widget value can never silently authorise dropping or
         # shortening the user's speech.
+        #
+        # [FORK] Auto Repeat to Fit V1: `voice_overflow` has already been rebound to the literal
+        # `'strict'` a few lines above when automatic mode was declared, so what reaches the
+        # planner is explicitly the refusing policy rather than a value that merely happens to
+        # normalise to one.
         voice_overflow=voice_overflow,
     )
 
@@ -6219,6 +6650,9 @@ def _process_video_guarded_unlocked(audio_file: str,
         music_repeat=music_repeat,
         # [FORK] R16: the frozen ordered soundtrack. `()` is a Single Track render.
         playlist=playlist,
+        # [FORK] Auto Repeat to Fit V1: the automatic-mode declaration. `False` is a Strict /
+        # Skip / Trim render, and is the only value for which none of the feature's code runs.
+        auto_repeat=auto_repeat,
         # [FORK] UX-RENDER-ACTIVITY V1: the render event's one reporter, threaded down so the
         # panel is rendered where `ProgressView` lives. `None` renders no panel at all.
         activity=activity,
@@ -19175,6 +19609,14 @@ def create_ui() -> gr.Blocks:
                             (CHOICE_VOICE_OVERFLOW_STRICT, fork_audio_mix.OVERFLOW_STRICT),
                             (CHOICE_VOICE_OVERFLOW_SKIP, fork_audio_mix.OVERFLOW_SKIP),
                             (CHOICE_VOICE_OVERFLOW_TRIM, fork_audio_mix.OVERFLOW_TRIM),
+                            # [FORK] Auto Repeat to Fit V1: the fourth choice, appended LAST so no
+                            # existing option moves. Its value comes from `fork_auto_repeat` rather
+                            # than `fork_audio_mix` because it is not a placement policy -- it says
+                            # nothing about what may be done to a clip that does not fit, only how
+                            # long the music should become. `audio_mix.OVERFLOW_POLICIES` is
+                            # therefore still exactly the three the planner understands.
+                            (CHOICE_VOICE_OVERFLOW_AUTO_REPEAT,
+                             fork_auto_repeat.OVERFLOW_AUTO_REPEAT),
                         ],
                         value=fork_audio_mix.DEFAULT_OVERFLOW_POLICY,
                         info=INFO_VOICE_OVERFLOW,
@@ -21630,15 +22072,39 @@ def create_ui() -> gr.Blocks:
         # delivering it.
         repeat_music.change(
             fn=_on_repeat_music_change,
-            inputs=[audio_input, repeat_music, music_source, playlist_state],
+            inputs=[audio_input, repeat_music, music_source, playlist_state, voice_overflow],
             outputs=[repeat_music_estimate, playlist_summary],
             show_progress='hidden',
             concurrency_limit=None,
         )
         audio_input.change(
             fn=_on_repeat_music_change,
-            inputs=[audio_input, repeat_music, music_source, playlist_state],
+            inputs=[audio_input, repeat_music, music_source, playlist_state, voice_overflow],
             outputs=[repeat_music_estimate, playlist_summary],
+            show_progress='hidden',
+            concurrency_limit=None,
+        )
+
+        # [FORK] Digital-Union (Auto Repeat to Fit V1): the repetition control's interlock, and the
+        # ONE event in this application that writes `repeat_music`.
+        #
+        # `.change` rather than `.input`: the radio is not an immediately-persisted preference (the
+        # Settings-panel rule that mandates `.input` governs those), and the interlock must also
+        # follow a programmatic write of this radio if one is ever added -- which is the opposite
+        # trade-off from `pref_collision`, where a function update re-entering the handler was the
+        # defect. There is no echo to close here because this handler persists nothing and does not
+        # write its own input.
+        #
+        # `outputs` is exactly these three: the slider's interactivity and the two read-outs it
+        # describes. It writes no source widget, no confirmation widget, no state object and no
+        # other execution widget, so choosing an overflow mode cannot clear a confirmed source set
+        # or change what a render would do. No `concurrency_id`, and `concurrency_limit=None` for
+        # the measured S2-A R3 reason that a full group leaves the event QUEUED rather than
+        # delivered.
+        voice_overflow.change(
+            fn=_on_voice_overflow_change,
+            inputs=[voice_overflow, audio_input, repeat_music, music_source, playlist_state],
+            outputs=[repeat_music, repeat_music_estimate, playlist_summary],
             show_progress='hidden',
             concurrency_limit=None,
         )
@@ -21667,7 +22133,7 @@ def create_ui() -> gr.Blocks:
         # that is not instantaneous.
         music_source.change(
             fn=_on_music_source_change,
-            inputs=[music_source, playlist_state, audio_input, repeat_music],
+            inputs=[music_source, playlist_state, audio_input, repeat_music, voice_overflow],
             outputs=[single_track_group, playlist_group, repeat_music_heading,
                      repeat_music_estimate, playlist_summary],
             show_progress='hidden',
@@ -21682,49 +22148,49 @@ def create_ui() -> gr.Blocks:
 
         playlist_add_btn.click(
             fn=_on_playlist_add,
-            inputs=[playlist_state, audio_input, repeat_music],
+            inputs=[playlist_state, audio_input, repeat_music, voice_overflow],
             outputs=playlist_outputs,
             show_progress='hidden',
             concurrency_limit=None,
         )
         playlist_remove_btn.click(
             fn=_on_playlist_remove,
-            inputs=[playlist_state, playlist_selected, audio_input, repeat_music],
+            inputs=[playlist_state, playlist_selected, audio_input, repeat_music, voice_overflow],
             outputs=playlist_outputs,
             show_progress='hidden',
             concurrency_limit=None,
         )
         playlist_up_btn.click(
             fn=_on_playlist_move_up,
-            inputs=[playlist_state, playlist_selected, audio_input, repeat_music],
+            inputs=[playlist_state, playlist_selected, audio_input, repeat_music, voice_overflow],
             outputs=playlist_outputs,
             show_progress='hidden',
             concurrency_limit=None,
         )
         playlist_down_btn.click(
             fn=_on_playlist_move_down,
-            inputs=[playlist_state, playlist_selected, audio_input, repeat_music],
+            inputs=[playlist_state, playlist_selected, audio_input, repeat_music, voice_overflow],
             outputs=playlist_outputs,
             show_progress='hidden',
             concurrency_limit=None,
         )
         playlist_shuffle_btn.click(
             fn=_on_playlist_shuffle,
-            inputs=[playlist_state, audio_input, repeat_music],
+            inputs=[playlist_state, audio_input, repeat_music, voice_overflow],
             outputs=playlist_outputs,
             show_progress='hidden',
             concurrency_limit=None,
         )
         playlist_sort_btn.click(
             fn=_on_playlist_sort,
-            inputs=[playlist_state, audio_input, repeat_music],
+            inputs=[playlist_state, audio_input, repeat_music, voice_overflow],
             outputs=playlist_outputs,
             show_progress='hidden',
             concurrency_limit=None,
         )
         playlist_clear_btn.click(
             fn=_on_playlist_clear,
-            inputs=[audio_input, repeat_music],
+            inputs=[audio_input, repeat_music, voice_overflow],
             outputs=playlist_outputs,
             show_progress='hidden',
             concurrency_limit=None,

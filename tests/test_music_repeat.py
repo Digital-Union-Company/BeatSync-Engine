@@ -35,6 +35,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+import struct
 
 import pytest
 
@@ -882,46 +883,227 @@ def test_the_concat_list_escapes_a_quote_in_the_path(repeater_builders):
     assert text.splitlines() == ["file '/tmp/o'\\''brien/cycle.wav'"] * 2
 
 
+#: [FORK] Auto Repeat to Fit V1: `build_repeated_music` is now `prepare_cycle` +
+#: `repeat_prepared_cycle`, because automatic mode needs the MEASURED cycle one decision earlier
+#: than R10 needed it. The four contracts below are **unchanged in substance** and are re-expressed
+#: over the composition rather than over one body: each is asserted where it now lives, and
+#: `build_repeated_music` is separately held to still compose exactly these two in this order. That
+#: is deliberately not the same as relaxing them to "somewhere in the module" — each assertion
+#: still names the one function that owns it.
+_REPEATER_PHASES = ("prepare_cycle", "repeat_prepared_cycle")
+
+
+def _repeater_phase_bodies() -> str:
+    return "\n".join(_body(_REPEATER, name) for name in _REPEATER_PHASES)
+
+
+def test_build_repeated_music_still_composes_exactly_the_two_phases_in_order():
+    """The split is an extraction, not a re-plumbing: the entry point is still one decode followed
+    by one concatenate, and nothing else gained a decode."""
+    body = _body(_REPEATER, "build_repeated_music")
+    assert "prepare_cycle(" in body
+    assert "repeat_prepared_cycle(" in body
+    assert body.index("prepare_cycle(") < body.index("repeat_prepared_cycle(")
+    # the cycle it decoded is its own to discard, and it discards it on every path
+    node = _func(_REPEATER, "build_repeated_music")
+    finals = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.finalbody]
+    text = "\n".join(ast.unparse(s) for t in finals for s in t.finalbody)
+    assert "discard_repeated_master(prepared.path)" in text
+    # Exactly ONE call site each in the whole module, so there is still one answer to "how long is
+    # one repetition?" and one to "how is the master built". Counted over calls rather than text,
+    # because each name also appears once as its own `def`.
+    calls = [ast.unparse(n.func) for n in ast.walk(_tree(_REPEATER)) if isinstance(n, ast.Call)]
+    assert calls.count("build_decode_command") == 1
+    assert calls.count("build_concat_command") == 1
+
+
 def test_the_repeater_verifies_the_arithmetic_against_the_artifact():
     """A master that is not exactly N cycles long would shift every cut after the first repetition,
     so the drift check is a contract rather than a sanity check."""
-    body = _body(_REPEATER, "build_repeated_music")
+    body = _body(_REPEATER, "repeat_prepared_cycle")
     assert "DURATION_TOLERANCE_SECONDS" in body
     assert "probe_duration(master_path" in body
     assert "total_seconds(count, cycle_seconds)" in body
     assert "ms drift" in body
 
 
-def test_the_repeater_refuses_1x_rather_than_silently_doing_nothing():
-    body = _body(_REPEATER, "build_repeated_music")
+@pytest.mark.parametrize("function", ("build_repeated_music", "repeat_prepared_cycle"))
+def test_the_repeater_refuses_1x_rather_than_silently_doing_nothing(function):
+    """Both halves refuse, and the ENTRY POINT refuses before it decodes anything.
+
+    The second half is what a mis-wired caller actually reaches; the first is what keeps a 1x
+    render from paying for a decode it will not use. `prepare_cycle` deliberately does NOT refuse —
+    it takes no count at all, because automatic mode legitimately decodes a cycle and then resolves
+    1x.
+    """
+    body = _body(_REPEATER, function)
     assert "MIN_REPEAT" in body
-    assert body.index("MIN_REPEAT") < body.index("started = time.perf_counter()")
+    marker = ("prepare_cycle(" if function == "build_repeated_music"
+              else "started = time.perf_counter()")
+    assert body.index("MIN_REPEAT") < body.index(marker)
+    assert "MIN_REPEAT" not in _body(_REPEATER, "prepare_cycle")
 
 
-def test_a_cancellation_is_never_retyped_as_a_repeat_failure():
-    """A user's Stop must not be reported as a problem with their repeat count."""
-    node = _func(_REPEATER, "build_repeated_music")
-    handlers = [ast.unparse(handler.type) for handler in ast.walk(node)
-                if isinstance(handler, ast.ExceptHandler) and handler.type is not None]
-    assert "(MusicRepeatError, RenderCancelled)" in handlers
-    # that clause re-raises bare, so the TYPE survives it
-    for handler in ast.walk(node):
-        if (isinstance(handler, ast.ExceptHandler)
-                and ast.unparse(handler.type) == "(MusicRepeatError, RenderCancelled)"):
-            raises = [n for n in handler.body if isinstance(n, ast.Raise)]
-            assert len(raises) == 1 and raises[0].exc is None
-            break
+@pytest.fixture(scope="module")
+def repeater():
+    """The whole of `music_repeater`'s module body, executed against stubbed runtime imports.
+
+    [FORK] Auto Repeat to Fit R2. The module imports `ffmpeg_processing`, which pulls in the
+    portable runtime, so it cannot be imported on a bare interpreter. Every module-level
+    definition is extracted instead — functions, classes and constants alike — and the handful of
+    names that came from `import` statements are supplied. Extracting *everything* rather than a
+    named list is deliberate: a list is a contract that silently goes stale, and the one thing this
+    fixture must never do is omit the very helper a guard under test calls (which is exactly how
+    `audio_mixdown`'s harness hid a NameError in this same milestone).
+
+    The real cancellation type, the real pure siblings and the real capacity calculator are used;
+    only `subprocess`, the two binary paths and the clock are the test's.
+    """
+    import dataclasses                                       # noqa: PLC0415
+    import shutil                                            # noqa: PLC0415
+    import subprocess                                        # noqa: PLC0415
+    import sys                                               # noqa: PLC0415
+    import time                                              # noqa: PLC0415
+    import types                                             # noqa: PLC0415
+    import uuid                                              # noqa: PLC0415
+
+    from beatsync_fork import audio_master as fork_audio_master   # noqa: PLC0415
+    from beatsync_fork import render_worker as fork_render_worker  # noqa: PLC0415
+
+    with open(_REPEATER, "r", encoding="utf-8") as handle:
+        tree = ast.parse(handle.read(), filename=_REPEATER)
+    body = [node for node in tree.body
+            if not isinstance(node, (ast.Import, ast.ImportFrom))]
+
+    # A real module object, registered under its own name: `@dataclass` resolves a class's string
+    # annotations through `sys.modules[cls.__module__]`, so exec'ing into a bare dict makes
+    # `PreparedCycle` fail to build at all. Measured, not anticipated.
+    name = "music_repeater_under_test"
+    module = types.ModuleType(name)
+    module.__dict__.update({
+        "os": os, "shutil": shutil, "subprocess": subprocess, "time": time, "uuid": uuid,
+        "dataclass": dataclasses.dataclass,
+        "FFMPEG_PATH": r"C:\bin\ffmpeg.exe",
+        "FFPROBE_PATH": r"C:\bin\ffprobe.exe",
+        "fork_music_repeat": M,
+        "fork_capacity": fork_audio_master,
+        "RenderCancelled": fork_render_worker.RenderCancelled,
+    })
+    sys.modules[name] = module
+    try:
+        exec(compile(ast.Module(body=body, type_ignores=[]), _REPEATER, "exec"),  # noqa: S102
+             module.__dict__)
+        # The extraction is only trustworthy if it actually produced the surface under test.
+        for wanted in ("prepare_cycle", "repeat_prepared_cycle", "build_repeated_music",
+                       "cycle_capacity", "repeat_capacity", "read_cycle_geometry",
+                       "_verify_cycle_geometry", "_verify_repeated_frames",
+                       "_refuse_for_capacity", "MusicRepeatError", "MusicRepeatRequestError",
+                       "PreparedCycle"):
+            assert hasattr(module, wanted), f"{wanted} is not at module level in music_repeater.py"
+        yield module
+    finally:
+        sys.modules.pop(name, None)
+
+
+def _canonical_wav(path: str, seconds: float = 1.0, *, declared_frames=None,
+                   channels: int = 2, rate: int = 48_000, bits: int = 24,
+                   payload_frames=None) -> str:
+    """A real canonical-format WAV on disk, with header and payload independently controllable.
+
+    `declared_frames` writes a `data` size that disagrees with the bytes actually present, which is
+    how a **truncated** decode is reproduced without killing an FFmpeg mid-write.
+    """
+    width = bits // 8
+    frames = int(round(seconds * rate)) if payload_frames is None else int(payload_frames)
+    declared = frames if declared_frames is None else int(declared_frames)
+    data = b"\x00" * (frames * channels * width)
+    fmt = struct.pack("<HHIIHH", 1, channels, rate, rate * channels * width,
+                      channels * width, bits)
+    body = (b"fmt " + struct.pack("<I", len(fmt)) + fmt
+            + b"data" + struct.pack("<I", declared * channels * width) + data)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + body)
+    return path
+
+
+class _Cancelling:
+    """A lifecycle whose token is already set, as `RenderLifecycle` would present it."""
+
+    def cancel_requested(self):
+        return True
+
+    def raise_if_cancelled(self):
+        from beatsync_fork.render_worker import RenderCancelled    # noqa: PLC0415
+        raise RenderCancelled("stopped")
+
+
+@pytest.mark.parametrize("function", _REPEATER_PHASES)
+def test_a_cancellation_is_never_retyped_as_a_repeat_failure(repeater, tmp_path, function):
+    """A user's Stop must not be reported as a problem with their repeat count.
+
+    Asserted on BOTH phases, because both run a cancellable child and either can be the one a Stop
+    lands in.
+
+    [FORK] Auto Repeat to Fit R2 / F2. This was an AST assertion pinning the literal handler tuple
+    `(MusicRepeatError, RenderCancelled)`, and R2 widened both handlers to `BaseException` so that
+    an *unexpected* exception also discards its partial write. The pin would have failed on a
+    change that makes the module strictly safer, which is the signature of a test that pinned the
+    spelling rather than the property — so it is replaced by the property itself, driven for real:
+    a cancellation propagates with its own type, and nothing partial is left behind.
+    """
+    from beatsync_fork.render_worker import RenderCancelled         # noqa: PLC0415
+
+    session = tmp_path / "session"
+    session.mkdir()
+    music = _canonical_wav(str(tmp_path / "music.wav"), 1.0)
+
+    if function == "prepare_cycle":
+        call = lambda: repeater.prepare_cycle(                      # noqa: E731
+            music, str(session), lifecycle=_Cancelling())
     else:
-        raise AssertionError("the combined handler was not found")
+        cycle = repeater.PreparedCycle(path=music, cycle_seconds=1.0, prepare_seconds=0.0,
+                                       frames=48_000)
+        call = lambda: repeater.repeat_prepared_cycle(               # noqa: E731
+            cycle, 3, str(session), lifecycle=_Cancelling())
+
+    with pytest.raises(RenderCancelled):
+        call()
+    assert not isinstance(_caught(call), repeater.MusicRepeatError), \
+        "a Stop was re-typed as a repeat failure"
+    # ...and the frame that was interrupted left nothing behind in the session folder.
+    assert sorted(p.name for p in session.iterdir()) == []
+
+
+def _caught(call):
+    try:
+        call()
+    except BaseException as exc:                                    # noqa: BLE001
+        return exc
+    raise AssertionError("expected an exception")
 
 
 def test_the_repeater_cleans_up_its_own_intermediates_on_every_path():
-    node = _func(_REPEATER, "build_repeated_music")
-    finals = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.finalbody]
-    assert finals, "no try/finally"
-    text = "\n".join(ast.unparse(statement) for t in finals for statement in t.finalbody)
-    assert "discard_repeated_master(cycle_path)" in text
-    assert "discard_repeated_master(list_path)" in text
+    """Every intermediate is discarded by the frame that created it, and by no other.
+
+    The ownership split is the point: the concat list belongs to `repeat_prepared_cycle`, the
+    partial decode to `prepare_cycle`, and the decoded cycle to whoever asked for it --
+    `build_repeated_music` for a manual repeat, `_process_video_impl` for an automatic one.
+    `repeat_prepared_cycle` must NOT remove the cycle, because on the automatic path that same
+    cycle may have answered thirty feasibility questions and is not its to retire.
+    """
+    for function, expected in (("repeat_prepared_cycle", "discard_repeated_master(list_path)"),
+                               ("build_repeated_music",
+                                "discard_repeated_master(prepared.path)")):
+        node = _func(_REPEATER, function)
+        finals = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.finalbody]
+        assert finals, f"{function}: no try/finally"
+        text = "\n".join(ast.unparse(s) for t in finals for s in t.finalbody)
+        assert expected in text, function
+    # the partial decode is discarded by the phase that wrote it
+    assert "discard_repeated_master(cycle_path)" in _body(_REPEATER, "prepare_cycle")
+    # and the concatenate phase never retires a cycle it did not decode
+    assert "discard_repeated_master(cycle" not in _body(_REPEATER, "repeat_prepared_cycle")
 
 
 def _executable_source(path: str) -> str:
@@ -1017,9 +1199,17 @@ def test_every_repeat_statement_in_the_render_body_is_behind_a_repeat_guard():
     This is also what keeps the established exec-based harnesses valid: several suites run the real
     `_process_video_impl` against a synthesised namespace that contains neither module, and they
     pass precisely because a 1x render never looks them up.
+
+    [FORK] Auto Repeat to Fit V1 adds **two more guard conditions, by exact name**:
+    `auto_repeat` (the operator's declaration) and `auto_repeat_cycle is not None` (the decoded
+    cycle, which only automatic mode has). The property is unchanged and so is its purpose — a
+    Strict / Skip / Trim render at any repeat count still resolves neither module from any added
+    statement. It is widened by naming the new guards rather than by relaxing the check, which is
+    the whole difference between extending this test and defeating it.
     """
     impl = _func(_GUI, "_process_video_impl")
-    allowed_tests = {"music_repeat > 1", "repeated_master_path"}
+    allowed_tests = {"music_repeat > 1", "repeated_master_path",
+                     "auto_repeat", "auto_repeat_cycle is not None"}
 
     guarded: set[int] = set()
     for node in ast.walk(impl):
@@ -1248,8 +1438,12 @@ def test_the_estimate_handler_writes_only_its_own_read_out():
     assert owners == ["audio_input", "repeat_music"]
     for node in registrations:
         kwargs = {kw.arg: kw.value for kw in node.keywords}
+        # [FORK] Auto Repeat to Fit V1: `voice_overflow` appended LAST, matched positionally
+        # against the handler's own trailing defaulted parameter. It is READ so the read-out can
+        # suppress the estimate in automatic mode, where the slider's value is not what repeats;
+        # `outputs` is unchanged, so this handler still writes only its two Markdowns.
         assert [getattr(e, "id", None) for e in kwargs["inputs"].elts] == \
-            ["audio_input", "repeat_music", "music_source", "playlist_state"]
+            ["audio_input", "repeat_music", "music_source", "playlist_state", "voice_overflow"]
         assert [getattr(e, "id", None) for e in kwargs["outputs"].elts] == \
             ["repeat_music_estimate", "playlist_summary"]
         # not a render: it must never share the render lane
@@ -1311,9 +1505,26 @@ def test_nothing_about_a_repeat_reaches_the_variant_lab_or_the_presets():
             assert forbidden not in source, f"{module} mentions {forbidden}"
 
 
-def test_the_slider_has_no_writer_anywhere_in_the_app():
-    """Zero writers, like every other operator decision that is not a generated value."""
+#: [FORK] Auto Repeat to Fit V1: the slider's writer list, pinned as an EXACT list.
+#:
+#: R10 asserted **zero** writers, on the grounds that the length of the video is the operator's
+#: decision and not a value to generate — which is why R16 renamed the control with a sibling
+#: Markdown heading rather than write `gr.update(label=…)` to it. Automatic mode is the operator
+#: deliberately handing the length over, and a control that no longer applies has to say so, so the
+#: guard is **extended by exactly one named entry** — the same discipline the three Variant Lab
+#: audio writers and the six creative sliders' writer matrices follow. It has never been relaxed to
+#: a containment check, which would wave through a writer nobody looked at.
+#:
+#: The accompanying `test_the_one_slider_writer_never_touches_its_value` is the half that actually
+#: protects the operator: being in this list buys permission to change `interactive=`, not to
+#: change the number.
+REPEAT_SLIDER_WRITERS = ["voice_overflow.change"]
+
+
+def test_the_slider_has_exactly_one_audited_writer():
+    """One writer, named. Every other event in the app still writes nothing to it."""
     tree = _tree(_GUI)
+    writers = []
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr in ("click", "change", "input", "select", "submit")):
@@ -1322,8 +1533,48 @@ def test_the_slider_has_no_writer_anywhere_in_the_app():
                 continue
             names = {getattr(inner, "id", None) for inner in ast.walk(outputs)
                      if isinstance(inner, ast.Name)}
-            assert "repeat_music" not in names, (
-                f"{getattr(node.func.value, 'id', '?')}.{node.func.attr} writes repeat_music")
+            if "repeat_music" in names:
+                writers.append(f"{getattr(node.func.value, 'id', '?')}.{node.func.attr}")
+    assert writers == REPEAT_SLIDER_WRITERS
+
+
+def test_the_one_slider_writer_never_touches_its_value():
+    """**The load-bearing half.** The interlock may disable the slider; it may not change it.
+
+    "Disabled without destroying the saved value" is what makes switching back to Strict / Skip /
+    Trim restore the operator's own number — there is nothing to restore because nothing was taken
+    away. Asserted structurally over every `gr.update(` call in the handler, rather than trusted to
+    a docstring, because a later `value=` added here would silently overwrite a setting the
+    operator cannot get back.
+    """
+    node = _func(_GUI, "_on_voice_overflow_change")
+    updates = [n for n in ast.walk(node)
+               if isinstance(n, ast.Call) and ast.unparse(n.func) == "gr.update"]
+    assert updates, "the handler builds no gr.update at all"
+    for call in updates:
+        keywords = {kw.arg for kw in call.keywords}
+        assert keywords == {"interactive"}, ast.unparse(call)
+        assert not call.args, ast.unparse(call)
+    # And it ASSIGNS no other widget. Checked over the handler's assignment targets rather than
+    # over its text, because the docstring deliberately NAMES every widget it must not write --
+    # the same trap `_executable_source` exists for one level up.
+    assigned = {target.id for n in ast.walk(node) if isinstance(n, ast.Assign)
+                for target in n.targets if isinstance(target, ast.Name)}
+    assert assigned == {"automatic"} or assigned == {"automatic", "estimate", "summary"}, assigned
+
+
+def test_the_interlock_restores_interactivity_rather_than_a_remembered_value():
+    """`interactive=not automatic` — one expression, both directions, no remembered state.
+
+    A "previous value" stored anywhere would be a second authority on what the slider holds, and
+    the first thing to go stale when another session moved it.
+    """
+    body = _body(_GUI, "_on_voice_overflow_change")
+    assert "gr.update(interactive=not automatic)" in body
+    assert "fork_auto_repeat.is_auto(" in body
+    # the read-out is delegated, so this handler formats nothing
+    assert "_on_repeat_music_change(" in body
+    assert "estimate_markdown" not in body
 
 
 def test_no_repeat_name_reaches_stage_5_or_its_cache():
@@ -1409,3 +1660,552 @@ def test_the_cli_hands_the_renderer_the_repeated_master():
     assert "create_music_video(\n    render_audio_path," in body or \
         "create_music_video(render_audio_path," in body.replace("\n    ", "")
     assert "args.mp3_file" not in body.split("create_music_video(")[1].split(")")[0]
+
+
+# ===========================================================================
+# 12. AUTO REPEAT TO FIT R2 — F1 (one calculator, four shapes) and
+#     F2 (the first PCM write, artifact geometry, artifact lifetimes)
+# ===========================================================================
+#
+# Every assertion here is driven through the REAL module bodies against a stubbed FFmpeg, so each
+# one is a statement about behaviour rather than about spelling. Free space and the format ceiling
+# are injected: no multi-gigabyte fixture is generated and no physical drive is filled, which is
+# the same discipline `music_playlist_builder`'s own capacity tests follow.
+
+
+class _FakeRun:
+    """A stand-in for `music_repeater._run`, recording argv and writing whatever it is told to.
+
+    It is installed over the module's own `_run`, so the capacity gates above it are exercised at
+    their real position: a refusal that lands before the write leaves `calls` empty, which is the
+    only way to prove a guard is a PRE-write guard rather than a post-mortem.
+    """
+
+    def __init__(self, on_write=None, returncode: int = 0, stdout: str = "", stderr: str = ""):
+        self.calls: list = []
+        self._on_write = on_write
+        self._result = (returncode, stdout, stderr)
+
+    def __call__(self, command, timeout, lifecycle=None):
+        import subprocess                                          # noqa: PLC0415
+        self.calls.append(list(command))
+        if self._on_write is not None:
+            self._on_write(list(command))
+        code, out, err = self._result
+        return subprocess.CompletedProcess(command, code, out, err)
+
+
+def _writing(seconds=1.0, **kwargs):
+    """An `_on_write` that writes a canonical WAV at the argv's last element (the output path)."""
+    def write(command):
+        _canonical_wav(command[-1], seconds, **kwargs)
+    return write
+
+
+def _probing(seconds=1.0, *, on_write=None, rate=48_000, channels=2, probe_rc=0):
+    """[R3 / F2] An `_run` stand-in that answers a GEOMETRY probe in real ffprobe's own format.
+
+    `probe_cycle_geometry` hands its stdout to the **shared** parser, which reads `duration_ts` in a
+    `1/sample_rate` time base. Faking the parsed result would test nothing; emitting the text real
+    ffprobe emits is what puts `audio_master.parse_probe_geometry` under test, including its
+    time-base check.
+
+    `probe_rc` non-zero is a probe that failed outright — the other half of "neither instrument
+    could read it".
+    """
+    frames = int(round(seconds * rate))
+    block = (f"duration_ts={frames}\ntime_base=1/{rate}\n"
+             f"sample_rate={rate}\nchannels={channels}\n")
+
+    def run(command, timeout, lifecycle=None):
+        import subprocess                                          # noqa: PLC0415
+        if "-show_entries" in command and "stream=duration_ts" in " ".join(command):
+            return subprocess.CompletedProcess(command, probe_rc, block, "")
+        if on_write is not None:
+            on_write(list(command))
+        return subprocess.CompletedProcess(command, 0, "", "")
+    return run
+
+
+def _wav_with_data_past_the_bounded_read(path: str, seconds: float = 1.0, *, rate: int = 48_000,
+                                         channels: int = 2, bits: int = 24) -> str:
+    """[R3 / F2] A COMPLETE canonical WAV whose `data` chunk sits past the bounded header read.
+
+    The real shape R16 documented and measured: FFmpeg writes a `LIST INFO` chunk before `data`, and
+    a long enough one pushes `data` beyond `WAV_HEADER_PROBE_BYTES`. The file is **not** truncated
+    and **not** malformed — the first instrument simply cannot see far enough, which is precisely
+    the case the ffprobe fallback exists for and the one a truncation check must not confuse with a
+    short write.
+    """
+    width = bits // 8
+    frames = int(round(seconds * rate))
+    data = b"\x00" * (frames * channels * width)
+    fmt = struct.pack("<HHIIHH", 1, channels, rate, rate * channels * width,
+                      channels * width, bits)
+    junk = b"\x20" * 9000                                  # > WAV_HEADER_PROBE_BYTES (8192)
+    body = (b"fmt " + struct.pack("<I", len(fmt)) + fmt
+            + b"LIST" + struct.pack("<I", len(junk)) + junk
+            + b"data" + struct.pack("<I", len(data)) + data)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + body)
+    return path
+
+
+@pytest.fixture
+def session(tmp_path):
+    folder = tmp_path / "session"
+    folder.mkdir()
+    return str(folder)
+
+
+@pytest.fixture
+def music(tmp_path):
+    return _canonical_wav(str(tmp_path / "music.wav"), 1.0)
+
+
+# --- F2: the first PCM write is guarded, and the guard is a PRE-write guard ----------------
+
+
+def test_f2_the_first_pcm_write_is_refused_before_it_starts_when_space_is_short(
+        repeater, monkeypatch, session, music):
+    """[R2 / F2] THE reported gap: `prepare_cycle` wrote a full-length PCM master with no capacity
+    or format check of any kind, on either path. V1 ran its `capacity_for` verdict *after* this
+    call had already decoded.
+
+    Driven at the real position: `_run` is recorded, and a correct guard means it was never
+    reached at all.
+    """
+    fake = _FakeRun(on_write=_writing(600.0))
+    monkeypatch.setattr(repeater, "_run", fake)
+
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session, estimated_seconds=600.0,
+                               free_bytes=1, min_free_bytes=0)
+    assert "the decoded cycle has to be written" in str(caught.value)
+    assert fake.calls == [], "the decode ran anyway, so the guard is not a pre-write guard"
+    assert os.listdir(session) == []
+
+
+def test_f1_r3_no_estimate_with_an_UNMEASURED_volume_still_proceeds(
+        repeater, monkeypatch, session, music):
+    """"Do not reject a valid input because an uncertain estimate is unavailable" — **preserved**.
+
+    [R3 / F1] R2 skipped the gate whenever no estimate was supplied, which protected exactly this
+    case and nothing else. R3 keeps the case intact: with no estimate *and* no usable free-space
+    figure there is nothing measured to reason from, so the decode proceeds under the format ceiling
+    alone. An instrument that could not read still never becomes a verdict.
+    """
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(1.0)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+    prepared = repeater.prepare_cycle(music, session, free_bytes=-1, min_free_bytes=0)
+    assert prepared.cycle_seconds == 1.0
+    assert prepared.frames == 48_000
+
+
+def test_f1_r3_no_estimate_no_longer_means_no_protection(
+        repeater, monkeypatch, session, music):
+    """[R3 / F1] **THE closed gap.** R2 left the first PCM write entirely unguarded whenever no
+    estimate reached it — and `gui.py` reaches it with `0.0` whenever `beat_info['audio_duration']`
+    is missing, which is not None and so armed a gate that had reasoned about nothing.
+
+    The refusal here is **not** "the estimate is missing". It is "the free space that WAS measured
+    cannot hold this artifact" — a measured insufficiency, which is a different answer from an
+    unavailable measurement and is the distinction the task asks for. A 600 s decode against ~5.6 s
+    of room is refused after FFmpeg's own `-fs` stopped it, because `rc=0` cannot report that.
+
+    [R4 / F1] The free figure moved from 2 MB to 10 MB, and the assertion is unchanged. R4 subtracts
+    the `-fs` overshoot margin from the allowance, so 2 MB is now a volume with no room for a
+    bounded decode *at all* and refuses one branch earlier, before any child is started — which
+    `test_f1_r3_a_non_positive_allowance_refuses_BEFORE_any_ffmpeg_starts` already owns. 10 MB
+    leaves a real bound (1 611 392 bytes) for a 600 s decode to be cut short by, which is the
+    boundary THIS test is about.
+    """
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(600.0)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 600.0)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session, free_bytes=10_000_000, min_free_bytes=0)
+    assert "Not enough temporary space to decode the music" in str(caught.value)
+    assert "stopped part-way" in str(caught.value)
+    assert os.listdir(session) == [], "the part-written cycle was left for something to read"
+
+
+def test_f1_r3_an_unusable_estimate_is_treated_as_an_ABSENT_one(repeater, session):
+    """[R3 / F1] The vacuous gate, isolated. `master_bytes(0.0)` is 0, a zero requirement skips the
+    space comparison, and the verdict comes back `ok` having compared nothing — so R2's
+    `estimated_seconds is not None` test admitted the write it was meant to guard."""
+    vacuous = repeater.cycle_capacity(0.0, session, free_bytes=1, min_free_bytes=0)
+    assert vacuous.ok and vacuous.peak_bytes == 0           # a pass that reasoned about nothing
+    # ...which is why the decision is now made on usability, not on `is not None`
+    body = _body(_REPEATER, "prepare_cycle")
+    assert "usable_seconds(estimated_seconds) is not None" in body
+    assert "if estimated_seconds is not None:" not in body
+
+
+def test_f1_r3_a_non_positive_allowance_refuses_BEFORE_any_ffmpeg_starts(
+        repeater, monkeypatch, session, music):
+    """A volume with no room at all cannot produce anything but a partial file, so no child is
+    started. Proven at the real position: a correct refusal leaves `calls` empty."""
+    fake = _FakeRun(on_write=_writing(1.0))
+    monkeypatch.setattr(repeater, "_run", fake)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session, free_bytes=0, min_free_bytes=0)
+    assert "keeps" in str(caught.value) and "in reserve" in str(caught.value)
+    assert fake.calls == [], "an FFmpeg was started on a volume with no room at all"
+    assert os.listdir(session) == []
+
+
+def test_f1_r3_the_bound_rides_the_decode_argv_and_is_absent_without_one(repeater_builders):
+    """`-fs` is an OUTPUT option, so it belongs with the output — and a caller that supplies no
+    bound must get the pre-R3 argv byte for byte, which is what keeps every pinned argv true."""
+    build = repeater_builders["build_decode_command"]
+    unbounded = build(r"C:\music\song.mp3", r"C:\tmp\cycle.wav")
+    assert "-fs" not in unbounded
+    bounded = build(r"C:\music\song.mp3", r"C:\tmp\cycle.wav", 1_234_567)
+    assert bounded[-3:] == ["-fs", "1234567", r"C:\tmp\cycle.wav"]
+    assert bounded[:-3] == unbounded[:-1]                  # nothing else moved
+    # a nonsense bound is no bound, never a crash in an argv builder
+    assert "-fs" not in build("a", "b", None)
+    assert "-fs" not in build("a", "b", float("inf"))
+
+
+def test_f2_an_unmeasured_volume_is_never_a_refusal(repeater, monkeypatch, session, music):
+    """An instrument that could not read must not become a verdict - the standing rule."""
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(1.0)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+    assert repeater.prepare_cycle(music, session, estimated_seconds=600.0,
+                                  free_bytes=-1, min_free_bytes=0).cycle_seconds == 1.0
+
+
+def test_f2_a_cycle_past_the_wav_ceiling_is_a_REQUEST_refusal(
+        repeater, monkeypatch, session, music):
+    """One cycle can exceed what a WAV can hold: ~4.1 hours at the canonical rate. That is a fact
+    about the music file, frozen for a whole batch, so it is the SHARED_FATAL type."""
+    fake = _FakeRun(on_write=_writing(1.0))
+    monkeypatch.setattr(repeater, "_run", fake)
+    with pytest.raises(repeater.MusicRepeatRequestError) as caught:
+        repeater.prepare_cycle(music, session, estimated_seconds=5 * 3600.0, free_bytes=None)
+    assert "more than one WAV soundtrack file can hold" in str(caught.value)
+    assert fake.calls == []
+    # ...and it really is a subclass, so a caller that has not learned the split still catches it
+    assert issubclass(repeater.MusicRepeatRequestError, repeater.MusicRepeatError)
+
+
+# --- F2: truncated PCM is never accepted as a complete cycle -------------------------------
+
+
+def test_f2_a_truncated_decode_is_refused_rather_than_measured(
+        repeater, monkeypatch, session, music):
+    """[R2 / F2] "Never accept truncated PCM as a complete cycle."
+
+    Before R2 the only check was `getsize() > 0`, which a decode killed part-way passes happily:
+    the header promises samples that are not in the file. Reproduced by declaring 48 000 frames
+    and writing 1 000, so no FFmpeg has to be killed to produce the condition.
+    """
+    monkeypatch.setattr(repeater, "_run", _FakeRun(
+        on_write=_writing(declared_frames=48_000, payload_frames=1_000)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session)
+    assert "truncated" in str(caught.value)
+    assert os.listdir(session) == [], "the truncated cycle was left for something to read"
+
+
+def test_f2_a_cycle_in_the_wrong_geometry_is_refused(repeater, monkeypatch, session, music):
+    """A master in some other format would be stream-copied N times into a file every later stage
+    measures with the canonical arithmetic."""
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(1.0, channels=1)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session)
+    assert "1ch" in str(caught.value) and "expected 2ch" in str(caught.value)
+
+
+def test_f2_two_instruments_that_disagree_about_the_cycle_are_refused(
+        repeater, monkeypatch, session, music):
+    """The header's own frames/rate against ffprobe's duration. Load-bearing because the pure
+    module stamps every repetition at a multiple of `cycle_seconds`."""
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(1.0)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.5)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session)
+    assert "by its header but" in str(caught.value)
+
+
+def test_f2_r3_an_unreadable_header_falls_back_to_ffprobe_rather_than_giving_up(
+        repeater, monkeypatch, session, music):
+    """[R3 / F2] R2 treated an unreadable header as permission to skip the exact check. R16 already
+    had a second instrument; R3 gives this module the same one.
+
+    Driven on the **real** shape — a complete canonical WAV whose `data` chunk sits past the bounded
+    header read — because that is the file this fallback exists for, and it must be told apart from
+    a truncated write rather than lumped in with it.
+    """
+    def write_past_the_read(command):
+        _wav_with_data_past_the_bounded_read(command[-1], 1.0)
+    monkeypatch.setattr(repeater, "_run", _probing(1.0, on_write=write_past_the_read))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+
+    prepared = repeater.prepare_cycle(music, session)
+    assert repeater.read_cycle_geometry(prepared.path) is None   # the header really is unreadable
+    assert prepared.frames == 48_000                             # ...and ffprobe measured it exactly
+    geometry, instrument = repeater.measure_cycle_geometry(prepared.path)
+    assert instrument == "probe" and geometry.frames == 48_000
+
+
+def test_f2_r3_an_unmeasurable_cycle_is_REFUSED_not_waved_through(
+        repeater, monkeypatch, session, music):
+    """[R3 / F2] "If neither instrument can establish the geometry, refuse truthfully."
+
+    Both fail here: the file is not RIFF and the probe reports nothing usable. R2 proceeded with
+    `frames=0`, which left the exact sample-count equality unperformed while the render continued as
+    though it had passed — an unmeasured count reported as a successful verification, which is the
+    one thing the task rules out.
+    """
+    def write_not_riff(command):
+        with open(command[-1], "wb") as handle:
+            handle.write(b"NOTAWAVEFILE" * 8)
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=write_not_riff))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session)
+    assert "Could not measure the decoded music cycle" in str(caught.value)
+    assert "neither the WAV header nor ffprobe" in str(caught.value)
+    assert os.listdir(session) == []
+
+
+def test_f2_r3_a_wrong_time_base_is_unmeasured_rather_than_converted(
+        repeater, monkeypatch, session, music):
+    """The fallback is only exact because `duration_ts` is in a `1/sample_rate` time base. A
+    millisecond base would make it a rounded duration, so it is reported as unmeasured — and with
+    the header also unreadable that is a double failure, hence a refusal rather than a guess."""
+    def write_past_the_read(command):
+        _wav_with_data_past_the_bounded_read(command[-1], 1.0)
+
+    def run(command, timeout, lifecycle=None):
+        import subprocess                                          # noqa: PLC0415
+        if "-show_entries" in command and "stream=duration_ts" in " ".join(command):
+            return subprocess.CompletedProcess(
+                command, 0, "duration_ts=1000\ntime_base=1/1000\n"
+                            "sample_rate=48000\nchannels=2\n", "")
+        write_past_the_read(list(command))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(repeater, "_run", run)
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 1.0)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.prepare_cycle(music, session)
+    assert "Could not measure" in str(caught.value)
+
+
+# --- F2: cleanup on an UNEXPECTED exception ------------------------------------------------
+
+
+@pytest.mark.parametrize("phase", _REPEATER_PHASES)
+def test_f2_an_unexpected_exception_still_discards_the_partial_write(
+        repeater, monkeypatch, session, music, phase):
+    """[R2 / F2] "Verify cleanup on unexpected exceptions as well as ordinary failures."
+
+    Both phases caught only `(MusicRepeatError, RenderCancelled)`, so anything else - an `OSError`
+    from a `getsize`, a `MemoryError`, a future failure type - left a full-length partial PCM file
+    in the session folder. Driven with a deliberately foreign exception, which must escape with its
+    own type AND leave nothing behind.
+    """
+    class Foreign(Exception):
+        pass
+
+    def explode(path, lifecycle=None):
+        raise Foreign("something nobody anticipated")
+
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(1.0)))
+    monkeypatch.setattr(repeater, "probe_duration", explode)
+
+    if phase == "prepare_cycle":
+        def call():
+            return repeater.prepare_cycle(music, session)
+    else:
+        cycle = repeater.PreparedCycle(path=music, cycle_seconds=1.0, prepare_seconds=0.0,
+                                       frames=48_000)
+
+        def call():
+            return repeater.repeat_prepared_cycle(cycle, 3, session, free_bytes=None)
+
+    with pytest.raises(Foreign):
+        call()
+    assert os.listdir(session) == [], "a partial write survived an unexpected exception"
+
+
+# --- F2: the repeated master is verified by EXACT sample count ------------------------------
+
+
+def test_f2_the_repeated_master_is_verified_by_exact_sample_count(
+        repeater, monkeypatch, session, music):
+    """A stream copy of consecutive identical PCM runs either reproduced every sample or it did
+    not. One dropped sample is 0.021 ms, which the existing 1 ms duration tolerance waves through;
+    the exact check is what catches it. Same rule as R16's `_verify_sample_counts`."""
+    cycle = repeater.PreparedCycle(path=music, cycle_seconds=1.0, prepare_seconds=0.0,
+                                   frames=48_000)
+    monkeypatch.setattr(repeater, "_run", _FakeRun(
+        on_write=_writing(payload_frames=143_999, declared_frames=143_999)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 3.0)
+
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.repeat_prepared_cycle(cycle, 3, session, free_bytes=None)
+    assert "143999 audio frames but 3x 48000 is 144000 (-1)" in str(caught.value)
+    assert os.listdir(session) == []
+
+
+def test_f2_an_exact_repeated_master_passes_and_keeps_the_measured_cycle(
+        repeater, monkeypatch, session, music):
+    cycle = repeater.PreparedCycle(path=music, cycle_seconds=1.0, prepare_seconds=0.25,
+                                   frames=48_000)
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(3.0)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 3.0)
+
+    produced = repeater.repeat_prepared_cycle(cycle, 3, session, free_bytes=None)
+    assert produced.repeat == 3
+    assert produced.cycle_seconds == 1.0          # the resolver's own float, not a re-measurement
+    assert produced.total_seconds == 3.0
+    assert produced.prepare_seconds >= 0.25       # spans both FFmpeg runs, as it always did
+    # the concat list is this frame's own and is gone; the cycle is NOT its to retire
+    assert [os.path.basename(produced.path)] == os.listdir(session)
+    assert os.path.isfile(music)
+
+
+def test_f2_r3_an_unmeasured_cycle_frame_count_is_refused_not_skipped(
+        repeater, monkeypatch, session, music):
+    """[R3 / F2] `frames == 0` leaves the exact equality with only one side, which makes it
+    **impossible** rather than unnecessary.
+
+    R2 returned and let the render continue on the 1 ms duration tolerance alone — 48 samples wide
+    at 48 kHz, so the one check able to catch a single dropped sample was exactly the one being
+    skipped. `prepare_cycle` can no longer produce such a cycle at all (it refuses first), so
+    reaching this is a caller that built the record by hand, and it is told so.
+    """
+    cycle = repeater.PreparedCycle(path=music, cycle_seconds=1.0, prepare_seconds=0.0, frames=0)
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(3.0)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 3.0)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.repeat_prepared_cycle(cycle, 3, session, free_bytes=None)
+    assert "could not be verified" in str(caught.value)
+    assert os.listdir(session) == []
+
+
+def test_f2_r3_an_unmeasurable_repeated_master_is_refused(
+        repeater, monkeypatch, session, music):
+    """The master's own side of the equality. Both instruments fail on an artifact this module just
+    produced, so there is no exact verification to report and the render stops."""
+    cycle = repeater.PreparedCycle(path=music, cycle_seconds=1.0, prepare_seconds=0.0,
+                                   frames=48_000)
+
+    def write_not_riff(command):
+        with open(command[-1], "wb") as handle:
+            handle.write(b"NOTAWAVEFILE" * 8)
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=write_not_riff))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 3.0)
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.repeat_prepared_cycle(cycle, 3, session, free_bytes=None)
+    assert "Could not measure the repeated music master" in str(caught.value)
+    assert os.listdir(session) == []
+
+
+# --- F1: the MANUAL single-track repeat finally has the protection ------------------------
+
+
+def test_f1_the_manual_single_track_repeat_is_now_guarded_at_both_boundaries(
+        repeater, monkeypatch, session, music):
+    """[R2 / F1] The headline gap. R16 scoped its WAV-format and scratch-capacity gate to the
+    playlist path and recorded the single-track exposure as a known limitation, because fixing it
+    needed a task permitted to change `music_repeater.py`. This is that fix, and
+    `build_repeated_music` - the manual entry point - now forwards to both gates.
+    """
+    fake = _FakeRun(on_write=_writing(1.0))
+    monkeypatch.setattr(repeater, "_run", fake)
+
+    # boundary 1: the decode
+    with pytest.raises(repeater.MusicRepeatError):
+        repeater.build_repeated_music(music, 4, session, estimated_seconds=600.0,
+                                      free_bytes=1, min_free_bytes=0)
+    assert fake.calls == []
+
+    # boundary 2: the concatenation. The decode is allowed through (no estimate), and the
+    # concatenation is then refused from the MEASURED cycle.
+    #
+    # [R3 / F1] The room allowed is now what ISOLATES this boundary. One 600 s cycle is 172.8 MB, so
+    # 200 MB lets the decode finish within R3's write bound and leaves 4x (691.2 MB) impossible —
+    # which is the shape this gate exists for. R2's figure of 1 MB no longer reaches here at all,
+    # because a 600 s decode into 1 MB is now refused at boundary 1 rather than written in full and
+    # judged afterwards. The assertion is unchanged; only the arithmetic that isolates it moved.
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 600.0)
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(600.0)))
+    with pytest.raises(repeater.MusicRepeatError) as caught:
+        repeater.build_repeated_music(music, 4, session, free_bytes=200_000_000,
+                                      min_free_bytes=0)
+    assert "Repeat Music 4x" in str(caught.value)
+    assert "the repeated master has to be written" in str(caught.value)
+    # nothing partial survives either refusal
+    assert os.listdir(session) == []
+
+
+def test_f1_the_manual_format_ceiling_names_a_track_and_an_actionable_remedy(repeater, session):
+    """Manual wording: the operator DID choose this count, so "lower it" is advice they can act
+    on - unlike in automatic mode, where they did not."""
+    verdict = repeater.repeat_capacity(3600.0, 30, session, free_bytes=None)
+    assert verdict.reason == "format_ceiling"
+    assert "Repeat Music 30x of a 1:00:00 soundtrack" in verdict.message
+    assert "Lower the repeat count to" in verdict.message
+    assert "shorter soundtrack" in verdict.message
+
+
+def test_f1_one_calculator_answers_all_four_shapes(repeater, session):
+    """The four shapes the task enumerates reach ONE arithmetic, and each figure is exactly what
+    `audio_master.repeat_stage_requirement` says it should be.
+
+    The `mixed_master` column is the correction that matters: a repeat followed by an Audio Layers
+    or Smart Mix mixdown holds a second full-length master, so the requirement is `2N`, not `N`.
+    Counting only the concatenate moment is how a check passes and the write then fails.
+    """
+    from beatsync_fork import audio_master as AM                         # noqa: PLC0415
+    one = AM.master_bytes(30.0)
+    cases = {
+        # (repeat, mixed) -> cycles still to be written
+        (4, False): 4,          # manual or automatic, no voice: the repeated master alone
+        (4, True): 8,           # ...plus the mixed master it is mixed into
+        (1, False): 0,          # no repeated master and no mixdown: nothing to check
+        (1, True): 1,           # the mixed master alone
+    }
+    for (repeat, mixed), cycles in cases.items():
+        verdict = repeater.repeat_capacity(30.0, repeat, session, free_bytes=10 ** 12,
+                                           min_free_bytes=0, mixed_master=mixed)
+        assert verdict.peak_bytes == one * cycles, (repeat, mixed)
+        assert verdict.peak_bytes == AM.repeat_stage_requirement(
+            30.0, repeat, cycle_written=True, mixed_master=mixed).bytes_needed
+        assert verdict.guaranteed, "the cycle is measured by this point"
+
+
+def test_f1_the_concatenation_gate_does_not_double_count_the_cycle_on_disk(repeater, session):
+    """The decoded cycle is already written when the concatenation is gated, so it is already
+    absent from the free space the figure is compared against. Counting it would be the same
+    double-count R16's playlist gate made."""
+    from beatsync_fork import audio_master as AM                         # noqa: PLC0415
+    pending = AM.repeat_stage_requirement(30.0, 4, cycle_written=False).bytes_needed
+    written = AM.repeat_stage_requirement(30.0, 4, cycle_written=True).bytes_needed
+    assert pending - written == AM.master_bytes(30.0)
+    assert repeater.repeat_capacity(30.0, 4, session, free_bytes=10 ** 12,
+                                    min_free_bytes=0).peak_bytes == written
+
+
+def test_f1_a_capacity_refusal_never_silently_lowers_the_count(repeater, monkeypatch,
+                                                               session, music):
+    """"Do not silently lower the requested or automatically selected repeat count." The refusal is
+    an exception, so there is no return value that could carry a smaller number."""
+    monkeypatch.setattr(repeater, "_run", _FakeRun(on_write=_writing(1.0)))
+    monkeypatch.setattr(repeater, "probe_duration", lambda path, lifecycle=None: 600.0)
+    cycle = repeater.PreparedCycle(path=music, cycle_seconds=600.0, prepare_seconds=0.0,
+                                   frames=48_000 * 600)
+    with pytest.raises(repeater.MusicRepeatError):
+        repeater.repeat_prepared_cycle(cycle, 20, session, free_bytes=10 ** 6, min_free_bytes=0)
+    # and nothing was written at any smaller count either
+    assert os.listdir(session) == []

@@ -244,10 +244,172 @@ actually produced. It belongs to the extractor / frame-lock contract in
 `.claude/rules/pipeline-core.md`, and fixing it inside a creative feature would be exactly the kind
 of unscoped change this repository's rule layout exists to prevent.
 
-## Not implemented, and deliberately so
+## What Auto Repeat to Fit did to this feature, which is one split and nothing else
 
 **Auto Repeat to Fit** — choosing the smallest repeat count up to 30 that makes a voice selection
-placeable — is the next small integration and is **not** part of R10. It must be decided by actual
-placement feasibility, never by summing durations, which is the correction `.claude/rules/audio-mixdown.md`
-records for R7.3. Until that resolver exists, R7.3's fourth overflow mode stays unoffered rather
-than offered and refused.
+placeable — now exists and is **still not part of R10**. It lives in
+`beatsync_fork/auto_repeat.py`; full contract in `.claude/rules/auto-repeat.md`. It is decided by
+actual placement feasibility, never by summing durations, which is the correction
+`.claude/rules/audio-mixdown.md` records for R7.3.
+
+One change reached this feature, and it is an **extraction**: automatic mode has to know how long
+one repetition is *before* it can choose how many to make, so `build_repeated_music`'s own body is
+now two named halves.
+
+```
+prepare_cycle(music, session_dir)      step 1 alone: decode to canonical PCM + MEASURE. Takes NO count.
+repeat_prepared_cycle(cycle, n, ...)   steps 2-3 alone: concatenate + verify the arithmetic
+build_repeated_music(...)              = the two, in order, with the cycle discarded by its finally
+```
+
+- **`build_repeated_music` is unchanged in every observable respect**: the same 1× refusal *before
+  any decode*, the same validation order, the same messages, the same verification, the same
+  discards, and the same `RepeatedMusic` with `prepare_seconds` still spanning both FFmpeg runs.
+  Every existing caller — production and test — is unaffected.
+- **There is still exactly one decode argv and one concat argv in the module**, asserted over the
+  real call sites, so there is still one answer to "how long is one repetition?".
+- **`prepare_cycle` takes no repeat count, deliberately.** The rule that 1× is a programming error
+  belongs to the *repeat*, not to the decode: automatic mode legitimately decodes a cycle and then
+  resolves 1×, in which case no master is built and the original file stays the render audio
+  exactly as it does on the legacy path.
+- **Ownership of the cycle moved, and that is the point.** `repeat_prepared_cycle` does **not**
+  remove it — on the automatic path that same cycle may already have answered thirty feasibility
+  questions, so the one frame that knows when it is finished with it removes it. For a manual
+  repeat that is `build_repeated_music`'s own `finally`; for an automatic one it is
+  `_process_video_impl`'s, behind an auto-repeat guard, exactly as it discards the mixed and
+  repeated masters.
+- **The timeline extension is reused, not restated.** `extend_times` / `extend_sections` /
+  `total_seconds` are what the resolver builds every candidate's geometry from, and equality
+  against all three is asserted — so the resolver and the render cannot drift apart. The resolver
+  additionally probes **1× with the LEGACY geometry**, because the render body's own
+  `music_repeat > 1` guard means `extend_beat_info` is never called there.
+- **The slider gained its first writer**, `voice_overflow.change`, pinned as an exact list of one
+  and permitted to change `interactive=` only — never `value=`. See `.claude/rules/auto-repeat.md`
+  for why that is an extension of the zero-writer rule's purpose rather than a weakening of it.
+
+## Not implemented, and deliberately so
+
+**An arbitrary target output duration** — "make it about ten minutes" — is a different feature
+asking a different question (which count is *closest*, not which is *smallest that fits*), and
+mixing the two would make Auto Repeat to Fit's promise ambiguous. There is still **no CLI flag**
+for voice, so the headless entry point has no clips to fit and its argv is untouched.
+
+
+## R2 — both phases are now guarded write boundaries
+
+[FORK] Auto Repeat to Fit R2 closed the gap R16 recorded here as "fixing it belongs in a task
+permitted to change `music_repeater.py`". **The manual Single Track repeat now has the same
+WAV-format and scratch-capacity protection the playlist has had since R16-R2**, and it has it at
+the two places that actually write:
+
+- `prepare_cycle(..., estimated_seconds=...)` → `cycle_capacity` guards the **first PCM write**.
+  The length is an *estimate* (the artifact cannot be measured before it exists), so the verdict
+  says "about". **R3 replaced R2's `estimated_seconds is None` skip** — see below.
+- `repeat_prepared_cycle(...)` → `repeat_capacity` guards the **concatenation**, `guaranteed=True`,
+  from the measured cycle. Every one of the four shapes — manual or automatic, single track or
+  playlist — comes through this one gate.
+
+Both delegate to the one calculator in `beatsync_fork/audio_master.py`; see
+`.claude/rules/audio-capacity.md`, including why that module is not called `music_playlist`.
+
+### `MusicRepeatRequestError`, and why it is a subclass
+
+The WAV format ceiling is a fact about the **request** — the music file and the count, both frozen
+for a whole Variant Lab batch — so every candidate would hit it identically and `gui.py` maps it to
+`SHARED_FATAL`. Space stays `MusicRepeatError` → `UNKNOWN_FATAL`, fail-closed. It is a **subclass**
+deliberately: every pre-existing `except MusicRepeatError` still catches it, so a caller that has
+not learned the split keeps the conservative classification rather than losing the refusal. The
+`gui.py` handler is therefore ordered **before** the base clause, and a test pins that order —
+behind it, it would never run.
+
+
+## R3 — the first write is BOUNDED, and a geometry has two instruments
+
+R2's gate is a prediction about a length, and this is the one boundary with no trustworthy length
+yet. Two holes an estimate cannot close, both measured on the R2 tree before being changed:
+
+**An unusable estimate made the gate vacuous.** `master_bytes(0.0)` is `0`, a zero requirement skips
+the space comparison, and the verdict came back `ok` having compared nothing. `gui.py` reaches here
+with `float(beat_info.get('audio_duration') or 0.0)`, and `0.0` is not `None`, so R2's test armed a
+gate that protected nothing. `prepare_cycle` now decides on **usability**, not on `is not None`, so
+`0.0`, `None` and `NaN` all take the honest "no length known" path.
+
+**An underestimate wrote past its own budget** — a 1 s estimate on a 292 096-byte allowance decoded
+3 456 102 bytes. So the decode now also carries `audio_master.decode_write_bound(...)` as FFmpeg's
+own `-fs`, and `build_decode_command`'s third argument is that limit. `0` emits the pre-R3 argv byte
+for byte.
+
+**Reaching the bound is a refusal, because an exit code cannot report it.** `-fs` stops FFmpeg and
+exits **0**, and FFmpeg then rewrites the WAV header to match what it wrote — the short file is
+internally consistent and R2's three checks accepted it (a 12.0 s source under a 1 MB limit produced
+1 056 870 bytes declaring 3.669333 s, accepted as a complete cycle). `_refuse_for_bound` compares
+the produced size against the limit, **before** any geometry is read, because every later measurement
+agrees with the truncation. Silently shortening the operator's music is worse than refusing.
+
+An unavailable measurement and a measured insufficiency stay different answers: with no estimate and
+no readable free-space figure the decode proceeds under the format ceiling alone, so a valid input is
+never rejected for want of an estimate.
+
+**And an unreadable header is no longer permission to skip the exact check.** `measure_cycle_geometry`
+tries the bounded RIFF parse, then `probe_cycle_geometry` — ffprobe's `duration_ts` in a
+`1/sample_rate` time base, R16's own instrument, with the reading rule shared from `audio_master`
+rather than restated here. A genuine double failure **refuses**, for the decoded cycle and for the
+repeated master alike. R2 returned instead, leaving the sample-count equality unperformed while the
+render continued; one dropped sample is 0.021 ms, well inside the 1 ms duration tolerance that was
+then the only authority. A `PreparedCycle` this module produces therefore always carries a real
+`frames`, and `_verify_repeated_frames` refuses on a zero rather than skipping.
+
+R3 changed **no** timeline, extraction or assembly module — `video_processor.py`,
+`ffmpeg_processing.py`, `frame_lock.py`, `stage6_av_planner.py` and `music_repeat.py` are
+byte-identical to the installed baseline `c369934a`.
+
+### R4 — the bound allows for `-fs` overshooting it
+
+[FORK] Auto Repeat to Fit R4 / F1. **R3 said the overshoot is "at most the packet FFmpeg was
+writing". That is measured to be wrong**, and the sentence above is corrected accordingly: `-fs` is
+a stop-when-exceeded, so FFmpeg finishes the packet in flight and a decode told `N` produces more
+than `N` — up to **259 366 bytes**, three orders of magnitude past one 24 576-byte PCM packet
+(31 bounded decodes, three sources, 50 kB–30 MB; `.claude/rules/audio-capacity.md` has the table).
+
+`decode_write_bound` therefore subtracts `FS_OVERSHOOT_MARGIN_BYTES` as well as the reserve, so the
+bound constrains what is **written** rather than what FFmpeg was *told*. `reached_by` is unaffected:
+it only ever needed the overshoot to be non-negative.
+
+This module's own correction is that one subtraction, inherited from the shared calculator — R4's
+substantive work is in the **playlist** builder, where one bound was being reused for many tracks
+(`.claude/rules/music-playlist.md`). `prepare_cycle` writes one artifact against a fresh
+measurement, so it passes no `written_bytes` and needs none: when Repeat Playlist is above 1× the
+playlist master is already on disk, and the free-space figure this module measures therefore already
+excludes it.
+
+The one visible consequence: a volume with less than the margin to spare now refuses **before**
+starting FFmpeg rather than after `-fs` cuts the decode short. Both refusals already existed; which
+one fires moved by one branch, which is why
+`test_f1_r3_no_estimate_no_longer_means_no_protection` injects 10 MB where it injected 2 MB — the
+assertion is unchanged, only the figure that isolates that boundary.
+
+R4 again changed no timeline, extraction or assembly module.
+
+### The artifacts are verified, not merely non-empty
+
+`getsize() > 0` accepts a decode killed part-way: the header promises samples that are not in the
+file. `_verify_cycle_geometry` refuses a cycle that is not canonical (channels / rate / width), one
+whose declared `data` size exceeds the bytes actually present (**truncation**), or one whose header
+and ffprobe disagree by more than the existing 1 ms tolerance. `_verify_repeated_frames` then checks
+the repeated master by **exact sample count** — `count × cycle_frames`, not a tolerance, the same
+rule R16's `_verify_sample_counts` states — because one dropped sample is 0.021 ms and the duration
+check would wave it through.
+
+An unreadable header is a **third answer**: `read_cycle_geometry` returns `None`, `PreparedCycle.
+frames` records 0, the exact check is skipped and the duration check stands alone exactly as it did
+before R2. An unmeasured quantity is never a refusal.
+
+### Cleanup is on EVERY exception
+
+Both phases caught only `(MusicRepeatError, RenderCancelled)`, so an `OSError` from a `getsize`, a
+`MemoryError` or any future failure type left a full-length partial PCM file in `session_dir`. Both
+now use `except BaseException: discard; raise` — re-raised unchanged, so a cancellation stays a
+cancellation and an unexpected error keeps its real classification. The old AST test pinning the
+literal handler tuple was replaced by a behavioural one that drives a real `RenderCancelled` through
+both phases and asserts the type survives **and** nothing is left behind: the tuple was the
+spelling, not the property.

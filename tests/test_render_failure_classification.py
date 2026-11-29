@@ -612,13 +612,36 @@ def test_the_generated_master_probe_wrap_is_narrow():
 
 
 def test_build_mixed_master_still_discards_a_partial_master_on_both_paths():
-    """R1A's cleanup guarantee, unchanged: an audio failure and a cancellation both discard the
-    partial WAV, and the cancellation still re-raises as itself."""
+    """R1A's cleanup guarantee, **widened** by R2: every exception discards the partial WAV, and a
+    cancellation still re-raises as itself.
+
+    [FORK] Auto Repeat to Fit R4. This assertion was **stale**, and had been since R2 (`d3ab35a`)
+    replaced `except AudioMixError` with `except BaseException` so that an `OSError`, a
+    `MemoryError` or any future failure type could no longer leave a stray partial WAV in
+    `session_dir`. R2 did not update this test and neither R2's nor R3's targeted gates covered this
+    file, so it was red on PR #119 for two rounds; R4's full-suite run is what surfaced it.
+
+    Pinning the exact clause NAMES was the defect: it made a strictly-strengthened guarantee look
+    like a violation. What this test is actually about is the guarantee, so that is what it now
+    asserts — `AudioMixError` is still caught, because `BaseException` subsumes it, and the
+    behaviour for an audio failure is unchanged.
+    """
     fn = next(n for n in ast.walk(ast.parse(open(_MIXDOWN, encoding="utf-8").read()))
               if isinstance(n, ast.FunctionDef) and n.name == "build_mixed_master")
     tries = [n for n in ast.walk(fn) if isinstance(n, ast.Try) and n.handlers]
-    clauses = {ast.unparse(h.type): ast.unparse(h) for t in tries for h in t.handlers}
-    assert set(clauses) == {"AudioMixError", "RenderCancelled"}, clauses
+    # `h.type` is None for a bare `except:`, and `ast.unparse(None)` raises -- so it is spelled the
+    # way `render_mixed_master`'s own handler test above spells it, or the BARE assertion below
+    # could never be reached to fail.
+    clauses = {(ast.unparse(h.type) if h.type else "BARE"): ast.unparse(h)
+               for t in tries for h in t.handlers}
+
+    # the cancellation contract is stated where a reader of this function will find it...
+    assert "RenderCancelled" in clauses, clauses
+    # ...and nothing escapes the cleanup: a catch-all covers every other failure type
+    assert "BaseException" in clauses or "AudioMixError" in clauses, clauses
+    # a BARE `except:` would catch the same things while hiding what it caught
+    assert "BARE" not in clauses, clauses
+    # EVERY clause discards and re-raises -- that is the guarantee, whatever it is spelled
     for name, rendered in clauses.items():
         assert "discard_master(output_path)" in rendered, name
         assert "raise" in rendered, name

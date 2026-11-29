@@ -197,6 +197,86 @@ These apply in almost every session. Each has a scoped rule with the full contra
   pristine `13cdfa48`.
   Shuffle is an explicit seeded one-time reorder — there is no randomness on the render path. →
   `.claude/rules/music-playlist.md`
+- **Auto Repeat to Fit (7a) DECIDES a repeat count instead of reading one — by asking the shipped
+  planner, never by summing durations.** R7.3's fourth `When voice clips do not fit` mode: the
+  **smallest** count in 1…30 for which every selected voice clip has a full-length placement. The
+  oracle is `audio_mix.plan_voice_placements` called **unmodified** under `strict` — which returns a
+  plan only when every clip got a whole legal placement, so *"is this length feasible?"* and *"does
+  strict succeed?"* are the same question. **`audio_mix.py` is not modified at all**, and the new
+  value lives outside `OVERFLOW_POLICIES` because it is a statement about the length of the music,
+  not about what may be done to a clip. Measured: a 20 s clip against a 30 s cycle whose drop-free
+  stretches are at most 17 s is refused at **all thirty** counts, while every duration sum admits it
+  at 1× — repeating the music tiles the *avoided* spans too, which is also why the scan is
+  **ascending and exhaustive** rather than a bisection. Stages 1–5 still run **once**: the
+  resolution sits immediately after the one `analyze_beats_auto` call, which is the earliest safe
+  point because the beat grid and sections it needs come from Stages 1–3 *inside* that same call.
+  **One** decode serves the whole search (`music_repeater` split into `prepare_cycle` /
+  `repeat_prepared_cycle`, with `build_repeated_music` unchanged in every observable respect) and
+  only the chosen count is concatenated. The manual slider is **neutralised, never read** — forced
+  to 1 at the boundary — and disabled by `interactive=`, **never** `value=`, so the operator's own
+  number survives; it is the one widget this feature writes, pinned as an exact list of one.
+  Capacity reuses the one calculator with a stricter peak (the **mixdown** moment is `2N × cycle`
+  and automatic mode always has voice), and **refuses** rather than lowering the count. Variant Lab
+  needed no change: the declaration rides on the already-batch-frozen `voice_overflow`. →
+  `.claude/rules/auto-repeat.md`
+- **And a capacity gate belongs AT the write, counting only what is still unwritten (R2).** V1 ran
+  its verdict *after* `prepare_cycle` had already decoded a full-length PCM master, so the one write
+  automatic mode makes before a count exists was unguarded — as was the **manual** Single Track
+  repeat, which R16 had deliberately left open, and the **mixed master**, which had no gate on any
+  path including a plain 1× Audio Layers render. There is now one gate at each of the four write
+  boundaries, all delegating to the single calculator, which moved to
+  `beatsync_fork/audio_master.py` — moved, not copied, re-exported, and **renamed because R10 must
+  not know a playlist exists**. The figure is the **requirement** (what is still to be written), not
+  the **occupancy** (what exists at once): free space already excludes everything on disk, so R16's
+  gate double-counted the playlist master by a whole cycle while omitting the mixed master
+  entirely — wrong in both directions at once. `capacity_for` lost its `playlist` flag because the
+  corrected figure made it change nothing. 1× is no longer an unconditional pass (the mixed master
+  is still a write), the decoded cycle is released the moment the master exists, a truncated or
+  non-canonical cycle is **refused** rather than measured, the repeated master is verified by
+  **exact sample count**, and both phases plus the mixdown clean up on *every* exception rather than
+  on two anticipated types. An **unmeasured** quantity is still never a refusal. →
+  `.claude/rules/audio-capacity.md`, `.claude/rules/auto-repeat.md`
+- **And a gate PREDICTS, so the first write is also BOUNDED (R3).** A verdict reasons about a
+  *length*, and the first PCM write is the one boundary with no trustworthy length yet. Two holes an
+  estimate cannot close, both measured on the R2 tree first: an **unusable** estimate made the gate
+  vacuous — `master_bytes(0.0)` is 0, a zero requirement skips the space comparison, and `gui.py`
+  passes exactly that whenever `beat_info['audio_duration']` is missing, so `is not None` armed a
+  gate that protected nothing — and an **underestimate** admitted 3 456 102 bytes on a 292 096-byte
+  allowance. So `audio_master.decode_write_bound` (the smaller of the format ceiling and
+  `free − reserve`) rides both the cycle decode and the playlist's per-track decode as FFmpeg's own
+  `-fs`. **Reaching the bound is a refusal, because `rc=0` cannot report it**: `-fs` stops FFmpeg,
+  exits **0**, and FFmpeg then rewrites the WAV header to match what it wrote, so a 12.0 s source
+  under a 1 MB limit produced a self-consistent 3.669333 s file that R2's format, truncation *and*
+  header-versus-probe checks all accepted as a complete cycle — silently shortening the operator's
+  music, the one outcome worse than refusing. `produced >= limit` is exact (a natural finish stops at
+  its true size) and is checked **before** any geometry is read. An unmeasured volume bounds nothing
+  beyond the ceiling, so a valid input is never rejected for want of an estimate — **an unavailable
+  measurement and a measured insufficiency are different answers.** Separately, an unreadable header
+  is no longer permission to skip the **exact** sample-count check: ffprobe's `duration_ts` in a
+  `1/sample_rate` time base is tried second (R16's own instrument, its reading rule now shared from
+  `audio_master`), and a genuine double failure **refuses** for the decoded cycle and the repeated
+  master alike. R3 changed **no** timeline, extraction or assembly module.
+  → `.claude/rules/audio-capacity.md`, `.claude/rules/music-repeat.md`
+- **And one bound per ARTIFACT is not a bound on the JOB (R4).** R3 derived the bound once, before
+  the playlist's decode loop, and reused it for every track — but each decoded track stays on disk
+  until the join has read it, so the allowance was handed out again each time. Measured on the R3
+  tree before editing: three fixtures whose containers declared **0.2 s** each decoded to 5 184 102
+  bytes against a 2 216 102-byte allowance, **2.34×**, with every individual track passing
+  `reached_by` honestly. So the bound is now the **remaining** allowance — the one opening free-space
+  measurement less the **measured** sizes of what this invocation already wrote. Measured once so the
+  budget cannot grow back mid-playlist, and *subtracted* rather than re-measured because free space
+  already excludes what is on disk and doing both would count every finished track twice. **`-fs` is
+  a stop-when-exceeded, not a byte reservation** — R3's "at most one packet" is measured false, up to
+  **259 366 bytes** across 31 bounded decodes, so `FS_OVERSHOOT_MARGIN_BYTES` is the gap between what
+  FFmpeg is told and what it may write (bounded in absolute terms, not proportional: it peaks near a
+  5 MB limit and *falls* to 154 854 at 30 MB, which is why a constant is the right shape and why it
+  is ~32× the worst case). And because the decoded runs are then measured exactly, the **join** is
+  checked before it runs — its own WAV ceiling and the room left beside the tracks — by the same
+  calculator, with no estimate and no margin, since a `-c copy` of measured runs carries no `-fs`.
+  One honest consequence: the builder's `impossible` branch that R3 recorded as unreachable **is now
+  live**, and that comment is corrected rather than left standing. An ordinary playlist is
+  byte-identical, same SHA-256 as one built with no `-fs` anywhere.
+  → `.claude/rules/audio-capacity.md`, `.claude/rules/music-playlist.md`
 - **The Audio Cutter Folder Batch (R15-B) is the shipped single cut applied to many files, and
   nothing more.** `audio_cutter` is called unchanged once per source;
   `audio_batch.BatchSettings.as_settings()` returns the **exact** dict `gui._audio_settings`

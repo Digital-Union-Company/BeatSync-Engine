@@ -45,6 +45,7 @@ from conftest import submitted_parameters
 from beatsync_fork import desktop_folders as fork_folders
 from beatsync_fork import music_playlist as P
 from beatsync_fork import music_repeat as fork_music_repeat
+from beatsync_fork import auto_repeat as fork_auto_repeat
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SRC = os.path.join(_REPO_ROOT, "src")
@@ -675,6 +676,10 @@ def _exec_builder_functions(names, classes=()) -> dict:
         "FFMPEG_PATH": "ffmpeg.exe", "FFPROBE_PATH": "ffprobe.exe",
         "TRACK_CODEC": "pcm_s24le", "TRACK_SAMPLE_RATE": 48_000, "TRACK_CHANNELS": 2,
         "fork_playlist": P, "os": os, "dataclass": dataclass,
+        # [R4 / F1] The two capacity constants the module re-exports, so the refusals that cite them
+        # can be executed here. Same values, from the one definition.
+        "MIN_FREE_SCRATCH_BYTES": P.MIN_FREE_SCRATCH_BYTES,
+        "MAX_MASTER_BYTES": P.MAX_MASTER_BYTES,
     }
     # The real hierarchy, synthesised: `raise_for_capacity` picks between the two by type, so two
     # unrelated stand-ins would let a wrong choice pass unnoticed.
@@ -818,16 +823,366 @@ def test_two_independent_instruments_and_a_double_failure_is_a_REFUSAL():
 def test_the_secondary_measurement_checks_its_time_base_rather_than_assuming_it():
     """`duration_ts` is only the sample count when the time base IS `1/sample_rate`. Converting
     from any other base would reintroduce exactly the rounding this measurement exists to avoid,
-    so an unexpected base is reported as unmeasured instead."""
-    body = _code(_BUILDER, "probe_frame_count")
-    assert "duration_ts" in body and "time_base" in body
-    assert "numerator != 1 or denominator != sample_rate" in body
+    so an unexpected base is reported as unmeasured instead.
+
+    [FORK] Auto Repeat to Fit R3 / F2. The **reading** of ffprobe's output MOVED to
+    `audio_master.parse_probe_geometry`, because `music_repeater` needs the identical rule for the
+    decoded cycle and the repeated master and may not import a module named for playlists — the
+    same move, for the same reason, as R2 made for the capacity calculator. So this follows the rule
+    to where it now lives, and asserts it **behaviourally** on the pure module rather than by
+    substring: a sample-accurate base measures, and every other shape answers "unmeasured".
+    """
+    # One query, one parser: a field dropped from the query becomes a KeyError in the parse, so the
+    # two are one contract. The builder must REFERENCE the shared constant rather than retype the
+    # query, which is what stops the pair from drifting apart.
+    assert "duration_ts" in P.PROBE_GEOMETRY_ENTRIES and "time_base" in P.PROBE_GEOMETRY_ENTRIES
+    assert "sample_rate" in P.PROBE_GEOMETRY_ENTRIES and "channels" in P.PROBE_GEOMETRY_ENTRIES
+    probe = _code(_BUILDER, "probe_frame_count")
+    assert "PROBE_GEOMETRY_ENTRIES" in probe
+    assert "duration_ts" not in probe.replace("PROBE_GEOMETRY_ENTRIES", "")
+
+    exact = ("duration_ts=288000\ntime_base=1/48000\nsample_rate=48000\nchannels=2\n")
+    measured = P.parse_probe_geometry(exact, 24)
+    assert measured.frames == 288_000 and measured.sample_rate == 48_000
+    assert measured.channels == 2 and measured.bits_per_sample == 24
+
+    # a millisecond base is a ROUNDED duration, so it is unmeasured rather than converted
+    assert P.parse_probe_geometry(
+        "duration_ts=6000\ntime_base=1/1000\nsample_rate=48000\nchannels=2\n", 24) is None
+    # ...as is every other shape that cannot be trusted for an exact equality
+    for unusable in ("", "duration_ts=0\ntime_base=1/48000\nsample_rate=48000\nchannels=2\n",
+                     "time_base=1/48000\nsample_rate=48000\nchannels=2\n",
+                     "duration_ts=x\ntime_base=1/48000\nsample_rate=48000\nchannels=2\n",
+                     "duration_ts=10\ntime_base=N/A\nsample_rate=48000\nchannels=2\n"):
+        assert P.parse_probe_geometry(unusable, 24) is None, unusable
+    assert P.parse_probe_geometry(None, 24) is None
+
     # It never RAISES for a measurement failure -- that verdict belongs to the caller. Asserted
     # over the AST rather than the text, because `lifecycle.raise_if_cancelled()` is a *call*
     # whose name contains "raise" and a substring check would be satisfied by it.
     node = _func(_BUILDER, "probe_frame_count")
     assert not [n for n in ast.walk(node) if isinstance(n, ast.Raise)]
-    assert body.count("return None") >= 4
+    shared = os.path.join(_SRC, "beatsync_fork", "audio_master.py")
+    assert not [n for n in ast.walk(_func(shared, "parse_probe_geometry"))
+                if isinstance(n, ast.Raise)]
+
+
+# --- R3 / F1: the physical write bound, and what an exit code cannot tell you --------------
+
+
+def test_r3_the_decode_bound_is_the_smaller_of_the_ceiling_and_the_measured_room():
+    """[R3 / F1] A gate is a prediction; a bound is a fact about the write itself. Two limits, and
+    the smaller binds — with the ceiling applying even when the volume cannot be measured, because
+    a 32-bit `data` size is a property of the format rather than of any disk."""
+    ceiling = P.MAX_MASTER_BYTES
+
+    # unmeasured volume: the ceiling stands alone, and nothing is refused
+    for unmeasured in (None, -1, "not a number", object()):
+        bound = P.decode_write_bound(unmeasured, min_free_bytes=0)
+        assert bound.limit_bytes == ceiling
+        assert bound.from_ceiling and not bound.from_space and not bound.impossible
+
+    # a volume smaller than the ceiling binds, and the reserve is subtracted from it -- as is the
+    # `-fs` overshoot margin [R4 / F1], because `-fs` is a stop-when-exceeded and not a reservation
+    bound = P.decode_write_bound(1_000_000_000, min_free_bytes=256 * 1024 * 1024)
+    assert bound.limit_bytes == (1_000_000_000 - 256 * 1024 * 1024
+                                 - P.FS_OVERSHOOT_MARGIN_BYTES)
+    assert bound.from_space and not bound.from_ceiling
+
+    # a volume larger than the ceiling does not widen it
+    assert P.decode_write_bound(10 ** 13, min_free_bytes=0).limit_bytes == ceiling
+
+    # no room at all is IMPOSSIBLE -- refuse before starting a child that can only fail
+    for nothing in (0, 100, 256 * 1024 * 1024):
+        assert P.decode_write_bound(nothing, min_free_bytes=256 * 1024 * 1024).impossible
+
+
+def test_r3_reaching_the_bound_is_detected_by_SIZE_because_ffmpeg_exits_zero():
+    """[R3 / F1] The measured trap, pinned as a rule.
+
+    FFmpeg honours `-fs` by stopping and exiting **0**, then rewrites the WAV header to match what
+    it actually wrote — so the short file's header, payload length and probed duration all agree
+    with each other and disagree only with the source. Measured on the R2 tree: a 12.0 s source
+    under a 1 000 000-byte limit produced 1 056 870 bytes declaring 3.669333 s, and R2's format,
+    truncation and header-versus-probe checks accepted all three. Size against the limit is the
+    only question that separates them.
+    """
+    # `overshoot_margin_bytes=0` so this test stays about `reached_by` alone; the margin R4 adds is
+    # pinned by `test_r4_the_fs_overshoot_margin_is_subtracted_because_fs_is_not_a_reservation`.
+    bound = P.decode_write_bound(2_000_000, min_free_bytes=0, overshoot_margin_bytes=0)
+    assert bound.limit_bytes == 2_000_000
+
+    # FFmpeg overshoots by at most the packet it was writing, so >= is the exact discriminator
+    assert bound.reached_by(2_000_000)
+    assert bound.reached_by(2_056_870)
+    assert not bound.reached_by(1_999_999)
+    assert not bound.reached_by(0)
+    # a totality helper, not a crash: an unmeasured size is not a reached bound
+    assert not bound.reached_by(None)
+    assert not bound.reached_by("x")
+
+    # an unbounded WriteBound never claims a write was cut short
+    assert not P.WriteBound().reached_by(10 ** 12)
+
+
+def test_r3_the_playlist_decode_is_bounded_too_and_refuses_on_reaching_it():
+    """[R3 / F1] "Inspect the playlist preparation path for the same directly applicable first-write
+    exposure." It has it: `_refuse_impossible_sizes` reasons about the sum of the tracks' own
+    **container** durations, and a container that under-reports admits a decode larger than the
+    figure it was admitted on. Same bound, same refusal, same reason."""
+    body = _code(_BUILDER, "build_playlist_master")
+    assert "track_bound = fork_playlist.decode_write_bound(" in body
+    assert "build_decode_command(path, target, track_bound.limit_bytes)" in body
+    # ...and the check lands BEFORE any measurement, because a bounded decode is self-consistent
+    assert body.index("track_bound.reached_by(") < body.index("measure_frames(")
+    assert "Ran out of room decoding" in body
+    # a build error, not an input error: it is this render's volume, not the operator's file
+    refusal = body.split("track_bound.reached_by(")[1].split("geometry, instrument")[0]
+    assert "PlaylistBuildError" in refusal and "PlaylistInputError" not in refusal
+
+
+def test_r3_a_volume_with_no_room_is_refused_before_any_decode_starts():
+    """[R3 / F1] `limit_bytes == 0` means "no room at all" to `WriteBound` and "no bound" to
+    `build_decode_command`, so the most hostile volume must never be the one that reaches an
+    unbounded decode.
+
+    [R4 / F1] **R3 called this branch unreachable defence in depth, and it is now a live path** --
+    the half of this test that asserted unreachability is replaced by one that asserts the
+    opposite, because that is what the code now does. The opening allowance is reduced by the
+    `-fs` margin as well as the reserve, while `_refuse_impossible_sizes` still reasons about the
+    *containers'* durations, so a playlist whose containers under-report clears the estimate and
+    arrives here with less than the margin to spend. Measured end to end in
+    the R4 acceptance evidence (probe `A1_refused_before_any_ffmpeg_started`: three
+    fixtures declaring 0.2 s each, allowance 2 216 102, margin 8 388 608, zero `on_track` calls).
+
+    What is unchanged, and still pinned: the refusal is the builder's own, it RAISES rather than
+    adjusting the bound, and it lands before any `build_decode_command`.
+    """
+    assert P.decode_write_bound(0, min_free_bytes=0).impossible
+    assert P.decode_write_bound(256 * 1024 * 1024,
+                                min_free_bytes=256 * 1024 * 1024).impossible
+
+    body = _code(_BUILDER, "build_playlist_master")
+    assert "if opening_bound.impossible:" in body
+    assert body.index("_refuse_impossible_sizes(") < body.index("if opening_bound.impossible:")
+    assert body.index("if opening_bound.impossible:") < body.index("build_decode_command(")
+    # it RAISES rather than adjusting the bound, and as this render's own volume failure
+    guard = body.split("if opening_bound.impossible:")[1].split("started =")[0]
+    assert "raise PlaylistBuildError" in guard
+
+    # The estimate does not subsume this branch, because it never reasons about the margin. Exhibit
+    # the gap: for any playlist whose estimated `2 x soundtrack` is below the margin -- i.e. up to
+    # about 14.5 s of declared audio, which is exactly what an under-reporting container declares --
+    # a free figure exists that clears `2 x soundtrack + reserve` and still cannot fund one bounded
+    # decode. Driven on the pure arithmetic, because `music_playlist_builder` imports the portable
+    # runtime and cannot be imported here (CLAUDE.md's stdlib-only harness rule).
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    for seconds in (0.001, 0.2, 1.0, 10.0):
+        estimated_peak = 2 * P.master_bytes(seconds) + reserve
+        assert 2 * P.master_bytes(seconds) < P.FS_OVERSHOOT_MARGIN_BYTES, seconds
+        # a volume that clears the estimate by a whisker...
+        free = estimated_peak + 1
+        # ...and is still unable to fund one bounded decode
+        assert P.decode_write_bound(free, min_free_bytes=reserve).impossible, seconds
+
+
+# --- R4 / F1: one bound per track is not one bound for the playlist -----------------------
+
+
+def test_r4_cumulative_underestimated_tracks_cannot_overrun_the_allowance():
+    """[R4 / F1] The defect, as arithmetic: R3's single bound bounded each *track* and nothing
+    bounded the *playlist*.
+
+    Every decoded track stays on disk until the join has read it, so a playlist whose containers
+    under-report admitted three tracks that each passed their bound honestly and together wrote
+    2.34x the allowance. Measured on the R3 tree before any edit
+    (R4 acceptance evidence): 5 184 102 bytes against an allowance of 2 216 102.
+
+    Both loops are simulated here on the one calculator, which is the only way to assert the
+    contrast rather than merely the new behaviour.
+    """
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    allowance = 50_000_000
+    free = reserve + allowance
+    tracks = (17_280_000, 20_160_000, 23_040_000)          # 60 s, 70 s, 80 s decoded
+    assert sum(tracks) > allowance                          # the playlist does not fit...
+    assert max(tracks) < allowance                          # ...but every single track does
+
+    # R3: one bound, derived once, reused. `written_bytes=0` and no margin IS R3's call.
+    r3_bound = P.decode_write_bound(free, min_free_bytes=reserve, written_bytes=0,
+                                    overshoot_margin_bytes=0)
+    assert all(not r3_bound.reached_by(size) for size in tracks)
+    assert r3_bound.reached_by(sum(tracks))                  # the overrun R3 could not see
+
+    # R4: the remaining allowance, so the playlist is bounded as well as each track
+    written = 0
+    refused_at = None
+    for position, size in enumerate(tracks, start=1):
+        bound = P.decode_write_bound(free, min_free_bytes=reserve, written_bytes=written)
+        if bound.impossible or bound.reached_by(size):
+            refused_at = position
+            break
+        written += size
+    assert refused_at == 3, refused_at
+    # and what was actually laid down never exceeded the room the job was admitted on
+    assert written <= allowance
+
+
+def test_r4_each_bound_reflects_what_this_job_has_already_written():
+    """[R4 / F1] "Derive the remaining allowance before each track decode." It strictly decreases as
+    artifacts accumulate, and the first bound is the opening allowance less the margin.
+
+    The figures are the ones the end-to-end probe measured
+    (R4 acceptance evidence, probe `A2_bound_shrinks_per_track`).
+    """
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    free = reserve + 50_000_000
+    seen = [P.decode_write_bound(free, min_free_bytes=reserve, written_bytes=written).limit_bytes
+            for written in (0, 17_280_102, 37_440_204)]
+    assert seen == [41_611_392, 24_331_290, 4_171_188]
+    assert seen[0] > seen[1] > seen[2]
+    assert seen[0] == 50_000_000 - P.FS_OVERSHOOT_MARGIN_BYTES
+
+    # an UNMEASURED volume makes no space claim at all, whatever has been written -- unmeasured is
+    # never a refusal, which is the rule every other boundary here follows
+    for written in (0, 10 ** 6, 10 ** 12):
+        bound = P.decode_write_bound(None, min_free_bytes=reserve, written_bytes=written)
+        assert bound.limit_bytes == P.MAX_MASTER_BYTES
+        assert bound.from_ceiling and not bound.impossible
+
+    # totality: a stale or nonsensical written figure is 0, never a crash and never a widening
+    for nonsense in (None, -1, "lots", float("inf"), object()):
+        assert (P.decode_write_bound(free, min_free_bytes=reserve, written_bytes=nonsense)
+                .limit_bytes == seen[0])
+
+
+def test_r4_the_fs_overshoot_margin_is_subtracted_because_fs_is_not_a_reservation():
+    """[R4 / F1] `-fs` stops when the limit is *exceeded* and still finishes the packet in flight,
+    so a decode told N produces more than N.
+
+    Measured on this repository's portable FFmpeg across three sources and limits from 50 kB to
+    30 MB, recorded in the R4 acceptance evidence: the overshoot is
+    bounded in absolute terms rather than proportional -- 259 366 bytes at worst, near a 5 MB limit,
+    *falling* to 154 854 at 30 MB. That is what makes a constant the right shape, and why it is
+    generous rather than tight: an observed envelope on one build is not a documented guarantee.
+    """
+    assert P.FS_OVERSHOOT_MARGIN_BYTES > 259_366              # the worst case observed
+    assert P.FS_OVERSHOOT_MARGIN_BYTES < P.MIN_FREE_SCRATCH_BYTES   # noise beside the reserve
+
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    free = reserve + 100_000_000
+    assert (P.decode_write_bound(free, min_free_bytes=reserve).limit_bytes
+            == 100_000_000 - P.FS_OVERSHOOT_MARGIN_BYTES)
+    # a caller that genuinely needs no margin says so, and gets the undiminished allowance
+    assert (P.decode_write_bound(free, min_free_bytes=reserve,
+                                 overshoot_margin_bytes=0).limit_bytes == 100_000_000)
+    # the margin can make a volume impossible, and that is a refusal rather than an unbounded decode
+    tight = reserve + P.FS_OVERSHOOT_MARGIN_BYTES
+    assert P.decode_write_bound(tight, min_free_bytes=reserve).impossible
+
+
+def test_r4_the_per_track_bound_is_derived_inside_the_loop_from_a_measured_total():
+    """[R4 / F1] The shape of the fix, over the real AST: the bound is derived per iteration from a
+    running total of **measured** sizes, and the one free-space measurement is never retaken.
+
+    Re-measuring the volume *and* subtracting the finished tracks would count them twice, because
+    free space already excludes what is on disk. So "measured once, consumed monotonically" is the
+    contract, and both halves are pinned.
+    """
+    node = _func(_BUILDER, "build_playlist_master")
+    body = _code(_BUILDER, "build_playlist_master")
+
+    # exactly one free-space measurement in the whole function
+    assert body.count("free_space(session_dir)") == 1
+    assert body.index("measured_free = free_space(") < body.index("for position, track in")
+
+    # the bound is derived INSIDE the decode loop, and from the running total
+    loop = next(n for n in ast.walk(node)
+                if isinstance(n, ast.For) and "position" in ast.unparse(n.target))
+    loop_src = ast.unparse(loop)
+    assert "track_bound = fork_playlist.decode_write_bound(" in loop_src
+    assert "written_bytes=decoded_bytes" in loop_src
+    assert loop_src.index("decode_write_bound(") < loop_src.index("build_decode_command(")
+
+    # the running total is MEASURED from the artifact, not predicted from the container
+    assert "produced_bytes = os.path.getsize(target)" in loop_src
+    assert "decoded_bytes += produced_bytes" in loop_src
+    # ...and the reached-bound check uses that same single measurement
+    assert "track_bound.reached_by(produced_bytes)" in loop_src
+
+    # the opening bound outside the loop asks only "is there room for anything at all?"
+    assert "opening_bound = fork_playlist.decode_write_bound(" in body
+    assert "written_bytes" not in body.split("opening_bound = ")[1].split(")")[0]
+
+
+def test_r4_the_join_is_checked_against_measured_geometry_before_it_runs():
+    """[R4 / F1] "Before joining the decoded tracks, use their actual measured sample geometry to
+    check the joined WAV ceiling and the remaining space requirement."
+
+    Every size question before this point is an estimate from the source containers, which is
+    exactly the figure a playlist can under-report: measured on the R3 tree, three fixtures whose
+    containers claimed 0.2 s each decoded to 5 184 306 bytes, understating by 5 011 506. By the
+    pre-join check the runs have been measured exactly and the join is a `-c copy` of them.
+    """
+    body = _code(_BUILDER, "build_playlist_master")
+    assert "_refuse_for_measured_join(joined_data_bytes, measured_free, decoded_bytes," in body
+    # the joined size is accumulated from each track's MEASURED geometry
+    assert "joined_data_bytes += geometry.data_bytes" in body
+    # and the check lands after the last decode and before the join is built or run
+    assert body.index("joined_data_bytes += geometry.data_bytes") < \
+        body.index("_refuse_for_measured_join(")
+    assert body.index("_refuse_for_measured_join(") < body.index("build_join_list(")
+    assert body.index("_refuse_for_measured_join(") < body.index("build_join_command(")
+
+    # it reuses the ONE calculator rather than redefining "room left", and asks for no `-fs` margin
+    # because the join carries no `-fs` at all
+    check = _code(_BUILDER, "_refuse_for_measured_join")
+    assert "fork_playlist.decode_write_bound(" in check
+    assert "written_bytes=decoded_bytes" in check
+    assert "overshoot_margin_bytes=0" in check
+    # `impossible` FIRST: a zero limit means "no room at all", and `reached_by` answers False to
+    # every size against it -- the inversion R3 recorded and R4 must not reintroduce here
+    assert check.index("join_bound.impossible") < check.index("join_bound.reached_by(")
+
+
+def test_r4_the_measured_join_refusal_is_classified_the_way_a_batch_needs():
+    """[R4 / F1] A format refusal is a fact about what was queued and every Variant Lab candidate
+    would hit it identically (`SHARED_FATAL` -> `PlaylistInputError`); a space refusal is a fact
+    about one volume at one instant (`UNKNOWN_FATAL` -> `PlaylistBuildError`).
+
+    Executed against the real source, so this is the shipped branch rather than a description of it.
+    """
+    namespace = _exec_builder_functions(["_refuse_for_measured_join"])
+    refuse = namespace["_refuse_for_measured_join"]
+    reserve = P.MIN_FREE_SCRATCH_BYTES
+    data = 1_000_000
+
+    # fits, with room to spare: no refusal at all
+    refuse(data, reserve + data + 1, 0, 2)
+    # unmeasured volume: the ceiling still applies, the space question is not asked
+    refuse(data, None, 10 ** 9, 2)
+
+    # this volume, at this instant -> a BUILD error
+    with pytest.raises(namespace["PlaylistBuildError"]) as space:
+        refuse(data, reserve + data, 0, 2)
+    assert "join" in str(space.value) and "reserve" in str(space.value)
+    # ...and what the finished tracks occupy is what consumed it
+    with pytest.raises(namespace["PlaylistBuildError"]):
+        refuse(data, reserve + data * 2, data + 1, 2)
+    # a volume with nothing left refuses even though `reached_by` would answer False to a zero limit
+    with pytest.raises(namespace["PlaylistBuildError"]):
+        refuse(data, reserve, 0, 2)
+
+    # the format ceiling -> an INPUT error, frozen for the whole batch
+    with pytest.raises(namespace["PlaylistInputError"]) as fmt:
+        refuse(P.MAX_MASTER_BYTES + 1, None, 0, 3)
+    assert "one WAV soundtrack file can hold" in str(fmt.value)
+    assert "Remove some tracks" in str(fmt.value)
+    # the sentence agrees with itself about how many tracks there are
+    assert "3 queued tracks" in str(fmt.value)
+    with pytest.raises(namespace["PlaylistInputError"]) as single:
+        refuse(P.MAX_MASTER_BYTES + 1, None, 0, 1)
+    assert "1 queued track decode" in str(single.value)
 
 
 def test_the_builder_validates_the_whole_selection_and_never_returns_a_subset():
@@ -1141,7 +1496,11 @@ def test_the_estimate_reaches_the_builder_so_an_impossible_job_costs_no_decode()
     node = _func(_BUILDER, "build_playlist_master")
     assert "repeat" in [a.arg for a in node.args.args]
     body = _code(_BUILDER, "build_playlist_master")
-    assert "_refuse_impossible_sizes(estimated_total, session_dir, repeat=repeat)" in body
+    # [R3 / F1] The call now also hands over the free-space figure the per-track write bound is
+    # derived from, so the prediction and the bound cannot disagree about one volume in one call.
+    assert ("_refuse_impossible_sizes(estimated_total, session_dir, repeat=repeat, "
+            "measured_free=measured_free)" in body)
+    assert body.index("measured_free = free_space(") < body.index("_refuse_impossible_sizes(")
     # ...and it runs before the first decode
     assert body.index("_refuse_impossible_sizes") < body.index("build_decode_command")
     impl = _body(_GUI, "_process_video_impl")
@@ -1224,9 +1583,23 @@ def test_every_playlist_statement_in_the_render_body_is_behind_a_playlist_guard(
     This is also what keeps the established exec-based harnesses valid: several suites run the real
     `_process_video_impl` against a synthesised namespace that contains neither module, and they
     pass precisely because a Single Track render never looks them up.
+
+    [FORK] Auto Repeat to Fit V1 adds `auto_repeat` as a third accepted guard, and that is a
+    deliberate, stated **narrowing** of the claim rather than a free widening. Automatic mode
+    reuses `music_playlist`'s one capacity calculator and `music_playlist_builder`'s free-space
+    reading — sharing the existing protection is the task's explicit instruction, and writing a
+    second reserve or a second `disk_usage` call for the single-track path would be two definitions
+    of one limit waiting to disagree. So a **Single Track render in automatic mode** does resolve
+    `music_playlist_builder`.
+
+    What is unchanged is the part that matters: **no render that was possible before this feature
+    resolves either module.** `auto_repeat` is false for every one of the three shipped overflow
+    modes, so Strict / Skip / Trim at any repeat count in either music mode still resolves neither,
+    and the exec-based harnesses — which all default `auto_repeat` to `False` — are untouched.
+    State the property as "Single Track in a pre-existing overflow mode", not as "Single Track".
     """
     impl = _func(_GUI, "_process_video_impl")
-    allowed_tests = {"playlist", "playlist_master_path"}
+    allowed_tests = {"playlist", "playlist_master_path", "auto_repeat"}
 
     guarded: set[int] = set()
     for node in ast.walk(impl):
@@ -1362,19 +1735,63 @@ def test_neither_r10_module_LEARNED_about_a_playlist():
     audio file you were given", which is exactly what makes Repeat Playlist fall out of them
     unchanged.
 
-    Asserted over the **executable** source, docstrings stripped, because `music_repeat`'s own prose
-    legitimately explains that its caller may label the line *Repeat Playlist* -- and an explanation
-    of what a caller does must never read as the module doing it. `music_repeater` is unchanged
-    outright, docstrings included.
+    Asserted over the **code only** -- docstrings and comments stripped -- because both modules'
+    prose legitimately explains that their *caller* may be a playlist render, and an explanation of
+    what a caller does must never read as the module doing it. `music_repeat` was already tested
+    this way for exactly that reason.
+
+    [FORK] Auto Repeat to Fit R2 / F1 extended the same treatment to `music_repeater`, whose
+    comments now have to explain why the shared capacity calculator it imports lives in
+    `audio_master` rather than in `music_playlist`. That explanation is the invariant being
+    *defended*, so a guard that failed on it was testing prose rather than behaviour. What the
+    guard still catches is the whole surface that matters: an import, an identifier, a parameter, a
+    call. `test_the_wording_parameter_carries_no_arithmetic` below pins the one thing the stripped
+    comments could otherwise have hidden.
     """
-    repeat_code = _executable_source(os.path.join(_SRC, "beatsync_fork", "music_repeat.py"))
-    for forbidden in ("playlist", "Playlist", "music_source", "music_playlist",
-                      "fork_playlist"):
-        assert forbidden not in repeat_code, f"music_repeat.py DOES {forbidden}"
-    with open(_REPEATER, "r", encoding="utf-8") as handle:
-        repeater = handle.read()
-    for forbidden in ("playlist", "Playlist", "music_source"):
-        assert forbidden not in repeater, f"music_repeater.py mentions {forbidden}"
+    for label, path in (("music_repeat.py", os.path.join(_SRC, "beatsync_fork",
+                                                         "music_repeat.py")),
+                        ("music_repeater.py", _REPEATER)):
+        code = _executable_source(path)
+        for word in ("playlist", "Playlist", "music_source", "music_playlist", "fork_playlist"):
+            assert word not in code, f"{label} DOES {word}"
+
+
+def test_the_wording_parameter_carries_no_arithmetic():
+    """What reaches R10 from the manual/automatic distinction is prose, and prose only.
+
+    [FORK] Auto Repeat to Fit R2 / F1. R10 now takes a `CapacityWording`, and the risk that
+    creates is that it quietly becomes a *mode* — a different figure for a different caller, which
+    is exactly the "second capacity calculator" the task forbids. Two halves:
+
+    * **structurally**, `repeat_capacity`'s requirement is computed without `wording` in scope of
+      the call, and the only figure it ever checks is that requirement's own `bytes_needed`;
+    * **behaviourally**, on the shared calculator itself: the same requirement under two wordings
+      whose every sentence differs yields the same bytes and a different message. Driven on the
+      pure module because `music_repeater` imports the portable runtime and cannot be imported
+      here.
+    """
+    code = _code(_REPEATER, "repeat_capacity")
+    requirement_call = next(ast.unparse(node) for node in ast.walk(ast.parse(code))
+                            if isinstance(node, ast.Call)
+                            and ast.unparse(node.func).endswith("repeat_stage_requirement"))
+    assert "wording" not in requirement_call, requirement_call
+    assert code.count("peak_bytes=") == 2                       # the no-op gate, and the real one
+    assert "peak_bytes=requirement.bytes_needed" in code
+    assert "peak_bytes=0" in code
+
+    requirement = P.repeat_stage_requirement(30.0, 4, cycle_written=True, mixed_master=True)
+    messages = set()
+    for wording in (P.REPEAT_WORDING, fork_auto_repeat.AUTO_REPEAT_WORDING):
+        verdict = P.capacity_verdict(
+            30.0, 4, free_bytes=1, min_free_bytes=0, guaranteed=True,
+            peak_bytes=requirement.bytes_needed,
+            wording=P.stage_wording(wording, requirement))
+        assert verdict.reason == P.REFUSAL_SPACE
+        assert verdict.peak_bytes == requirement.bytes_needed == 8 * P.master_bytes(30.0)
+        messages.add(verdict.message)
+    assert len(messages) == 2                                   # ...so the equality is not vacuous
+    manual = next(m for m in messages if "Lower the repeat count" in m)
+    assert "Lower the repeat count" not in (messages - {manual}).pop()
 
 
 def test_the_repeat_line_names_the_control_the_operator_actually_USED():
@@ -1500,14 +1917,25 @@ def test_the_live_declaration_knows_nothing_about_a_playlist():
     assert "music_source" not in declaration.split(")")[0]
 
 
-def test_the_repeat_slider_still_has_no_writer_anywhere_in_the_app():
-    """R16 renames the control on screen through a SEPARATE heading Markdown, precisely so the
-    slider stays a zero-writer widget. Writing `gr.update(label=...)` to it would have been the easy
-    way and would have broken this."""
+def test_no_playlist_handler_writes_the_repeat_slider():
+    """R16 renames the control on screen through a SEPARATE heading Markdown, precisely so it never
+    had to write the slider. Writing `gr.update(label=...)` to it would have been the easy way.
+
+    [FORK] Auto Repeat to Fit V1: the slider now has exactly **one** audited writer,
+    `voice_overflow.change`, pinned by name in
+    `test_music_repeat.py::test_the_slider_has_exactly_one_audited_writer` together with the
+    structural guarantee that it may change `interactive=` and never `value=`. R16's own claim is
+    unchanged and is what this test still protects: **no playlist, Music Source, slider or audio
+    handler writes it**, so renaming the control is still a heading and never a write.
+    """
     tree = _tree(_GUI)
+    playlist_owners = {"music_source", "playlist_add_btn", "playlist_remove_btn",
+                       "playlist_up_btn", "playlist_down_btn", "playlist_shuffle_btn",
+                       "playlist_sort_btn", "playlist_clear_btn", "repeat_music", "audio_input"}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr in ("click", "change", "input", "select", "submit")):
+                and node.func.attr in ("click", "change", "input", "select", "submit")
+                and getattr(node.func.value, "id", None) in playlist_owners):
             outputs = next((kw.value for kw in node.keywords if kw.arg == "outputs"), None)
             if outputs is None:
                 continue
@@ -1645,8 +2073,10 @@ def test_the_read_out_handler_owns_both_read_outs_and_writes_nothing_else():
     assert owners == ["audio_input", "repeat_music"]
     for node in registrations:
         kwargs = {kw.arg: kw.value for kw in node.keywords}
+        # [FORK] Auto Repeat to Fit V1: `voice_overflow` appended LAST, read so the read-out can
+        # suppress the estimate in automatic mode. `outputs` is unchanged.
         assert [getattr(e, "id", None) for e in kwargs["inputs"].elts] == \
-            ["audio_input", "repeat_music", "music_source", "playlist_state"]
+            ["audio_input", "repeat_music", "music_source", "playlist_state", "voice_overflow"]
         assert [getattr(e, "id", None) for e in kwargs["outputs"].elts] == \
             ["repeat_music_estimate", "playlist_summary"]
         assert "concurrency_id" not in kwargs
@@ -1890,7 +2320,7 @@ def test_the_pure_module_has_exactly_one_reader_of_its_bus_key():
 # ===========================================================================
 
 
-def test_the_pure_module_imports_nothing_but_the_stdlib_and_two_siblings():
+def test_the_pure_module_imports_nothing_but_the_stdlib_and_three_siblings():
     """`beatsync_fork` is stdlib-only by rule. The two siblings are reused so there is a single
     clock formatter, a single ordering key and a single repeat normaliser rather than duplicates
     that can disagree. (The package-wide guard in `test_no_runtime_dependency.py` enforces the rule
@@ -1902,7 +2332,19 @@ def test_the_pure_module_imports_nothing_but_the_stdlib_and_two_siblings():
         elif isinstance(node, ast.ImportFrom) and node.module:
             modules.add(node.module)
     assert modules == {"__future__", "os", "random", "dataclasses", "typing",
+                       "beatsync_fork", "beatsync_fork.audio_master",
                        "beatsync_fork.audio_mix", "beatsync_fork.music_repeat"}, modules
+    # [FORK] Auto Repeat to Fit R2 / F1: `audio_master` is the third sibling, and it is itself
+    # stdlib-plus-two-siblings. Asserted here rather than taken on trust, because the whole point
+    # of moving the calculator there was that three runtime modules may import it.
+    master = set()
+    for node in ast.walk(_tree(os.path.join(_SRC, "beatsync_fork", "audio_master.py"))):
+        if isinstance(node, ast.Import):
+            master.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            master.add(node.module)
+    assert master == {"__future__", "dataclasses", "typing",
+                      "beatsync_fork.audio_mix", "beatsync_fork.music_repeat"}, master
 
 
 def test_the_pure_module_touches_no_filesystem_and_reads_no_clock():
@@ -2022,3 +2464,103 @@ def test_the_playlist_takes_no_render_mutex_and_starts_no_lifecycle():
                           "process_video", "analyze_beats_auto", "create_music_video",
                           "resolve_for_render"):
             assert forbidden not in rendered, f"{handler} mentions {forbidden}"
+
+
+# ===========================================================================
+# 13. AUTO REPEAT TO FIT R2 — the playlist repeat gate's two corrections
+# ===========================================================================
+
+
+@pytest.fixture(scope="module")
+def playlist_gate():
+    """`playlist_repeat_capacity` and `free_space`, executed out of the real builder source.
+
+    The builder imports `ffmpeg_processing` and so cannot be imported here; these two functions
+    depend on nothing but `shutil` and the pure calculator, which is exactly why they were
+    separated out in the first place.
+    """
+    import shutil                                                   # noqa: PLC0415
+    import types                                                    # noqa: PLC0415
+    wanted = [_func(_BUILDER, name) for name in ("free_space", "playlist_repeat_capacity")]
+    namespace = {
+        "shutil": shutil,
+        "fork_playlist": P,
+        "MIN_FREE_SCRATCH_BYTES": P.MIN_FREE_SCRATCH_BYTES,
+    }
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), _BUILDER, "exec"),  # noqa: S102
+         namespace)
+    return types.SimpleNamespace(**namespace)
+
+
+def test_r2_the_playlist_gate_no_longer_demands_space_for_a_master_already_on_disk(
+        playlist_gate, tmp_path):
+    """[R2 / F1] R16's gate compared `repeat_peak_bytes` — **occupancy** — against free space.
+
+    That figure counts the joined playlist master, which is already written by the time this gate
+    runs, and therefore already excluded from the free space it is compared against. The gate
+    demanded `(N + 2) x cycle` where only `(N + 1)` remained to be written: one whole cycle too
+    much, which could refuse a render that would have fitted.
+    """
+    cycle, repeat = 30.0, 4
+    one = P.master_bytes(cycle)
+    verdict = playlist_gate.playlist_repeat_capacity(
+        cycle, repeat, str(tmp_path), free_bytes=10 ** 12)
+    assert verdict.peak_bytes == one * (repeat + 1)
+    assert verdict.peak_bytes == P.repeat_peak_bytes(cycle, repeat) - one, \
+        "the occupancy figure R16 used is exactly one cycle larger"
+    assert verdict.guaranteed
+
+
+def test_r2_the_playlist_gate_counts_the_mixed_master_when_one_will_follow(
+        playlist_gate, tmp_path):
+    """[R2 / F1] The other direction. With voice selected a second full-length master is built and
+    coexists with the repeated one, so the requirement is `2N` rather than `N + 1`. R16 counted
+    only the concatenate moment, so with Audio Layers active the gate UNDER-demanded — which is
+    how a check passes and the write then fails.
+    """
+    cycle, repeat = 30.0, 4
+    one = P.master_bytes(cycle)
+    plain = playlist_gate.playlist_repeat_capacity(
+        cycle, repeat, str(tmp_path), free_bytes=10 ** 12)
+    mixed = playlist_gate.playlist_repeat_capacity(
+        cycle, repeat, str(tmp_path), free_bytes=10 ** 12, mixed_master=True)
+    assert plain.peak_bytes == one * (repeat + 1)
+    assert mixed.peak_bytes == one * 2 * repeat
+    assert mixed.peak_bytes > plain.peak_bytes
+    assert mixed.peak_bytes > P.repeat_peak_bytes(cycle, repeat), \
+        "R16's own figure was smaller than what an Audio Layers render actually needs"
+
+
+def test_r2_the_playlist_gate_defaults_to_asking_r16s_own_question(playlist_gate, tmp_path):
+    """`mixed_master` defaults to `False`, so a caller that does not say keeps the
+    concatenate-only question — narrowed by the double-count fix and widened by nothing."""
+    import inspect                                                  # noqa: PLC0415
+    signature = inspect.signature(playlist_gate.playlist_repeat_capacity)
+    assert signature.parameters["mixed_master"].default is False
+
+
+def test_r2_the_playlist_gate_names_what_its_figure_counted(playlist_gate, tmp_path):
+    """The sentence and the arithmetic are produced together, so they cannot drift apart. R16's
+    default sentence named three artifacts "all exist at once"; this figure counts what is still
+    to be written, and says so."""
+    refused = playlist_gate.playlist_repeat_capacity(
+        30.0, 4, str(tmp_path), free_bytes=1, mixed_master=True)
+    assert refused.reason == P.REFUSAL_SPACE
+    assert "the repeated master and the mixed voice master both have to be written" in \
+        refused.message
+    # the playlist's own control name survives, because this gate IS the playlist's
+    assert "Repeat Playlist 4x" in refused.message
+    assert "shorten the playlist" in refused.message
+
+
+def test_r2_the_gui_tells_the_playlist_gate_whether_a_mixdown_will_follow():
+    """The flag is read from `prepared_voices` — a decided fact at that point in the render body —
+    and not from a Smart Mix setting that may still resolve to zero placements."""
+    body = _body(_GUI, "_process_video_impl")
+    assert "mixed_master=bool(prepared_voices)" in body
+    # the split stops at the inner `bool(...)`'s own closing paren, so match the prefix
+    call = body.split("playlist_repeat_capacity(")[1].split(")")[0]
+    assert "mixed_master=bool(prepared_voices" in call
+    # ...and the voice selection really is resolved before the gate reads it
+    assert body.index("prepared_voices = audio_mixdown.prepare_voice_inputs") < \
+        body.index("playlist_repeat_capacity(")

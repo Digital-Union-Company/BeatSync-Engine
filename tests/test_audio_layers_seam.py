@@ -467,13 +467,61 @@ def test_the_report_widget_is_not_a_render_input():
 # ===========================================================================
 
 
-def test_audio_widgets_register_no_handlers():
+#: [FORK] Auto Repeat to Fit V1: the one audited registration on an Audio Layers widget, pinned as
+#: an EXACT list. Before this there were none, and the reason given was *"read at click time only;
+#: a handler could otherwise reach the gate"* -- which is a statement about what a handler must not
+#: be able to DO, not about handlers being forbidden in principle. R7.3's fourth mode is the one
+#: option whose consequence is outside Audio Layers (the video gets longer), so the repetition
+#: control has to be told it no longer applies.
+#:
+#: Extended by exactly one named entry, never relaxed to a subset check, and paired with
+#: `test_the_one_audio_widget_handler_cannot_reach_the_gate` -- which is the assertion that
+#: actually preserves the original reason.
+AUDIO_WIDGET_HANDLERS = ["voice_overflow.change"]
+
+
+def test_audio_widgets_register_exactly_the_audited_handlers():
     """Read at click time only; a handler could otherwise reach the gate."""
+    found = []
     for node in ast.walk(tree()):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"click", "change", "input", "submit", "release", "upload"}
-                and isinstance(node.func.value, ast.Name)):
-            assert node.func.value.id not in AUDIO_WIDGETS, ast.unparse(node.func)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in AUDIO_WIDGETS):
+            found.append(f"{node.func.value.id}.{node.func.attr}")
+    assert found == AUDIO_WIDGET_HANDLERS
+
+
+def test_the_one_audio_widget_handler_cannot_reach_the_gate():
+    """**The reason the rule above existed, asserted directly.**
+
+    `voice_overflow.change` writes the repetition slider's interactivity and the two read-out
+    Markdowns beside it. It writes no source widget, no preparation widget, no confirmation state
+    and no other execution widget, so choosing an overflow mode cannot clear a confirmed source
+    set, start a scan, disable Create Music Video or change what a render would do.
+    """
+    root = tree()
+    registration = next(
+        node for node in ast.walk(root)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "change" and getattr(node.func.value, "id", None) == "voice_overflow")
+    kwargs = {kw.arg: kw.value for kw in registration.keywords}
+    assert [getattr(e, "id", None) for e in kwargs["outputs"].elts] == [
+        "repeat_music", "repeat_music_estimate", "playlist_summary"]
+    assert [getattr(e, "id", None) for e in kwargs["inputs"].elts] == [
+        "voice_overflow", "audio_input", "repeat_music", "music_source", "playlist_state"]
+    assert "concurrency_id" not in kwargs
+    assert ast.unparse(kwargs["concurrency_limit"]) == "None"
+
+    # and its handler's call graph reaches no gate, source or preparation function
+    handler = func("_on_voice_overflow_change")
+    called = {ast.unparse(node.func) for node in ast.walk(handler)
+              if isinstance(node, ast.Call)}
+    for forbidden in ("resolve_for_render", "live_declaration", "confirm_action",
+                      "scan_folder_action", "set_folder_path", "process_video_guarded",
+                      "_process_video_guarded_unlocked", "_source_ui_updates",
+                      "_prep_ui_updates"):
+        assert forbidden not in called, forbidden
 
 
 def test_audio_widgets_are_absent_from_source_and_preparation_wiring():
@@ -656,7 +704,13 @@ def _audio_region_statements() -> list:
 _AUDIO_BLOCK_ARGS = ("voice_files", "session_state", "local_audio_path", "beat_info", "beat_times",
                      "audio_mix", "session_dir", "console_logger", "audio_mixdown",
                      "fork_audio_mix", "AUDIO_LAYERS_REPORT_KEY", "smart_mix", "lifecycle",
-                     "RENDER_OUTCOME_KEY", "RenderOutcomeKind")
+                     "RENDER_OUTCOME_KEY", "RenderOutcomeKind",
+                     # [FORK] Auto Repeat to Fit V1: the resolution whose block is PREFIXED to the
+                     # plan's report lines. Passed in rather than seeded in the prologue, because
+                     # unlike `repeated_master_path` this suite now drives BOTH values -- `None`
+                     # for the three shipped overflow modes (every pre-existing case here), and a
+                     # real `Resolution` for the one case that exercises the prefix.
+                     "auto_repeat_resolution")
 
 
 def _compile_audio_block():
@@ -683,7 +737,7 @@ def _compile_audio_block():
 
 
 def _run_report_lifecycle(voice_files, voice_result, plan=None, mix_error=None,
-                          mix_error_type="execution"):
+                          mix_error_type="execution", auto_repeat_resolution=None):
     """Execute the REAL extracted audio region; return (state, calls, error_message).
 
     [FORK] Digital-Union (C3-R1B-a): the stub module now carries the **real shape** of the audio
@@ -763,6 +817,10 @@ def _run_report_lifecycle(voice_files, voice_result, plan=None, mix_error=None,
         # `()` and the mixdown guard behaves exactly as D's did. This harness proves the *voice*
         # report lifecycle.
         smart_mix=fork_smart_mix.SmartMixConfig(),
+        # [FORK] Auto Repeat to Fit V1: `None` is the three shipped overflow modes, which is what
+        # every pre-existing case in this suite is about -- the voice report lifecycle is identical
+        # whether or not the repeat count was chosen automatically.
+        auto_repeat_resolution=auto_repeat_resolution,
     )
     if result[0] is None:                       # a real refusal: (None, '❌ …', session_state)
         return state, calls, result[1]
@@ -914,12 +972,54 @@ def test_the_guard_projects_the_three_value_stream_onto_seven_outputs():
 
 
 def test_the_report_is_populated_from_the_planner_and_never_recomputed():
-    """The GUI quotes the plan it was given; it does not re-derive placement for display."""
+    """The GUI quotes the plan it was given; it does not re-derive placement for display.
+
+    [FORK] Auto Repeat to Fit V1: the lines now pass through one local name on their way to the
+    key, because a second subsystem's block is **prefixed** to them. The property this test
+    protects is unchanged and is the one still asserted: every character of the placement report
+    comes from `audio_plan.report_lines()`, and `gui.py` calls no planner function of its own.
+    """
     source = body_source("_process_video_impl")
-    assert "'\\n'.join(audio_plan.report_lines())" in source
+    assert "list(audio_plan.report_lines())" in source
+    assert "'\\n'.join(_layers_report)" in source
     for forbidden in ("plan_voice_placements", "build_duck_events", "duck_gain_at",
                       "build_duck_expression", "order_voice_paths"):
         assert forbidden not in source, forbidden
+
+
+def test_the_auto_repeat_block_is_prefixed_to_the_report_and_changes_nothing_else():
+    """[FORK] Auto Repeat to Fit V1, executed rather than asserted about.
+
+    The same real region, driven twice: once with no resolution (the three shipped overflow modes)
+    and once with a real one. The plan's own lines must be **character for character identical** in
+    both, with the resolution's block added in front and one blank line between — never merged,
+    never reformatted, and never allowed to rewrite the plan's own truthful
+    `When voice does not fit: Strict / Error` line.
+    """
+    from beatsync_fork import auto_repeat as fork_auto_repeat
+    plan = _sample_plan()
+    base, _calls, error = _run_report_lifecycle(["a.wav", "b.wav"], ("v1", "v2"), plan=plan)
+    assert error is None
+    plain = base["audio_layers_report"]
+
+    resolution = fork_auto_repeat.Resolution(
+        repeat=3,
+        attempts=(fork_auto_repeat.Attempt(1, False, 200.0, 0, 2, "no room"),
+                  fork_auto_repeat.Attempt(2, False, 400.0, 0, 2, "still no room"),
+                  fork_auto_repeat.Attempt(3, True, 600.0, 2, 2)),
+        supplied=2, base_seconds=200.0, effective_seconds=600.0, cycle_seconds=200.0,
+        max_repeat=30)
+    state, _calls, error = _run_report_lifecycle(
+        ["a.wav", "b.wav"], ("v1", "v2"), plan=plan, auto_repeat_resolution=resolution)
+    assert error is None
+    prefixed = state["audio_layers_report"]
+
+    expected = "\n".join(list(resolution.report_lines()) + [""] + plain.splitlines())
+    assert prefixed == expected
+    assert prefixed.endswith(plain), "the plan's own lines are untouched and come last"
+    assert "Automatically selected repeat count: 3x" in prefixed
+    # the plan's own policy line is left exactly as the planner earned it
+    assert "When voice does not fit: Strict / Error" in prefixed
 
 
 def test_the_report_key_is_a_single_named_constant():

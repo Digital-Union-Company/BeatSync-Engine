@@ -33,6 +33,9 @@ import pytest
 from beatsync_fork import audio_mix as fork_audio_mix
 from beatsync_fork import render_worker as fork_render_worker
 from beatsync_fork import smart_mix as fork_smart_mix
+# [FORK] Auto Repeat to Fit R2 / F2: the shared capacity calculator the mixdown's own write
+# boundary consults.
+from beatsync_fork import audio_master as fork_audio_master
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _MIXDOWN = os.path.join(_REPO_ROOT, "src", "audio_mixdown.py")
@@ -49,6 +52,12 @@ _EXTRACTED = (
     "prepare_voice_inputs", "build_duck_expression", "escape_filter_expression",
     "build_mix_command", "master_path_for", "render_mixed_master", "discard_master",
     "build_mixed_master",
+    # [FORK] Auto Repeat to Fit R2 / F2: the mixed master's own capacity gate, its refusal type and
+    # the free-space probe behind it. Listed because this tuple IS the harness's contract: without
+    # them `build_mixed_master`'s guard resolved to a NameError the first time any case reached it,
+    # which is exactly what happened -- every `build_mixed_master` test in two suites failed at
+    # once. A guard that cannot be reached by the harness is a guard nothing tests.
+    "AudioMixCapacityError", "free_space", "mixdown_capacity", "_refuse_for_capacity",
     # [FORK] Digital-Union (Smart Mix V1 / E): the library preflight and its two helpers.
     "_role_relative_component", "prepare_sfx_inputs", "_walk_error",
 )
@@ -94,6 +103,10 @@ def load_mixdown(subprocess_module=None, uuid_module=None):
         # list is the contract, so the namespace is completed rather than left to luck.
         "time": time,
         "RenderCancelled": fork_render_worker.RenderCancelled,
+        # [FORK] Auto Repeat to Fit R2 / F2: `free_space` measures a real volume and
+        # `mixdown_capacity` asks the one shared calculator.
+        "shutil": shutil,
+        "fork_capacity": fork_audio_master,
         "__name__": "audio_mixdown_under_test",
     }
     exec(compile(ast.Module(body=wanted, type_ignores=[]), _MIXDOWN, "exec"), namespace)
@@ -1526,3 +1539,128 @@ def test_prepare_sfx_inputs_returns_the_pure_diagnostic_value(tmp_path):
     assert isinstance(diagnostics, fork_smart_mix.SfxLibraryDiagnostics)
     with pytest.raises(Exception):
         diagnostics.root_level_files = 3        # frozen
+
+
+# ===========================================================================
+# AUTO REPEAT TO FIT R2 / F2 — the mixdown's own write boundary
+# ===========================================================================
+#
+# The mixed master is a full-length PCM write, and before R2 it had no capacity or format gate of
+# any kind on any path — including the plain 1x Audio Layers render, which is the oldest of the
+# four shapes the task enumerates. It is also the LATER expensive write phase the task asks to be
+# rechecked: the repeat gate ran before the concatenation, the volume has been written to since,
+# and a figure measured then was never a reservation for now.
+#
+# Both refusals are injected, so nothing here fills a drive or generates a multi-gigabyte file.
+
+_MIX_ARGS = dict(
+    music_path="m.mp3",
+    beat_times=[i * 0.5 for i in range(400)],
+    sections=(fork_audio_mix.MusicSection(0.0, 200.0, "verse"),),
+    voices=(fork_audio_mix.VoiceInput(0, "v.wav", 5.0),),
+    config=fork_audio_mix.AudioMixConfig(),
+)
+
+
+def _with_free_space(mix, free):
+    """Substitute the module-level volume probe the guard reads.
+
+    `build_mixed_master` is a pinned C3-R1A seam -- `lifecycle` last and no keyword-only arguments
+    -- so the free-space figure is injected the way this harness already injects `probe_duration`,
+    by replacing the name in the globals the extracted bodies share, rather than by growing the
+    seam a test-only parameter.
+    """
+    mix.build_mixed_master.__globals__["free_space"] = lambda session_dir: free
+    return mix
+
+
+def test_r2_the_mixdown_refuses_before_writing_when_space_is_short(tmp_path):
+    """[R2 / F2] The gap, driven at its real position: the FFmpeg command list is empty, so the
+    refusal landed before the write rather than after it."""
+    fake = FakeSubprocess()
+    mix = _with_free_space(load_mixdown(fake), 1)
+    with pytest.raises(mix.AudioMixCapacityError) as caught:
+        mix.build_mixed_master(music_duration=200.0, session_dir=str(tmp_path), **_MIX_ARGS)
+    assert "the Audio Layers mixed master" in str(caught.value)
+    assert "it has to be written alongside the music it is mixed from" in str(caught.value)
+    assert list(tmp_path.iterdir()) == [], "a refused mixdown must leave no master behind"
+
+
+def test_r2_the_mixdown_space_refusal_is_the_fail_closed_type(tmp_path):
+    """`AudioMixCapacityError` subclasses `AudioMixError`, so `gui.py`'s pre-existing handler
+    catches it and classifies it UNKNOWN_FATAL — one volume at one instant, which a later Variant
+    Lab candidate might not hit. Deliberately NOT `AudioMixExecutionError`: nothing executed."""
+    mix = load_mixdown(FakeSubprocess())
+    assert issubclass(mix.AudioMixCapacityError, mix.AudioMixError)
+    assert not issubclass(mix.AudioMixCapacityError, mix.AudioMixExecutionError)
+    assert not issubclass(mix.AudioMixCapacityError, mix.AudioMixPlanError)
+
+
+def test_r2_a_mixed_master_past_the_wav_ceiling_is_the_shared_type(tmp_path):
+    """A five-hour soundtrack mixes a master past what one WAV can hold, and every later
+    measurement of it would read a wrapped header. A fact about what was requested, frozen for the
+    whole batch — so `AudioMixPlanError`, which `gui.py` already maps to SHARED_FATAL."""
+    mix = load_mixdown(FakeSubprocess())
+    with pytest.raises(mix.AudioMixPlanError) as caught:
+        mix.build_mixed_master(music_duration=5 * 3600.0, session_dir=str(tmp_path),
+                               **{**_MIX_ARGS,
+                                  "beat_times": [i * 0.5 for i in range(40_000)],
+                                  "sections": (fork_audio_mix.MusicSection(
+                                      0.0, 5 * 3600.0, "verse"),)})
+    assert "The Audio Layers mixed master" in str(caught.value)
+    assert "more than one WAV soundtrack file can hold" in str(caught.value)
+
+
+def test_r2_an_unmeasured_volume_never_refuses_the_mixdown(tmp_path):
+    """The standing rule: an instrument that could not read must not become a verdict. `-1` is
+    unmeasured, so only the format check runs — and this one passes it, so the render proceeds to
+    the FFmpeg call and fails there for its own unrelated reason."""
+    mix = _with_free_space(load_mixdown(FakeSubprocess([FakeCompleted(1, "", "boom")])), -1)
+    with pytest.raises(mix.AudioMixExecutionError):
+        mix.build_mixed_master(music_duration=200.0, session_dir=str(tmp_path), **_MIX_ARGS)
+
+
+def test_r2_a_plan_failure_is_reported_before_any_capacity_question(tmp_path):
+    """Ordering, stated: a plan that cannot be made is a refusal that costs nothing, and reporting
+    a disk problem for a render that was never going to produce a master would be misleading. The
+    free space is set impossibly low AND the plan is impossible; the PLAN error is what surfaces."""
+    mix = _with_free_space(load_mixdown(FakeSubprocess()), 1)
+    with pytest.raises(mix.AudioMixPlanError, match="no legal placement"):
+        mix.build_mixed_master(
+            music_duration=200.0, session_dir=str(tmp_path),
+            **{**_MIX_ARGS,
+               "voices": (fork_audio_mix.VoiceInput(0, "v.wav", 50.0),),
+               "sections": (fork_audio_mix.MusicSection(0.0, 200.0, "drop"),)})
+
+
+def test_r2_the_mixdown_requirement_is_one_full_length_master(tmp_path):
+    """One artifact, exactly as long as the music it is mixed from — which is why this wording
+    names no repeat count at all. Checked against the one shared calculator."""
+    mix = load_mixdown(FakeSubprocess())
+    verdict = mix.mixdown_capacity(200.0, str(tmp_path), free_bytes=10 ** 12, min_free_bytes=0)
+    assert verdict.ok
+    assert verdict.guaranteed, "the music's length is known exactly by this point"
+    assert verdict.peak_bytes == fork_audio_master.master_bytes(200.0)
+
+
+def test_r2_the_mixdown_cleans_up_a_partial_master_on_an_unexpected_exception(tmp_path):
+    """R1A's two clauses — `AudioMixError` and `RenderCancelled` — covered only the two failures
+    they anticipated, so an `OSError` or any future type left a stray partial WAV in
+    `session_dir`. Driven with a foreign exception out of the probe, which must escape with its own
+    type and leave nothing behind."""
+    class Foreign(Exception):
+        pass
+
+    mix = load_mixdown(FakeSubprocess([FakeCompleted(0, "", "")]))
+    (tmp_path / "beatsync_mix_deadbeef.wav").write_bytes(b"x" * 64)
+
+    def explode(path, lifecycle=None):
+        raise Foreign("nobody anticipated this")
+
+    # The extracted functions resolve each other through the exec namespace, which `load_mixdown`
+    # then copies into a `SimpleNamespace`. Setting the attribute on the copy changes nothing the
+    # module body can see, so the substitution goes into the globals the bodies actually share.
+    mix.build_mixed_master.__globals__["probe_duration"] = explode
+    with pytest.raises(Foreign):
+        mix.build_mixed_master(music_duration=200.0, session_dir=str(tmp_path), **_MIX_ARGS)
+    assert list(tmp_path.iterdir()) == [], "a partial master survived an unexpected exception"

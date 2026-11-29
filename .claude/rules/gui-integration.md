@@ -988,6 +988,54 @@ automatically.
     refusing after R10's write is not refusing.
 
   Full contract: `.claude/rules/music-playlist.md`.
+- **R7.3's fourth overflow mode decides the repeat count, and it is the ONE event in this
+  application that writes `repeat_music` (Auto Repeat to Fit V1).** *If my voice clips do not fit,
+  play the music again until they do* — the smallest count in 1…30 that places every clip in full,
+  decided by the shipped planner under `strict` and never by summing durations.
+
+  ```
+  voice_overflow          the EXISTING gr.Radio, one choice appended LAST (value from fork_auto_repeat)
+  voice_overflow.change   -> _on_voice_overflow_change: [repeat_music, repeat_music_estimate,
+                                                         playlist_summary]
+  _process_video_impl     auto_repeat: bool = False   -- appended before `lifecycle`
+  ```
+
+  * **The slider's writer list went from zero to exactly one, by name.** R10 asserted zero on the
+    grounds that the length of the video is the operator's decision, and R16 renamed the control
+    with a sibling heading rather than write it. Automatic mode is the operator *choosing to hand
+    the length over*, so the guard is extended by one audited entry — the way the three Variant Lab
+    audio writers were — and **never relaxed to a containment check**.
+  * **`value=` is never written, and that is the load-bearing half.** The slider keeps the
+    operator's number, so switching back to Strict / Skip / Trim restores it exactly. Asserted
+    structurally over every `gr.update(` in the handler.
+  * **`voice_overflow` now carries ONE registration** where `test_audio_layers_seam.py` had
+    asserted none. The reason that rule existed — *"a handler could otherwise reach the gate"* — is
+    now asserted **directly**: the handler's call graph reaches no gate, source or preparation
+    function, and it writes no source, confirmation or state object. The radio itself is still a
+    **zero-writer** configuration widget.
+  * **No fabricated estimate.** `auto_repeat.estimate_markdown()` takes **no arguments**, because
+    the count is decided from the real beat grid and the real sections: every figure composable
+    before the render would be invented. `_on_repeat_music_change` checks automatic mode **first**,
+    before the Single Track / Playlist branch, and `voice_overflow` is threaded into **all ten**
+    writers of that read-out — matched positionally by name — because without it, editing the
+    playlist queue while automatic mode was armed would repaint exactly the estimate the
+    suppression exists to prevent.
+  * **The boundary neutralises the slider rather than trusting it.** `repeat_music` is forced to 1
+    in automatic mode, so the playlist's pre-analysis capacity gate, the playlist builder's
+    pre-admission estimate and R10's whole block all read 1 until the resolver has answered. The
+    pre-check is a **string literal** (`voice_overflow == 'auto_repeat'`) for the measured def-time
+    reason `repeat_music`'s integer literal records.
+  * **Every added statement sits behind an auto-repeat guard**, so a render in any of the three
+    shipped modes resolves no new module — except the two bare `= None` declarations before the
+    `try`, exactly as `repeated_master_path` and `playlist_master_path` are.
+  * **Variant Lab needed no change**: the declaration rides on the already-batch-frozen
+    `voice_overflow`, which the batch wrapper never assigns, and each candidate resolves
+    independently inside its own boundary.
+  * Progress is Stage-6 `STATE` events under `phase="auto_repeat"`, one per count tried. **Measured
+    activity, never a percentage or an ETA** — how many counts will be tried is not known until one
+    fits.
+
+  Full contract: `.claude/rules/auto-repeat.md`.
 - **The Render tab has a live activity panel above the Status box, and the render controls
   interlock while a render owns the mutex (UX-RENDER-ACTIVITY V1).** The owner's complaint was that
   a four-line `Status` textbox which has not changed for twenty minutes is indistinguishable from a
@@ -1146,6 +1194,7 @@ automatically.
 | Video Source block, scan/confirm/gate, the shared gate core | `.claude/rules/input-gate.md` |
 | the C3 2–4-candidate render seam, render mutex, continuation policy, batch summary | `.claude/rules/variant-lab.md` **+** `.claude/rules/input-gate.md` **+** `.claude/rules/pipeline-core.md` |
 | the **Cancel Active Render** button, `render_invocation_state`, the active-render slot, `RenderLifecycle`, or any `lifecycle=` parameter on a pipeline function (C3-R1A) | `.claude/rules/render-worker.md` **+** `.claude/rules/variant-lab.md` (C3-R1A section) **+** `.claude/rules/pipeline-core.md` **+** `.claude/rules/progress-events.md` |
+| R7.3's **fourth** overflow choice, `_on_voice_overflow_change`, `auto_repeat.py`, `prepare_cycle` / `repeat_prepared_cycle`, or anything that writes `repeat_music` (Auto Repeat to Fit V1) | `.claude/rules/auto-repeat.md` **+** `.claude/rules/audio-mixdown.md` (the three policies it must not disturb, and the planner it calls unmodified) **+** `.claude/rules/music-repeat.md` (the split, and the extension arithmetic it reuses) **+** `.claude/rules/music-playlist.md` (the one capacity calculator it generalised) — and `.claude/rules/variant-lab.md` if you touch what the batch freezes |
 | the **Music Source** radio, the playlist queue, any of its seven buttons, `playlist_state`, `music_playlist.py` or `music_playlist_builder.py` (R16) | `.claude/rules/music-playlist.md` **+** `.claude/rules/music-repeat.md` (Repeat Playlist is R10's control over a different cycle) **+** `.claude/rules/pipeline-core.md` (the frame-locked timeline the soundtrack's duration feeds) — and `.claude/rules/audio-mixdown.md` if you touch where voice and SFX are placed against it |
 | the six creative sliders, Variation Seed, Randomize | `.claude/rules/creative-controls.md` |
 | the **AI Director** group, its instruction box, either Director button, `director_proposal_state`, or the one-shot model invocation | `.claude/rules/director.md` **+** `.claude/rules/creative-controls.md` **+** `.claude/rules/creative-presets.md` — Apply writes the seed, the six sliders and the preset label, so all three writer matrices apply |

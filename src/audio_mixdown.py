@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import shutil
 import subprocess
 import time
 import uuid
@@ -98,6 +99,11 @@ from beatsync_fork import smart_mix as fork_smart_mix
 # [FORK] R7.1 (Comfort Mix): EBU R128 measurement and the bounded gains it implies. Pure
 # stdlib fork module; its one process launch lives there, not here.
 from beatsync_fork import loudness as fork_loudness
+# [FORK] Auto Repeat to Fit R2 / F2: the ONE capacity calculator, format ceiling and scratch
+# reserve. The mixed master is a full-length PCM write that had no capacity or format gate of any
+# kind, on any path, before R2 -- including the plain 1x Audio Layers render, which is the oldest
+# of the four shapes. The dependency is on the PURE module only and is acyclic.
+from beatsync_fork import audio_master as fork_capacity
 # [FORK] Digital-Union (C3-R1A): the pure cancellation contract (stdlib-only fork module). This
 # module keeps its own small cancellable runner below rather than importing
 # ffmpeg_processing._run_media_command -- the process handle always belongs to the call frame that
@@ -189,6 +195,17 @@ class AudioMixExecutionError(AudioMixError):
     The artifact in question is this render's **own output**, never a user input -- which is why a
     failure probing the generated master is this type and explicitly not
     :class:`AudioMixInputError`.
+    """
+
+
+class AudioMixCapacityError(AudioMixError):
+    """[FORK] Auto Repeat to Fit R2 / F2: the mixed master cannot be written on this volume now.
+
+    A refusal taken **before** the write, so it is deliberately not an
+    :class:`AudioMixExecutionError` — nothing executed. A direct subclass of
+    :class:`AudioMixError`, so the pre-existing ``except audio_mixdown.AudioMixError`` at the GUI
+    boundary catches it and classifies it ``UNKNOWN_FATAL``, fail-closed: free space is one volume
+    at one instant, which a later Variant Lab candidate might not hit.
     """
 
 
@@ -633,6 +650,73 @@ def render_mixed_master(music_path: str, plan, output_path: str,
     return output_path
 
 
+def free_space(session_dir: str):
+    """Free bytes on the scratch volume, or ``None`` when it cannot be measured.
+
+    [FORK] Auto Repeat to Fit R2 / F2. Separated out so the capacity policy can be *given* a
+    number, real or injected, rather than reaching for a disk itself — the same reason
+    ``music_playlist_builder.free_space`` and ``music_repeater.free_space`` exist. ``None`` is
+    **unmeasured**, which is never a refusal, and a measurement is never a reservation.
+    """
+    try:
+        return shutil.disk_usage(session_dir).free
+    except OSError:
+        return None
+
+
+def mixdown_capacity(music_duration, session_dir: str, *, free_bytes=None,
+                     min_free_bytes=fork_capacity.MIN_FREE_SCRATCH_BYTES, ceiling_bytes=None):
+    """Can the mixed master be written here? **Guaranteed** — the length is already known exactly.
+
+    [FORK] Auto Repeat to Fit R2 / F2, and the third of the three write boundaries the task names.
+    The mixed master is one artifact exactly as long as the music it is mixed from, so the
+    requirement is one soundtrack-length PCM file, and it coexists with that music — which is
+    already on disk and therefore already absent from the free-space measurement.
+
+    This is also the **recheck** at the later expensive write phase: the repeat gate ran before the
+    concatenation, the volume has been written to since, and a figure measured then is not a
+    reservation for now.
+
+    The format ceiling matters here on a path no repeat gate covers at all: a plain 1x render of a
+    five-hour compressed track would mix a master past what one WAV can hold, and every later
+    measurement of it would read a wrapped header.
+    """
+    needed = fork_capacity.master_bytes(music_duration)
+    measured_free = free_space(session_dir) if free_bytes is None else free_bytes
+    kwargs = {} if ceiling_bytes is None else {"ceiling_bytes": ceiling_bytes}
+    return fork_capacity.capacity_verdict(
+        music_duration, 1,
+        free_bytes=measured_free,
+        guaranteed=True,
+        min_free_bytes=min_free_bytes,
+        peak_bytes=needed,
+        wording=fork_capacity.MIXDOWN_WORDING,
+        **kwargs)
+
+
+def _refuse_for_capacity(verdict) -> None:
+    """Raise the right existing type for a refusing capacity verdict. No new GUI handler needed.
+
+    [FORK] Auto Repeat to Fit R2 / F2. The classification is the one `gui.py` already applies to
+    these two kinds of fact, reached through handlers that already exist:
+
+    * **format ceiling** -> :class:`AudioMixPlanError` -> ``SHARED_FATAL``. It is a statement about
+      what was requested — the soundtrack's length — and every input that decides it is frozen for
+      a whole Variant Lab batch, so every candidate would hit it identically. The type is named for
+      planning rather than for capacity, and that is a genuine imprecision accepted deliberately:
+      inventing a type would mean a new GUI handler, and a mis-ordered new handler is a far more
+      expensive mistake than a slightly wide name;
+    * **space** -> :class:`AudioMixCapacityError` -> caught by the pre-existing
+      ``except AudioMixError`` -> ``UNKNOWN_FATAL``, fail-closed. One volume at one instant, which
+      a later candidate might not hit.
+    """
+    if verdict.ok:
+        return
+    if verdict.reason == fork_capacity.REFUSAL_FORMAT:
+        raise AudioMixPlanError(verdict.message)
+    raise AudioMixCapacityError(verdict.message)
+
+
 def discard_master(path) -> None:
     """Best-effort removal of a temporary master. Never raises: cleanup must not mask a result."""
     if not path:
@@ -717,18 +801,41 @@ def build_mixed_master(music_path: str, music_duration: float, beat_times, secti
     if getattr(config, "auto_balance", False):
         balance, balance_report = measure_balance(music_path, plan, lifecycle=lifecycle)
 
+    # [FORK] Auto Repeat to Fit R2 / F2: the mixed master's own write boundary, guarded here and
+    # nowhere earlier. Placed AFTER planning deliberately -- a plan that fails is a refusal that
+    # costs nothing, and refusing on capacity first would report a disk problem for a render that
+    # was never going to produce a master anyway. Also after `measure_balance`, which writes
+    # nothing.
+    #
+    # This function's signature is deliberately NOT widened to inject the measurement: it is one of
+    # the pinned C3-R1A seams, whose contract is `lifecycle` last and *no keyword-only arguments at
+    # all*. The suite injects by substituting the module-level `free_space` instead, exactly as it
+    # already substitutes `probe_duration` -- so both refusals are still driven with no real disk
+    # and no real multi-gigabyte file, and the seam keeps the shape every caller relies on.
+    _refuse_for_capacity(mixdown_capacity(music_duration, session_dir))
+
     output_path = master_path_for(session_dir)
     try:
         render_mixed_master(music_path, plan, output_path,
                             sfx_level_percent=sfx_level_percent, lifecycle=lifecycle,
                             balance=balance)
-    except AudioMixError:
+    except RenderCancelled:
+        # [FORK] Digital-Union (C3-R1A): same partial-output cleanup as every other path -- a
+        # cancelled mixdown must not leave a stray WAV in session_dir -- but RenderCancelled must
+        # still escape unchanged so the caller sees a typed cancellation, not an AudioMixError.
+        #
+        # Kept NAMED through R2 even though the clause below would now catch it identically. The
+        # broad clause makes it redundant, not unnecessary: this is the one handler that states
+        # the cancellation contract where a reader of this function will find it, and a test pins
+        # that `audio_mixdown.py` carries exactly one `except RenderCancelled`. Deleting it would
+        # leave the contract true but invisible.
         discard_master(output_path)
         raise
-    except RenderCancelled:
-        # [FORK] Digital-Union (C3-R1A): same partial-output cleanup as the AudioMixError path --
-        # a cancelled mixdown must not leave a stray WAV in session_dir -- but RenderCancelled must
-        # still escape unchanged so the caller sees a typed cancellation, not an AudioMixError.
+    except BaseException:
+        # [FORK] Auto Repeat to Fit R2 / F2: EVERY other exception discards the partial master
+        # too, where R1A's two clauses -- `AudioMixError` and the one above -- covered only the two
+        # they expected. An `OSError`, a `MemoryError` or any future failure type left a stray
+        # partial WAV in `session_dir`. Re-raised unchanged, so nothing is re-typed.
         discard_master(output_path)
         raise
     # The report rides on the plan so the GUI can show what was measured without this function
