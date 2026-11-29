@@ -20,6 +20,62 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### Auto Repeat to Fit Voice Layers V1 — 2026-11-29 (roadmap item 7a; **source only, not released**)
+
+R7.3's **fourth** overflow mode, and the resolver `.claude/rules/music-repeat.md` recorded as the
+one thing it was waiting on. One sentence of product: *if my voice clips do not fit, play the music
+again until they do* — choosing the **smallest** repeat count in 1…30 that places **every** clip in
+full, decided by **actual placement feasibility** and never by summing durations.
+
+**Not merged, not installed, not owner-tested.** This entry records source work on
+`feat/auto-repeat-to-fit-v1`; the installed baseline remains `c369934a`.
+
+New: `src/beatsync_fork/auto_repeat.py` (pure: it decides a *number*), `tests/test_auto_repeat.py`
+(101 tests) and `.claude/rules/auto-repeat.md`. Changed: `src/gui.py`, `src/ui_content.py`,
+`src/music_repeater.py` (split into `prepare_cycle` / `repeat_prepared_cycle`, with
+`build_repeated_music` unchanged in every observable respect) and
+`src/beatsync_fork/music_playlist.py` (one capacity calculator, generalised peak shape and
+parameterised prose). **`src/beatsync_fork/audio_mix.py` is not modified at all**, which is what
+keeps Strict / Skip / Trim byte-for-byte what they shipped with.
+
+What makes it correct rather than merely plausible:
+
+- **the shipped planner is the oracle.** `audio_mix.plan_voice_placements` is called unmodified
+  under `strict`, which returns a plan only when every clip got a whole legal placement — so
+  "feasible" and "strict succeeds" are the same question. Measured: a 20 s clip against a 30 s cycle
+  whose drop-free stretches are at most 17 s long is refused at **all thirty** counts, while every
+  duration sum would admit it at 1×. The control is `avoid_drops=False`, where it fits at 1×;
+- **ascending, exhaustive, minimal.** No bisection — feasibility is not known to be monotonic for
+  this planner, because repeating the music tiles the *avoided* spans too. 30 counts cost 19 ms;
+- **Stages 1–5 run once.** The resolution sits immediately after the one `analyze_beats_auto` call,
+  which is the earliest safe point: the beat grid and sections the planner needs are produced by
+  Stages 1–3 *inside* that same call, so resolving earlier would mean a second analysis pass. One
+  decode of the music serves the whole search, and only the chosen count is ever concatenated;
+- **the manual slider is neutralised, never read.** Automatic mode forces the pre-resolution count
+  to 1 at the render boundary, so the operator's own value survives in their session while provably
+  influencing nothing — and the slider is disabled by `interactive=`, **never** `value=`, so
+  switching back to another mode restores their number exactly;
+- **capacity refuses before the write.** One calculator, given this feature's own peak shape — the
+  mixdown moment is `2N × cycle`, larger than the concatenate moment for every `N ≥ 2`, and
+  automatic mode always has voice — and its own prose. **This closes the pre-existing single-track
+  repeat-capacity exposure** R16 recorded as belonging to "a task permitted to change
+  `music_repeater.py`", for the automatic path;
+- **Variant Lab needed no code change**, and that is verified rather than assumed: the declaration
+  rides on the already-batch-frozen `voice_overflow`, which the batch wrapper never assigns.
+
+Measured end to end with real FFmpeg on an isolated candidate: **3× / 2× / 1× / 3× (playlist)**
+chosen, each independently re-derived as minimal by a second analysis plus the real planner;
+**900 / 600 / 300 / 1350** frames published, exact against the frame-locked contract, with audio and
+video identical to six decimal places; every output fully decoded; the voice measurably present in
+the final **mix** at ×2.71–×2.95 the music-only loudness in every planned window; the repeated
+playlist's order measured as **A → B → C → A → B → C → A → B → C**; and a 361 s clip refused
+`SHARED_FATAL` with nothing rendered. **12 of 12 mutation controls caught.**
+
+Known limitations, recorded rather than fixed: a *manual* 30× single-track repeat is still
+unguarded for capacity, and the *manual* Repeat Playlist gate still counts only the concatenate
+moment — both pre-existing, both outside this feature's scope. No arbitrary target-duration
+feature, no second placement algorithm, no CLI flag.
+
 ### Released — 2026-11-29 (R15-B Folder Batch V1 + R2 + R3 merged as `16241b68` and installed)
 
 PR #118 (head `65e0c138`) merged into `main` as the ordinary two-parent merge commit

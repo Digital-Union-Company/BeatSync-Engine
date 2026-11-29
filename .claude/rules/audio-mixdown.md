@@ -204,8 +204,33 @@ trim     skip, plus ONE partial clip, after which everything remaining is skippe
   suites AST-extract `_process_video_guarded_unlocked` and `render_selected_variants_guarded` and
   exec them against a namespace where `fork_audio_mix` is a stub, so a default that dereferences the
   real module raises at def-time. The literal is pinned equal to `DEFAULT_OVERFLOW_POLICY` by test.
-- **Mode 4, Repeat Music to Fit, is deliberately absent** — it is blocked on R10 and is not offered
-  at all rather than offered and refused.
+- **Mode 4, Repeat Music to Fit, now EXISTS — and it is not a placement policy.**
+  `.claude/rules/auto-repeat.md` owns it in full. What matters here is the three things it does
+  **not** touch:
+
+  * **`audio_mix.py` is not modified at all.** Its value lives in `beatsync_fork/auto_repeat.py`,
+    deliberately outside `OVERFLOW_POLICIES`, because it says nothing about what may be done to a
+    clip that does not fit — it says how long the music should become, which puts it beside
+    `repeat_music`. `plan_voice_placements` gained no branch and reads no new value, asserted by
+    test, so Strict / Skip / Trim are structurally what they shipped as and
+    `tests/test_audio_mix.py` / `tests/test_audio_overflow.py` stay valid regression controls.
+  * **the planner runs under `strict` in automatic mode**, and that identity is the feature: under
+    `strict` a plan comes back only when every clip got a whole legal placement, so "is this length
+    feasible?" and "does strict succeed?" are the same question. `placement_policy()` maps the
+    fourth value to `OVERFLOW_STRICT` explicitly at the render boundary — and
+    `normalize_overflow_policy` would resolve the raw string to `strict` anyway, by its own
+    documented rule for anything unrecognised, which is the conservative direction twice over.
+  * **the plan's own report line is left alone.** It truthfully reads
+    `When voice does not fit: Strict / Error`, because that *is* the policy the planner ran under;
+    the resolution's block is **prefixed** to `report_lines()`, never merged into it. Rewriting
+    that line would make the report lie about the planner to agree with the control's label, and
+    `audio_plan.report_lines()` stays the single formatter of everything it owns.
+
+  One audited GUI consequence: `voice_overflow` now carries **one** registration
+  (`voice_overflow.change`), where the rule had been zero. It writes the repetition slider's
+  `interactive=` — **never** its `value=` — and the two read-outs beside it, and reaches no
+  source, preparation or gate function. `tests/test_audio_layers_seam.py` pins both halves as
+  exact lists.
 
 ## Cancellation reaches the mixdown executor, and nothing else (C3-R1A)
 

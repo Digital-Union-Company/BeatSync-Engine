@@ -1224,9 +1224,23 @@ def test_every_playlist_statement_in_the_render_body_is_behind_a_playlist_guard(
     This is also what keeps the established exec-based harnesses valid: several suites run the real
     `_process_video_impl` against a synthesised namespace that contains neither module, and they
     pass precisely because a Single Track render never looks them up.
+
+    [FORK] Auto Repeat to Fit V1 adds `auto_repeat` as a third accepted guard, and that is a
+    deliberate, stated **narrowing** of the claim rather than a free widening. Automatic mode
+    reuses `music_playlist`'s one capacity calculator and `music_playlist_builder`'s free-space
+    reading — sharing the existing protection is the task's explicit instruction, and writing a
+    second reserve or a second `disk_usage` call for the single-track path would be two definitions
+    of one limit waiting to disagree. So a **Single Track render in automatic mode** does resolve
+    `music_playlist_builder`.
+
+    What is unchanged is the part that matters: **no render that was possible before this feature
+    resolves either module.** `auto_repeat` is false for every one of the three shipped overflow
+    modes, so Strict / Skip / Trim at any repeat count in either music mode still resolves neither,
+    and the exec-based harnesses — which all default `auto_repeat` to `False` — are untouched.
+    State the property as "Single Track in a pre-existing overflow mode", not as "Single Track".
     """
     impl = _func(_GUI, "_process_video_impl")
-    allowed_tests = {"playlist", "playlist_master_path"}
+    allowed_tests = {"playlist", "playlist_master_path", "auto_repeat"}
 
     guarded: set[int] = set()
     for node in ast.walk(impl):
@@ -1500,14 +1514,25 @@ def test_the_live_declaration_knows_nothing_about_a_playlist():
     assert "music_source" not in declaration.split(")")[0]
 
 
-def test_the_repeat_slider_still_has_no_writer_anywhere_in_the_app():
-    """R16 renames the control on screen through a SEPARATE heading Markdown, precisely so the
-    slider stays a zero-writer widget. Writing `gr.update(label=...)` to it would have been the easy
-    way and would have broken this."""
+def test_no_playlist_handler_writes_the_repeat_slider():
+    """R16 renames the control on screen through a SEPARATE heading Markdown, precisely so it never
+    had to write the slider. Writing `gr.update(label=...)` to it would have been the easy way.
+
+    [FORK] Auto Repeat to Fit V1: the slider now has exactly **one** audited writer,
+    `voice_overflow.change`, pinned by name in
+    `test_music_repeat.py::test_the_slider_has_exactly_one_audited_writer` together with the
+    structural guarantee that it may change `interactive=` and never `value=`. R16's own claim is
+    unchanged and is what this test still protects: **no playlist, Music Source, slider or audio
+    handler writes it**, so renaming the control is still a heading and never a write.
+    """
     tree = _tree(_GUI)
+    playlist_owners = {"music_source", "playlist_add_btn", "playlist_remove_btn",
+                       "playlist_up_btn", "playlist_down_btn", "playlist_shuffle_btn",
+                       "playlist_sort_btn", "playlist_clear_btn", "repeat_music", "audio_input"}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr in ("click", "change", "input", "select", "submit")):
+                and node.func.attr in ("click", "change", "input", "select", "submit")
+                and getattr(node.func.value, "id", None) in playlist_owners):
             outputs = next((kw.value for kw in node.keywords if kw.arg == "outputs"), None)
             if outputs is None:
                 continue
@@ -1645,8 +1670,10 @@ def test_the_read_out_handler_owns_both_read_outs_and_writes_nothing_else():
     assert owners == ["audio_input", "repeat_music"]
     for node in registrations:
         kwargs = {kw.arg: kw.value for kw in node.keywords}
+        # [FORK] Auto Repeat to Fit V1: `voice_overflow` appended LAST, read so the read-out can
+        # suppress the estimate in automatic mode. `outputs` is unchanged.
         assert [getattr(e, "id", None) for e in kwargs["inputs"].elts] == \
-            ["audio_input", "repeat_music", "music_source", "playlist_state"]
+            ["audio_input", "repeat_music", "music_source", "playlist_state", "voice_overflow"]
         assert [getattr(e, "id", None) for e in kwargs["outputs"].elts] == \
             ["repeat_music_estimate", "playlist_summary"]
         assert "concurrency_id" not in kwargs

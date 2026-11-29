@@ -757,9 +757,11 @@ Comfort Mix limitations above are untouched.
 
 ### R7.3 — Voice clips that exceed the music duration · **MERGED AND DEPLOYED (PR #79, main `eb3839cb`)**
 
-Branch `feat/fun-audio-overflow-r7-3`, cut from `main` at `d98fb55a`. **Modes 1–3 are implemented**;
-mode 4 is deliberately **not offered**, rather than offered and refused — R10 now exists as a local
-candidate, so what it waits on is the Auto-Repeat-to-Fit resolver rather than the repeat mechanism.
+Branch `feat/fun-audio-overflow-r7-3`, cut from `main` at `d98fb55a`. **Modes 1–3 are merged and
+deployed.** **Mode 4 — Repeat Music to Fit — is now IMPLEMENTED as roadmap item 7a**, on
+`feat/auto-repeat-to-fit-v1`, and is **source only: not merged, not installed, not owner-tested.**
+See §7a below and [`.claude/rules/auto-repeat.md`](.claude/rules/auto-repeat.md); the three modes
+below are byte-for-byte unchanged by it, because `audio_mix.py` was not modified at all.
 
 **The owner personally tested Strict / Skip / Trim and accepted them**, and it has since been
 merged as PR #79 and deployed. It has had no independent review.
@@ -779,10 +781,11 @@ with four modes:
 2. **Skip clips that cannot fit** — place what fits, skip the rest, report which.
 3. **Trim the final usable clip at the music end, then skip the rest** — the only mode that
    deliberately shortens a clip, so it must say so per clip rather than in aggregate.
-4. **Repeat Music to Fit** — extend the music instead of dropping speech. R10's repeat mechanism
-   now exists as a local candidate, but choosing the count still needs the Auto-Repeat-to-Fit
-   resolver (R10's own "next" item); until that exists the mode is not offered at all rather than
-   offered and refused.
+4. **Repeat Music to Fit** — extend the music instead of dropping speech. **Implemented as item
+   7a** (source only): the smallest count in 1…30 that places every clip in full, chosen by the
+   real planner. It is the one mode whose consequence is outside Audio Layers — the video gets
+   longer — so it disables the manual repetition slider while it is selected, without destroying
+   the operator's own value.
 
 **The decision is a placement question, not an arithmetic one, and that is the part worth getting
 right.** Whether a clip fits is not `sum(durations) <= music_duration`: placement already walks the
@@ -1053,10 +1056,14 @@ taken** — and nudging `-t` below the plan is specifically wrong, because it di
 whenever the concatenation *is* exact, which is the original defect. The contract for both fixes is
 in [`.claude/rules/pipeline-core.md`](.claude/rules/pipeline-core.md).
 
-**Next: Auto Repeat to Fit Voice Layers** — choose the smallest repeat count up to 30 that makes the
-voice selection placeable, decided by **actual placement feasibility** rather than by summing
-durations, which is the correction R7.3 records above. R7.3's mode 4 is no longer blocked on R10
-existing; it is blocked on that resolver being written, and is still deliberately not offered.
+**That resolver now exists: Auto Repeat to Fit Voice Layers V1 (item 7a below), source only.** It
+chooses the smallest repeat count up to 30 that makes the voice selection placeable, decided by
+**actual placement feasibility** rather than by summing durations — the correction R7.3 records
+above. R7.3's mode 4 is therefore offered, and R10's own two modules were **not** changed by it
+beyond `music_repeater.py` being split into `prepare_cycle` / `repeat_prepared_cycle`, which
+automatic mode needs because it has to measure one cycle *before* it can choose how many to make.
+`build_repeated_music` is unchanged in every observable respect. Full contract:
+[`.claude/rules/auto-repeat.md`](.claude/rules/auto-repeat.md).
 
 ### R11 — Raw Cutter → "Review these clips" · **MERGED AND DEPLOYED**
 
@@ -2736,7 +2743,7 @@ merged nor shipped), and **planned** (agreed, not written).
 | **R7** — Raw Audio Cutter V1 (mechanical, no AI) | **MERGED AND DEPLOYED** (PR #77, main `d98fb55a`) — silence-based cutting with the four controls exposed, WAV/FLAC export, a manifest, and in-page review. Owner-tested on real audio and **accepted**: cuts good, 0.5–0.6 s silence ideal, no truncated words. **Not independently reviewed** |
 | **R7.1** — hover audio gallery + Audio Layers Comfort Mix | **MERGED AND DEPLOYED** (PR #77, main `d98fb55a`) — Clips-Preview-style gallery with hover playback and Confirm-and-Sort; optional Auto Balance (EBU R128) and an adjustable music return. Legacy mix proven byte-identical with Auto Balance off. Browser-verified on port 7864. Owner-tested and **accepted** |
 | **R7.2** — lazy audio preview, 🎧 Audio Preview tab, keep-only sorting, folder validation, MP3 | **MERGED AND DEPLOYED** (PR #77, main `d98fb55a`) — the base64 page budget is **removed** (not raised) in favour of an authorized range-capable endpoint reusing R5's registry; a standalone review tab that works after a restart; Confirm admitted by one kept clip with a counted, batch-bound confirmation before unmarked clips are swept; identical/nested destinations refused as typed and again at Confirm; MP3 at 192 kbps with the lossy trade stated plainly. Owner-tested and **accepted**. **Not independently reviewed** |
-| **R7.3** — "When voice clips do not fit" modes | **MERGED AND DEPLOYED** (PR #79, main `eb3839cb`) — branch `feat/fun-audio-overflow-r7-3` off `d98fb55a`. Modes 1–3 shipped: Strict (default, the historical refusal, byte-identical filtergraph) / Skip (cursor deliberately not advanced, so a later shorter clip still lands) / Trim-then-skip (a real `atrim` on the voice input, not only a shortened plan). Mode 4 (Repeat-music) is still **not offered**: R10 now exists as a local candidate, so what it waits on is the Auto-Repeat-to-Fit resolver rather than the repeat mechanism. Decided by the real planner, never by summing durations; zero placed clips stays fatal. **The owner has personally tested Strict / Skip / Trim and accepted them**, and it is now merged and deployed. **Not independently reviewed** |
+| **R7.3** — "When voice clips do not fit" modes | **MERGED AND DEPLOYED** (PR #79, main `eb3839cb`) — branch `feat/fun-audio-overflow-r7-3` off `d98fb55a`. Modes 1–3 shipped: Strict (default, the historical refusal, byte-identical filtergraph) / Skip (cursor deliberately not advanced, so a later shorter clip still lands) / Trim-then-skip (a real `atrim` on the voice input, not only a shortened plan). Mode 4 (**Repeat Music to Fit**) is now **implemented as item 7a** — source only, on `feat/auto-repeat-to-fit-v1`, not merged or installed — and modes 1–3 are byte-for-byte unchanged by it, because `audio_mix.py` was not modified at all. Decided by the real planner, never by summing durations; zero placed clips stays fatal. **The owner has personally tested Strict / Skip / Trim and accepted them**, and it is now merged and deployed. **Not independently reviewed** |
 | **Stage-5 Cancel** — Cancel actually interrupts video analysis | **MERGED AND DEPLOYED** (PR #80, main `b90c265f`) — branch `feat/fun-stage5-cancel-shared-cache` stacked on `feat/fun-audio-overflow-r7-3`. Retires C3-R1A's `BOUNDARY_ONLY_CANCEL` for Stage 5 after a real owner incident (a whole library selected against a cold cache; Cancel pressed; Stage 5 ran on for about an hour). Cancellable during the cache-identity phase, the record scan, between sources, inside the FFmpeg scene pass, every 32 decoded frames, every 16 scored windows, and during the Qwen worker wait — which also terminates the worker's own `llama-server` grandchild. Measured latencies on real media: **0.016–0.45 s** deterministic, **0.20 s** Qwen. Completed records survive and are reused; nothing incomplete is written; Stage 6 never starts. The Qwen worker **process** is still cancellation-free by contract. **Not independently reviewed** |
 | **Shared Analysis Cache** — one Stage-5 cache across BeatSync versions | **MERGED AND DEPLOYED** (PR #80, main `b90c265f`) — same branch. A per-user setting at `%LOCALAPPDATA%\BeatSync\shared-config.json`, deliberately **outside every checkout**, so a new playtest tree finds the same cache with no setup. A location change, never a migration: the directory was never part of Stage-5 identity, so `CACHE_CONTRACT_VERSION` and `ANALYSIS_VERSION` are untouched and **no record was invalidated**. Measured across two app roots: 8 sources analysed cold in 3.24 s by the first, **8/8 cache hits in 0.053 s** by the second. Includes an additive, never-overwriting **Import existing cache** (2,086 current-generation records copied out of the real production cache, which came out byte-identical) and a shared-folder warning on the Cache Management panel. It is **operational**: the configured folder on this machine holds 4,580 records. **Not independently reviewed** |
 | **R10** — **Repeat Music 1×–30×** | **MERGED AND DEPLOYED** (PR #81, main `5cdbd8cc`) — branch `feat/fun-repeat-music-r10` off `b90c265f`, head `4fe07315`. **The owner rendered 2× and 3× against a real 2,476-video library and accepted the visual and musical result.** 1× is the legacy path *structurally* (every added statement sits behind a repeat guard) and is verified content-identical to a pristine `b90c265f` clone: one `framemd5` digest, one audio PCM hash, an empty diff over 83 pipeline-fact lines. 2×/3×/5× measured at exactly 1200/1800/3000 frames and 40/60/100 s; 30× of a 4 s fixture at 3600 frames / 120.000000 s with peak memory **482 MB against 475 MB at 1×**. The three cycles of a 3× master are byte-identical PCM, so each repetition is the whole song with no boundary gap. Later cycles are newly planned: 10/11 and 11/11 cuts differ from cycle 0, deterministically. Voice and SFX place across the full timeline (three of five clips past the first repetition at 5×); Cancel works during the audio preparation and during extraction; the Variant Lab batch freezes one repeat for every candidate; `--repeat-music` gives CLI parity. Two **pre-existing** defects surfaced by the longer timeline are fixed on the same branch: the EOF last-frame loss (`c0d64cbe`) and a timeline that rounded one frame past the audio, whose overhang `-shortest` then discarded — 1 frame without B-frames, **2** on NVENC, which is why the accepted 3× render planned 20,852 and published 20,850 (`005951c8`). A ~36 ms end gap at **720p30** remains as a known observation, frame count still exact, pending an owner decision on `-shortest`. **Merged and deployed; not independently reviewed** |
@@ -2751,7 +2758,7 @@ merged nor shipped), and **planned** (agreed, not written).
 | **UX follow-ups** — zero-Keep all-Discard, Browse alignment, Prepare & Verify activity | **ALL THREE SOURCE IMPLEMENTED** in draft PRs **#108** (`3de9ea7d`), **#109** (`e396e4d`, review finding corrected), **#110** (`dda8bd43`). **COMBINED SOURCE PASS** (11,066 passed / 28 skipped), **FOCUSED REVIEW PASS** (865 passed / 1 skipped), **ISOLATED GUI SMOKE PASS** (synthetic media; unpublished `ee92521d`), **500PX VIEWPORT VERIFIED** on 10/12 rows (2 inferred). **NOT MERGED / INSTALLED / OWNER-ACCEPTED**. Product priority order unchanged |
 | **UX-RENDER-ACTIVITY** — a long render looks active, and the render controls interlock | **V1 + R2 MERGED, INSTALLED, GUI SMOKE PASS AND OWNER ACCEPTED** — PR #117 (head `fd49eb99`) merged into `main` as the ordinary two-parent merge commit `eecce21e` and installed as the production release on 2026-11-29. The merged tree `94701224` **equals the tested candidate tree exactly**, and the whole suite measured **11 994 passed / 28 skipped** on it. Owner's attended playtest **8 / 8**: panel appearance, live elapsed timers and animation, control interlocks, the competing-render refusal from a second browser tab, the `Cancelling` presentation, safe termination and control restoration, Variant Lab batch activity, and a playable rendered video. **R2 overturned one of V1's own measurements** — re-measured in the real app over HTTP rather than in a standalone probe, a competing render was **14 admitted / 0 refused** across seven overlap cases, including a duplicate click in the *same* session (V1's "same-session duplicate is discarded" was a browser-side `trigger_mode: "once"` effect, never an admission property); the shared render concurrency group is removed so both registrations reach `_RENDER_LOCK`, which refuses in 2.6 ms, and `RENDER_CONCURRENCY_ID` plus the now-unreachable `Queued` state are deleted rather than left behind. R2 also made `Cancelling` prompt (84 ms, tokens and elapsed readings preserved) and gave the Variant Lab batch terminal its own recorded counts. **No poll, timer, coordinator, worker or endpoint was added anywhere**, and `process_video`'s 3-value contract and inner pipeline are untouched. Production install verified non-destructive by hash: preferences and nine saved folders, the `suffix` collision policy, the Video Review journal and snapshot, 10 rendered outputs, the portable runtime and **both** analysis caches (14 235 local, 11 798 shared) unchanged; served build reports `eecce21e` with no `(modified)` suffix; no production render started. The playtest's two injected delays (`UXRA_SLOW_STAGE5`, `UXRA_CANCEL_LINGER`) are **launcher-only and structurally unreachable** — `UXRA_` occurs nowhere in the released tree. Open and accepted: **no ETA, no whole-render percentage, no processing speed** (the stage figure is a count, labelled as one); a greyed-out control is a courtesy, **not** a security or concurrency boundary; a page reload mid-render does not cancel it; an abandoned render leaves its panel reading `Running` in that page until replaced; reduced motion verified by stylesheet inspection, not emulation; and the desktop notification was **not** observed in a browser (permission not granted in that profile, deliberately unchanged) and rests on the suite instead |
 | **R8** — Smart Audio Cut (ASR + classification) | **EXPERIMENTAL, DEFERRED** — still not planned for implementation. R7 adds no transcription and no classifier, so nothing here has started. **Unrelated to the `R8-UX-REFRESH` task identifier** used by the UX Refresh row above; the two collided by accident |
-| **R9** — Audio Layers usability and tutorial | **PARTLY IMPLEMENTED** — R7.1's optional Comfort Mix (Auto Balance + music return) and R7.3's overflow policy are both merged and deployed; the documentation half is unstarted. **Auto Repeat to Fit** is the next Audio Layers-adjacent item |
+| **R9** — Audio Layers usability and tutorial | **PARTLY IMPLEMENTED** — R7.1's optional Comfort Mix (Auto Balance + music return) and R7.3's overflow policy are both merged and deployed, and R7.3's fourth mode (**Auto Repeat to Fit**, item 7a) is now implemented as source on a branch; the documentation half is unstarted |
 | **R2** — Transition Detection + Edge Cleaner | **DEFERRED** — measured as unreliable on real footage; no detector exists, and it does not block R4 |
 | **R3** — Smart Passages / AI Director Cutter (Qwen-guided) | **PLANNED** for future consideration — **opt-in by design**; no Qwen in the Raw Cutter today |
 | **R4** — remaining usability and scale ideas | **PLANNED** |
@@ -2789,10 +2796,20 @@ Re-set by the owner after the V3 playtest: **practical usability first, one feat
    **The owner rendered 2× and 3× on a real 2,476-video library and accepted the result.** Still
    **not independently reviewed**, and one owner decision remains open on the 720p30 `-shortest`
    gap recorded in the section above.
-7a. **Auto Repeat to Fit Voice Layers — the next small integration.** Pick the smallest repeat count
-   up to 30 that makes the voice selection placeable, decided by **actual placement feasibility**
-   rather than by summing durations. This, not the repeat mechanism, is what R7.3's fourth mode is
-   now waiting on. Deliberately **not** part of R10.
+7a. ~~**Auto Repeat to Fit Voice Layers.**~~ **Implemented — source only, on
+   `feat/auto-repeat-to-fit-v1`; not merged, not installed, not owner-tested.** The smallest repeat
+   count in 1…30 that places **every** voice clip in full, decided by **actual placement
+   feasibility** — the shipped planner under `strict`, called unmodified — and never by summing
+   durations. Measured: a 20 s clip against a 30 s cycle whose drop-free stretches are at most 17 s
+   is refused at **all thirty** counts, while every duration sum would admit it at 1×. Ascending
+   and exhaustive, because feasibility is not known to be monotonic for this planner; 30 counts cost
+   19 ms. Stages 1–5 still run **once**, one decode serves the whole search, and only the chosen
+   count is concatenated. Real-FFmpeg end to end: **3× / 2× / 1× / 3× (playlist)** chosen and each
+   independently re-derived as minimal; 900 / 600 / 300 / 1350 frames exact; voice measurably in the
+   final **mix** at ×2.7–×2.9 the music-only loudness; the repeated playlist's order
+   **A→B→C→A→B→C→A→B→C**; a 361 s clip refused with nothing rendered. **12/12 mutation
+   controls caught.** Deliberately **not** part of R10 or R16, and `audio_mix.py` was not modified
+   at all. Full contract: [`.claude/rules/auto-repeat.md`](.claude/rules/auto-repeat.md).
 7b. **R11 — Raw Cutter → "Review these clips".** **Merged and deployed** (PR #85, main
    `5e8a6013`), branch `feat/fun-raw-cutter-review-these-clips-r11` off `d5bc160f`: the finished
    job's exact output directory now reaches the review surface that already exists, offered at the

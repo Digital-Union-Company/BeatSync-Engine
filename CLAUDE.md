@@ -197,6 +197,28 @@ These apply in almost every session. Each has a scoped rule with the full contra
   pristine `13cdfa48`.
   Shuffle is an explicit seeded one-time reorder — there is no randomness on the render path. →
   `.claude/rules/music-playlist.md`
+- **Auto Repeat to Fit (7a) DECIDES a repeat count instead of reading one — by asking the shipped
+  planner, never by summing durations.** R7.3's fourth `When voice clips do not fit` mode: the
+  **smallest** count in 1…30 for which every selected voice clip has a full-length placement. The
+  oracle is `audio_mix.plan_voice_placements` called **unmodified** under `strict` — which returns a
+  plan only when every clip got a whole legal placement, so *"is this length feasible?"* and *"does
+  strict succeed?"* are the same question. **`audio_mix.py` is not modified at all**, and the new
+  value lives outside `OVERFLOW_POLICIES` because it is a statement about the length of the music,
+  not about what may be done to a clip. Measured: a 20 s clip against a 30 s cycle whose drop-free
+  stretches are at most 17 s is refused at **all thirty** counts, while every duration sum admits it
+  at 1× — repeating the music tiles the *avoided* spans too, which is also why the scan is
+  **ascending and exhaustive** rather than a bisection. Stages 1–5 still run **once**: the
+  resolution sits immediately after the one `analyze_beats_auto` call, which is the earliest safe
+  point because the beat grid and sections it needs come from Stages 1–3 *inside* that same call.
+  **One** decode serves the whole search (`music_repeater` split into `prepare_cycle` /
+  `repeat_prepared_cycle`, with `build_repeated_music` unchanged in every observable respect) and
+  only the chosen count is concatenated. The manual slider is **neutralised, never read** — forced
+  to 1 at the boundary — and disabled by `interactive=`, **never** `value=`, so the operator's own
+  number survives; it is the one widget this feature writes, pinned as an exact list of one.
+  Capacity reuses the one calculator with a stricter peak (the **mixdown** moment is `2N × cycle`
+  and automatic mode always has voice), and **refuses** rather than lowering the count. Variant Lab
+  needed no change: the declaration rides on the already-batch-frozen `voice_overflow`. →
+  `.claude/rules/auto-repeat.md`
 - **The Audio Cutter Folder Batch (R15-B) is the shipped single cut applied to many files, and
   nothing more.** `audio_cutter` is called unchanged once per source;
   `audio_batch.BatchSettings.as_settings()` returns the **exact** dict `gui._audio_settings`

@@ -225,11 +225,40 @@ required = peak + MIN_FREE_SCRATCH_BYTES
   `capacity_verdict`, so the two cannot disagree and the operator learns before committing.
 - **One definition of the ceiling**, in the pure module, because R2 needs the same number for two
   artifacts. Two copies of a limit are two limits waiting to disagree.
-- **R10's own module is deliberately untouched.** The task's instruction is to preserve Single
-  Track and Repeat Music behaviour, so the guard lives on the playlist path. **Known limitation,
-  recorded rather than fixed:** a 30× *single-track* render of a song longer than about 8¼ minutes
-  exceeds the same ceiling and is still unguarded. That is pre-existing R10 behaviour, out of R16's
-  scope, and fixing it belongs in a task that may change `music_repeater.py`.
+- **`capacity_verdict` is THE capacity calculator in this application, and Auto Repeat to Fit
+  generalised it rather than writing a second one.** Two keyword-only parameters were added, both
+  defaulting to R16's own answer so every pre-existing call is byte-identical — and both of R16's
+  messages are pinned against their literals by test:
+
+  * **`peak_bytes`**. `repeat_peak_bytes` is now a *named case* of `repeat_render_peak_bytes`,
+    which takes the larger of two moments instead of only the concatenate one:
+
+    ```
+    concatenate   [playlist master] + R10's decoded cycle copy + the repeated master  = P + 1 + N
+    mix down      [playlist master] + the repeated master + the mixed voice master    = P + 2N
+    ```
+
+    For every `N >= 2` the **mixdown** moment is larger, and automatic mode *always* has voice
+    clips — so counting only the concatenate moment there would be the same mistake R16's own
+    `(N + 2)` was introduced to correct, one artifact further along. `repeat_peak_bytes`'s answer
+    is unchanged for every existing caller.
+  * **`wording`**, a `CapacityWording` record of prose only. The arithmetic is shared; what a
+    refusal *calls* the artifact is per-feature, because "shorten the playlist" is unhelpful advice
+    to someone rendering a single track, and the automatic variants must not say "lower the repeat
+    count" at all — in automatic mode the operator did not choose it. `{fits}` moved out of the
+    sentence and into the remedy for exactly that reason.
+- **R10's own module was untouched by R16.** The task's instruction was to preserve Single Track
+  and Repeat Music behaviour, so the guard lived on the playlist path, and the single-track
+  exposure was recorded as *"fixing it belongs in a task that may change `music_repeater.py`"*.
+
+  **Auto Repeat to Fit is that task, and it closed the exposure for the automatic path** — it
+  checks the resolved count against the format ceiling and the measured volume before anything is
+  written, using the generalised peak above. **Two residuals are deliberately left open rather than
+  changed under an automatic-mode heading:** a *manual* `Repeat Music` 30× of a long single track
+  is still unguarded, and the *manual* `Repeat Playlist` gate above still counts only the
+  concatenate moment, so a manual playlist repeat **with voice** is checked less strictly than an
+  automatic one. Both are pre-existing, and an automatic refusal is strictly stronger than the
+  manual one — never weaker.
 
 ## Validation is of the WHOLE selection, and never returns a subset
 
@@ -409,8 +438,9 @@ Nothing about a playlist reaches `creative.py`, `creative_recipe.py`, `variant_l
 `variation.py` — creative variation must never modify the soundtrack's order or length.
 
 **The Variant Lab freezes it once**, from its own submitted arguments, before the candidate loop —
-exactly as it freezes the audio file, the source set, the encoder, `voice_overflow` and the repeat
-count. Comparing candidates is only meaningful when the thing that differs between them is their
+exactly as it freezes the audio file, the source set, the encoder, `voice_overflow` (which since
+Auto Repeat to Fit also carries the automatic-mode declaration, so that feature needed no batch
+change at all) and the repeat count. Comparing candidates is only meaningful when the thing that differs between them is their
 creative settings. Measured on a real 2-candidate batch over a 3-track playlist: both candidates
 450 frames, both 18.000000 s, and **byte-identical audio** (`ee7adf2d…`) with different video.
 
@@ -479,10 +509,11 @@ none of them.
 measurements (including a 2× playlist publishing **900 of 900** frames with A/V 0.0 ms apart and
 the tone sequence **A B C A B C**), and 1 579 focused regression tests.
 
-**Known limitations, measured and left open:** the L2 cache miss described above; and a 30×
-**single-track** render of a song longer than about 8¼ minutes still exceeds the one-WAV ceiling
-unguarded — pre-existing R10 behaviour, outside R16's scope, and fixing it belongs in a task
-permitted to change `music_repeater.py`. **Not implemented and deliberately so:** crossfades, DJ
+**Known limitations, measured and left open:** the L2 cache miss described above; and a *manual*
+30× **single-track** render of a song longer than about 8¼ minutes still exceeds the one-WAV
+ceiling unguarded — pre-existing R10 behaviour and outside R16's scope. Auto Repeat to Fit
+(`.claude/rules/auto-repeat.md`) closed that exposure for the **automatic** path, where the count is
+chosen rather than typed; the manual sliders are unchanged. **Not implemented and deliberately so:** crossfades, DJ
 mixing, automatic loudness mastering, per-song repeat, and a CLI flag — `video_processor.py`'s
 headless entry point renders a single audio file, exactly as it did, and R16 adds nothing to its
 argv.

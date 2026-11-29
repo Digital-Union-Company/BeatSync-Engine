@@ -820,17 +820,89 @@ def repeat_peak_bytes(cycle_seconds: Any, count: Any) -> int:
     So `(N + 2) × cycle`. At 1x R10 is never entered, so the repeat stage contributes nothing and
     the playlist build's own `2 ×` peak (see :func:`music_playlist_builder.estimate_scratch_bytes`)
     is the binding figure instead.
+
+    [FORK] Auto Repeat to Fit V1: this is now a **named case** of
+    :func:`repeat_render_peak_bytes` rather than its own arithmetic. The delegation is what keeps
+    one peak formula in the application; the answer is unchanged for every existing caller, pinned
+    by test.
+    """
+    return repeat_render_peak_bytes(cycle_seconds, count,
+                                    source_master=True, mixed_master=False)
+
+
+def repeat_render_peak_bytes(cycle_seconds: Any, count: Any, *, source_master: bool = True,
+                             mixed_master: bool = False) -> int:
+    """Peak temporary audio bytes a repeated render holds at once, for any of its shapes.
+
+    [FORK] Auto Repeat to Fit V1. The generalisation exists because automatic mode reaches two
+    shapes R16 never had to count: a **single-track** repeat (there is no playlist master to hold)
+    and a repeat that is **always** followed by a voice mixdown (there is a second full-length
+    master that coexists with the repeated one). Both flags default to R16's own answer, so
+    :func:`repeat_peak_bytes` is a call to this function and nothing else changed.
+
+    Two moments can be the peak, and the larger wins:
+
+    ```
+    concatenate   [playlist master] + R10's decoded cycle copy + the repeated master
+                  = (P + 1 + N) x cycle
+    mix down      [playlist master] + the repeated master + the mixed voice master
+                  = (P + 2N) x cycle
+    ```
+
+    where `P` is 1 with a playlist master and 0 without. For every `N >= 2` the mixdown moment is
+    the larger of the two, which is the whole reason this generalisation was needed: counting only
+    the concatenate moment is how a check passes and the write then fails — the same mistake R16's
+    own `(N + 2)` was introduced to correct, one artifact further along.
+
+    At 1x R10 is never entered, so there is no repeated master and no repeat-stage peak at all;
+    the answer is `0` and the caller's own pre-existing requirement is the binding figure instead.
     """
     repeat = normalize_repeat(count)
     if repeat <= MIN_REPEAT:
         return 0
     one = master_bytes(cycle_seconds)
-    return one * (repeat + 2)
+    persistent = 1 if source_master else 0
+    concatenate = persistent + 1 + repeat
+    mixdown = (persistent + 2 * repeat) if mixed_master else 0
+    return one * max(concatenate, mixdown)
+
+
+@dataclass(frozen=True, slots=True)
+class CapacityWording:
+    """How a capacity refusal names the thing being repeated. **Prose only — no arithmetic.**
+
+    [FORK] Auto Repeat to Fit V1. :func:`capacity_verdict` is the one capacity calculator in this
+    application and must stay one; what a refusal *calls* the artifact, though, is per-feature —
+    "shorten the playlist" is unhelpful advice to someone rendering a single track, and "Repeat
+    Playlist" is simply the wrong control name.
+
+    So the arithmetic is shared and the sentences are parameters. The defaults are R16's own text,
+    character for character, which is why every pre-R16-R2 caller produces a byte-identical
+    message; a test pins both messages against the literals.
+
+    Three fields are substituted: ``{repeat}``, ``{cycle}`` (already clock-formatted) and
+    ``{fits}`` — the largest repeat count that *would* fit the format ceiling. ``{fits}`` is
+    offered to the remedy rather than hardcoded into the sentence because "lower the repeat count"
+    is advice an **automatic** mode's operator cannot act on: they did not choose it.
+    """
+
+    format_subject: str = "Repeat Playlist {repeat}x of a {cycle} playlist"
+    format_remedy: str = "Lower the repeat count to {fits}x or less, or shorten the playlist."
+    space_subject: str = "Repeat Playlist {repeat}x"
+    space_artifacts: str = ("the playlist master, the repeat's own copy of it and the repeated "
+                           "master all exist at once")
+    space_remedy: str = "Lower the repeat count, shorten the playlist, or free some space."
+
+
+#: R16's own wording, and the default. Named so a caller can be explicit about choosing it.
+PLAYLIST_WORDING = CapacityWording()
 
 
 def capacity_verdict(cycle_seconds: Any, count: Any, free_bytes: Any = None, *,
                      guaranteed: bool = False, min_free_bytes: int = 0,
-                     ceiling_bytes: int = MAX_MASTER_BYTES) -> CapacityVerdict:
+                     ceiling_bytes: int = MAX_MASTER_BYTES,
+                     peak_bytes: Any = None,
+                     wording: CapacityWording = PLAYLIST_WORDING) -> CapacityVerdict:
     """Can this repeat request be written? Refuse the impossible; never promise the possible.
 
     Two independent impossibilities, deliberately distinguished because they are different facts
@@ -846,27 +918,38 @@ def capacity_verdict(cycle_seconds: Any, count: Any, free_bytes: Any = None, *,
     `free_bytes` of `None` or a negative value means **unmeasured**, which is never a refusal: the
     format check still runs, and the space check is simply not performed. That is the same rule the
     sample-count verification follows — an instrument that could not read must not become a verdict.
+
+    [FORK] Auto Repeat to Fit V1 added two keyword-only parameters, both defaulting to R16's own
+    answer so every pre-existing call is byte-identical:
+
+    * `peak_bytes` — the overlapping peak to check the volume against. `None` means "the playlist
+      repeat's peak", computed here exactly as before. A caller whose pipeline holds a *different*
+      set of artifacts supplies its own figure rather than this function guessing which shape it
+      is in; `0` means there is no repeat-stage peak to check, which is what 1x answers.
+    * `wording` — the prose only. See :class:`CapacityWording`.
     """
     repeat = normalize_repeat(count)
     duration = _usable_seconds(cycle_seconds) or 0.0
     output_seconds = total_seconds_for(duration, repeat)
     output = master_bytes(output_seconds)
-    peak = repeat_peak_bytes(duration, repeat)
+    peak = (repeat_peak_bytes(duration, repeat) if peak_bytes is None
+            else max(0, _usable_int(peak_bytes)))
     free = _usable_int(free_bytes) if _as_measured(free_bytes) else -1
     common = dict(guaranteed=bool(guaranteed), repeat=repeat, cycle_seconds=float(duration),
                   output_seconds=float(output_seconds), output_bytes=int(output),
                   peak_bytes=int(peak), free_bytes=int(free))
+    named = dict(repeat=repeat, cycle=format_clock(duration),
+                 fits=max(1, int(ceiling_bytes // max(1, master_bytes(duration)))))
 
     if output > ceiling_bytes:
         qualifier = "" if guaranteed else "about "
         return CapacityVerdict(
             reason=REFUSAL_FORMAT,
-            message=(f"Repeat Playlist {repeat}x of a {format_clock(duration)} playlist is "
+            message=(f"{wording.format_subject.format(**named)} is "
                      f"{qualifier}{format_clock(output_seconds)} of audio "
                      f"({format_bytes(output)}), which is more than one WAV soundtrack file can "
-                     f"hold ({format_bytes(ceiling_bytes)}). Lower the repeat count to "
-                     f"{max(1, int(ceiling_bytes // max(1, master_bytes(duration))))}x or less, "
-                     f"or shorten the playlist."),
+                     f"hold ({format_bytes(ceiling_bytes)}). "
+                     f"{wording.format_remedy.format(**named)}"),
             **common)
 
     if free >= 0 and peak and free < peak + max(0, int(min_free_bytes)):
@@ -874,10 +957,11 @@ def capacity_verdict(cycle_seconds: Any, count: Any, free_bytes: Any = None, *,
         qualifier = "needs" if guaranteed else "needs about"
         return CapacityVerdict(
             reason=REFUSAL_SPACE,
-            message=(f"Not enough temporary space for Repeat Playlist {repeat}x: it {qualifier} "
-                     f"{format_bytes(needed)} while the playlist master, the repeat's own copy of "
-                     f"it and the repeated master all exist at once, and {format_bytes(free)} is "
-                     f"free. Lower the repeat count, shorten the playlist, or free some space."),
+            message=(f"Not enough temporary space for "
+                     f"{wording.space_subject.format(**named)}: it {qualifier} "
+                     f"{format_bytes(needed)} while "
+                     f"{wording.space_artifacts.format(**named)}, and {format_bytes(free)} is "
+                     f"free. {wording.space_remedy.format(**named)}"),
             **common)
 
     return CapacityVerdict(**common)
@@ -953,12 +1037,14 @@ __all__ = [
     "MODE_PLAYLIST",
     "MODE_SINGLE",
     "MODE_VALUES",
+    "PLAYLIST_WORDING",
     "REFUSAL_FORMAT",
     "REFUSAL_NONE",
     "REFUSAL_SPACE",
     "SUPPORTED_TRACK_EXTENSIONS",
     "WAV_HEADER_PROBE_BYTES",
     "CapacityVerdict",
+    "CapacityWording",
     "FrozenQueue",
     "Playlist",
     "PlaylistTrack",
@@ -985,6 +1071,7 @@ __all__ = [
     "repeat_estimate_markdown",
     "repeat_output_bytes",
     "repeat_peak_bytes",
+    "repeat_render_peak_bytes",
     "shuffle",
     "sort_by_name",
     "summary_line",

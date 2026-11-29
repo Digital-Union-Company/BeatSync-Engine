@@ -509,12 +509,25 @@ INFO_VOICE_OVERFLOW = (
     "• **Trim final usable clip, then skip remaining** — the same, except **one** clip may be cut "
     "short to use up the room that is actually left (at least 0.5 s of it, on a beat, still "
     "respecting *Avoid drops*). Everything after that is skipped.\n\n"
+    # [FORK] Auto Repeat to Fit V1: the fourth mode, and the only one that changes the LENGTH of
+    # the video rather than what happens to a clip. The text says so first, because an operator
+    # who picks it by accident has asked for a longer render.
+    "• **Repeat Music to Fit** — instead of losing anything, play the music again. BeatSync tries "
+    "1×, then 2×, then 3× … up to **30×**, and uses the **smallest** number of repetitions that "
+    "lets *every* clip play in full. Nothing is skipped and nothing is shortened: if no count up "
+    "to 30× works, the render is refused and tells you why. This **makes the video longer** — the "
+    "*Repeat Music* slider is switched off while it is selected, because the count is chosen for "
+    "you (your slider value is kept and comes back when you pick another mode). In Playlist mode "
+    "it repeats the **whole ordered playlist**, never one song.\n\n"
     "Skipped and trimmed clips are always listed by filename in **Voice placement** below — "
     "nothing is dropped silently. Your audio files are never modified."
 )
 CHOICE_VOICE_OVERFLOW_STRICT = "Strict / Error (refuse the render)"
 CHOICE_VOICE_OVERFLOW_SKIP = "Skip clips that do not fit"
 CHOICE_VOICE_OVERFLOW_TRIM = "Trim final usable clip, then skip remaining"
+#: [FORK] Auto Repeat to Fit V1. The label names the ceiling, because 30× of a long track is a very
+#: long render and the operator should see the bound before they choose it, not after.
+CHOICE_VOICE_OVERFLOW_AUTO_REPEAT = "Repeat Music to Fit (play it again, up to 30×)"
 
 LABEL_AUDIO_LAYERS_REPORT = "Voice placement"
 PLACEHOLDER_AUDIO_LAYERS_REPORT = (

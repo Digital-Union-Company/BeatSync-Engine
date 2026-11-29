@@ -882,25 +882,75 @@ def test_the_concat_list_escapes_a_quote_in_the_path(repeater_builders):
     assert text.splitlines() == ["file '/tmp/o'\\''brien/cycle.wav'"] * 2
 
 
+#: [FORK] Auto Repeat to Fit V1: `build_repeated_music` is now `prepare_cycle` +
+#: `repeat_prepared_cycle`, because automatic mode needs the MEASURED cycle one decision earlier
+#: than R10 needed it. The four contracts below are **unchanged in substance** and are re-expressed
+#: over the composition rather than over one body: each is asserted where it now lives, and
+#: `build_repeated_music` is separately held to still compose exactly these two in this order. That
+#: is deliberately not the same as relaxing them to "somewhere in the module" — each assertion
+#: still names the one function that owns it.
+_REPEATER_PHASES = ("prepare_cycle", "repeat_prepared_cycle")
+
+
+def _repeater_phase_bodies() -> str:
+    return "\n".join(_body(_REPEATER, name) for name in _REPEATER_PHASES)
+
+
+def test_build_repeated_music_still_composes_exactly_the_two_phases_in_order():
+    """The split is an extraction, not a re-plumbing: the entry point is still one decode followed
+    by one concatenate, and nothing else gained a decode."""
+    body = _body(_REPEATER, "build_repeated_music")
+    assert "prepare_cycle(" in body
+    assert "repeat_prepared_cycle(" in body
+    assert body.index("prepare_cycle(") < body.index("repeat_prepared_cycle(")
+    # the cycle it decoded is its own to discard, and it discards it on every path
+    node = _func(_REPEATER, "build_repeated_music")
+    finals = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.finalbody]
+    text = "\n".join(ast.unparse(s) for t in finals for s in t.finalbody)
+    assert "discard_repeated_master(prepared.path)" in text
+    # Exactly ONE call site each in the whole module, so there is still one answer to "how long is
+    # one repetition?" and one to "how is the master built". Counted over calls rather than text,
+    # because each name also appears once as its own `def`.
+    calls = [ast.unparse(n.func) for n in ast.walk(_tree(_REPEATER)) if isinstance(n, ast.Call)]
+    assert calls.count("build_decode_command") == 1
+    assert calls.count("build_concat_command") == 1
+
+
 def test_the_repeater_verifies_the_arithmetic_against_the_artifact():
     """A master that is not exactly N cycles long would shift every cut after the first repetition,
     so the drift check is a contract rather than a sanity check."""
-    body = _body(_REPEATER, "build_repeated_music")
+    body = _body(_REPEATER, "repeat_prepared_cycle")
     assert "DURATION_TOLERANCE_SECONDS" in body
     assert "probe_duration(master_path" in body
     assert "total_seconds(count, cycle_seconds)" in body
     assert "ms drift" in body
 
 
-def test_the_repeater_refuses_1x_rather_than_silently_doing_nothing():
-    body = _body(_REPEATER, "build_repeated_music")
+@pytest.mark.parametrize("function", ("build_repeated_music", "repeat_prepared_cycle"))
+def test_the_repeater_refuses_1x_rather_than_silently_doing_nothing(function):
+    """Both halves refuse, and the ENTRY POINT refuses before it decodes anything.
+
+    The second half is what a mis-wired caller actually reaches; the first is what keeps a 1x
+    render from paying for a decode it will not use. `prepare_cycle` deliberately does NOT refuse —
+    it takes no count at all, because automatic mode legitimately decodes a cycle and then resolves
+    1x.
+    """
+    body = _body(_REPEATER, function)
     assert "MIN_REPEAT" in body
-    assert body.index("MIN_REPEAT") < body.index("started = time.perf_counter()")
+    marker = ("prepare_cycle(" if function == "build_repeated_music"
+              else "started = time.perf_counter()")
+    assert body.index("MIN_REPEAT") < body.index(marker)
+    assert "MIN_REPEAT" not in _body(_REPEATER, "prepare_cycle")
 
 
-def test_a_cancellation_is_never_retyped_as_a_repeat_failure():
-    """A user's Stop must not be reported as a problem with their repeat count."""
-    node = _func(_REPEATER, "build_repeated_music")
+@pytest.mark.parametrize("function", _REPEATER_PHASES)
+def test_a_cancellation_is_never_retyped_as_a_repeat_failure(function):
+    """A user's Stop must not be reported as a problem with their repeat count.
+
+    Asserted on BOTH phases, because both now run a cancellable child and either can be the one a
+    Stop lands in.
+    """
+    node = _func(_REPEATER, function)
     handlers = [ast.unparse(handler.type) for handler in ast.walk(node)
                 if isinstance(handler, ast.ExceptHandler) and handler.type is not None]
     assert "(MusicRepeatError, RenderCancelled)" in handlers
@@ -916,12 +966,26 @@ def test_a_cancellation_is_never_retyped_as_a_repeat_failure():
 
 
 def test_the_repeater_cleans_up_its_own_intermediates_on_every_path():
-    node = _func(_REPEATER, "build_repeated_music")
-    finals = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.finalbody]
-    assert finals, "no try/finally"
-    text = "\n".join(ast.unparse(statement) for t in finals for statement in t.finalbody)
-    assert "discard_repeated_master(cycle_path)" in text
-    assert "discard_repeated_master(list_path)" in text
+    """Every intermediate is discarded by the frame that created it, and by no other.
+
+    The ownership split is the point: the concat list belongs to `repeat_prepared_cycle`, the
+    partial decode to `prepare_cycle`, and the decoded cycle to whoever asked for it --
+    `build_repeated_music` for a manual repeat, `_process_video_impl` for an automatic one.
+    `repeat_prepared_cycle` must NOT remove the cycle, because on the automatic path that same
+    cycle may have answered thirty feasibility questions and is not its to retire.
+    """
+    for function, expected in (("repeat_prepared_cycle", "discard_repeated_master(list_path)"),
+                               ("build_repeated_music",
+                                "discard_repeated_master(prepared.path)")):
+        node = _func(_REPEATER, function)
+        finals = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.finalbody]
+        assert finals, f"{function}: no try/finally"
+        text = "\n".join(ast.unparse(s) for t in finals for s in t.finalbody)
+        assert expected in text, function
+    # the partial decode is discarded by the phase that wrote it
+    assert "discard_repeated_master(cycle_path)" in _body(_REPEATER, "prepare_cycle")
+    # and the concatenate phase never retires a cycle it did not decode
+    assert "discard_repeated_master(cycle" not in _body(_REPEATER, "repeat_prepared_cycle")
 
 
 def _executable_source(path: str) -> str:
@@ -1017,9 +1081,17 @@ def test_every_repeat_statement_in_the_render_body_is_behind_a_repeat_guard():
     This is also what keeps the established exec-based harnesses valid: several suites run the real
     `_process_video_impl` against a synthesised namespace that contains neither module, and they
     pass precisely because a 1x render never looks them up.
+
+    [FORK] Auto Repeat to Fit V1 adds **two more guard conditions, by exact name**:
+    `auto_repeat` (the operator's declaration) and `auto_repeat_cycle is not None` (the decoded
+    cycle, which only automatic mode has). The property is unchanged and so is its purpose — a
+    Strict / Skip / Trim render at any repeat count still resolves neither module from any added
+    statement. It is widened by naming the new guards rather than by relaxing the check, which is
+    the whole difference between extending this test and defeating it.
     """
     impl = _func(_GUI, "_process_video_impl")
-    allowed_tests = {"music_repeat > 1", "repeated_master_path"}
+    allowed_tests = {"music_repeat > 1", "repeated_master_path",
+                     "auto_repeat", "auto_repeat_cycle is not None"}
 
     guarded: set[int] = set()
     for node in ast.walk(impl):
@@ -1248,8 +1320,12 @@ def test_the_estimate_handler_writes_only_its_own_read_out():
     assert owners == ["audio_input", "repeat_music"]
     for node in registrations:
         kwargs = {kw.arg: kw.value for kw in node.keywords}
+        # [FORK] Auto Repeat to Fit V1: `voice_overflow` appended LAST, matched positionally
+        # against the handler's own trailing defaulted parameter. It is READ so the read-out can
+        # suppress the estimate in automatic mode, where the slider's value is not what repeats;
+        # `outputs` is unchanged, so this handler still writes only its two Markdowns.
         assert [getattr(e, "id", None) for e in kwargs["inputs"].elts] == \
-            ["audio_input", "repeat_music", "music_source", "playlist_state"]
+            ["audio_input", "repeat_music", "music_source", "playlist_state", "voice_overflow"]
         assert [getattr(e, "id", None) for e in kwargs["outputs"].elts] == \
             ["repeat_music_estimate", "playlist_summary"]
         # not a render: it must never share the render lane
@@ -1311,9 +1387,26 @@ def test_nothing_about_a_repeat_reaches_the_variant_lab_or_the_presets():
             assert forbidden not in source, f"{module} mentions {forbidden}"
 
 
-def test_the_slider_has_no_writer_anywhere_in_the_app():
-    """Zero writers, like every other operator decision that is not a generated value."""
+#: [FORK] Auto Repeat to Fit V1: the slider's writer list, pinned as an EXACT list.
+#:
+#: R10 asserted **zero** writers, on the grounds that the length of the video is the operator's
+#: decision and not a value to generate — which is why R16 renamed the control with a sibling
+#: Markdown heading rather than write `gr.update(label=…)` to it. Automatic mode is the operator
+#: deliberately handing the length over, and a control that no longer applies has to say so, so the
+#: guard is **extended by exactly one named entry** — the same discipline the three Variant Lab
+#: audio writers and the six creative sliders' writer matrices follow. It has never been relaxed to
+#: a containment check, which would wave through a writer nobody looked at.
+#:
+#: The accompanying `test_the_one_slider_writer_never_touches_its_value` is the half that actually
+#: protects the operator: being in this list buys permission to change `interactive=`, not to
+#: change the number.
+REPEAT_SLIDER_WRITERS = ["voice_overflow.change"]
+
+
+def test_the_slider_has_exactly_one_audited_writer():
+    """One writer, named. Every other event in the app still writes nothing to it."""
     tree = _tree(_GUI)
+    writers = []
     for node in ast.walk(tree):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr in ("click", "change", "input", "select", "submit")):
@@ -1322,8 +1415,48 @@ def test_the_slider_has_no_writer_anywhere_in_the_app():
                 continue
             names = {getattr(inner, "id", None) for inner in ast.walk(outputs)
                      if isinstance(inner, ast.Name)}
-            assert "repeat_music" not in names, (
-                f"{getattr(node.func.value, 'id', '?')}.{node.func.attr} writes repeat_music")
+            if "repeat_music" in names:
+                writers.append(f"{getattr(node.func.value, 'id', '?')}.{node.func.attr}")
+    assert writers == REPEAT_SLIDER_WRITERS
+
+
+def test_the_one_slider_writer_never_touches_its_value():
+    """**The load-bearing half.** The interlock may disable the slider; it may not change it.
+
+    "Disabled without destroying the saved value" is what makes switching back to Strict / Skip /
+    Trim restore the operator's own number — there is nothing to restore because nothing was taken
+    away. Asserted structurally over every `gr.update(` call in the handler, rather than trusted to
+    a docstring, because a later `value=` added here would silently overwrite a setting the
+    operator cannot get back.
+    """
+    node = _func(_GUI, "_on_voice_overflow_change")
+    updates = [n for n in ast.walk(node)
+               if isinstance(n, ast.Call) and ast.unparse(n.func) == "gr.update"]
+    assert updates, "the handler builds no gr.update at all"
+    for call in updates:
+        keywords = {kw.arg for kw in call.keywords}
+        assert keywords == {"interactive"}, ast.unparse(call)
+        assert not call.args, ast.unparse(call)
+    # And it ASSIGNS no other widget. Checked over the handler's assignment targets rather than
+    # over its text, because the docstring deliberately NAMES every widget it must not write --
+    # the same trap `_executable_source` exists for one level up.
+    assigned = {target.id for n in ast.walk(node) if isinstance(n, ast.Assign)
+                for target in n.targets if isinstance(target, ast.Name)}
+    assert assigned == {"automatic"} or assigned == {"automatic", "estimate", "summary"}, assigned
+
+
+def test_the_interlock_restores_interactivity_rather_than_a_remembered_value():
+    """`interactive=not automatic` — one expression, both directions, no remembered state.
+
+    A "previous value" stored anywhere would be a second authority on what the slider holds, and
+    the first thing to go stale when another session moved it.
+    """
+    body = _body(_GUI, "_on_voice_overflow_change")
+    assert "gr.update(interactive=not automatic)" in body
+    assert "fork_auto_repeat.is_auto(" in body
+    # the read-out is delegated, so this handler formats nothing
+    assert "_on_repeat_music_change(" in body
+    assert "estimate_markdown" not in body
 
 
 def test_no_repeat_name_reaches_stage_5_or_its_cache():

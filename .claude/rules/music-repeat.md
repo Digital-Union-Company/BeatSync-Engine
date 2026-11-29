@@ -244,10 +244,52 @@ actually produced. It belongs to the extractor / frame-lock contract in
 `.claude/rules/pipeline-core.md`, and fixing it inside a creative feature would be exactly the kind
 of unscoped change this repository's rule layout exists to prevent.
 
-## Not implemented, and deliberately so
+## What Auto Repeat to Fit did to this feature, which is one split and nothing else
 
 **Auto Repeat to Fit** — choosing the smallest repeat count up to 30 that makes a voice selection
-placeable — is the next small integration and is **not** part of R10. It must be decided by actual
-placement feasibility, never by summing durations, which is the correction `.claude/rules/audio-mixdown.md`
-records for R7.3. Until that resolver exists, R7.3's fourth overflow mode stays unoffered rather
-than offered and refused.
+placeable — now exists and is **still not part of R10**. It lives in
+`beatsync_fork/auto_repeat.py`; full contract in `.claude/rules/auto-repeat.md`. It is decided by
+actual placement feasibility, never by summing durations, which is the correction
+`.claude/rules/audio-mixdown.md` records for R7.3.
+
+One change reached this feature, and it is an **extraction**: automatic mode has to know how long
+one repetition is *before* it can choose how many to make, so `build_repeated_music`'s own body is
+now two named halves.
+
+```
+prepare_cycle(music, session_dir)      step 1 alone: decode to canonical PCM + MEASURE. Takes NO count.
+repeat_prepared_cycle(cycle, n, ...)   steps 2-3 alone: concatenate + verify the arithmetic
+build_repeated_music(...)              = the two, in order, with the cycle discarded by its finally
+```
+
+- **`build_repeated_music` is unchanged in every observable respect**: the same 1× refusal *before
+  any decode*, the same validation order, the same messages, the same verification, the same
+  discards, and the same `RepeatedMusic` with `prepare_seconds` still spanning both FFmpeg runs.
+  Every existing caller — production and test — is unaffected.
+- **There is still exactly one decode argv and one concat argv in the module**, asserted over the
+  real call sites, so there is still one answer to "how long is one repetition?".
+- **`prepare_cycle` takes no repeat count, deliberately.** The rule that 1× is a programming error
+  belongs to the *repeat*, not to the decode: automatic mode legitimately decodes a cycle and then
+  resolves 1×, in which case no master is built and the original file stays the render audio
+  exactly as it does on the legacy path.
+- **Ownership of the cycle moved, and that is the point.** `repeat_prepared_cycle` does **not**
+  remove it — on the automatic path that same cycle may already have answered thirty feasibility
+  questions, so the one frame that knows when it is finished with it removes it. For a manual
+  repeat that is `build_repeated_music`'s own `finally`; for an automatic one it is
+  `_process_video_impl`'s, behind an auto-repeat guard, exactly as it discards the mixed and
+  repeated masters.
+- **The timeline extension is reused, not restated.** `extend_times` / `extend_sections` /
+  `total_seconds` are what the resolver builds every candidate's geometry from, and equality
+  against all three is asserted — so the resolver and the render cannot drift apart. The resolver
+  additionally probes **1× with the LEGACY geometry**, because the render body's own
+  `music_repeat > 1` guard means `extend_beat_info` is never called there.
+- **The slider gained its first writer**, `voice_overflow.change`, pinned as an exact list of one
+  and permitted to change `interactive=` only — never `value=`. See `.claude/rules/auto-repeat.md`
+  for why that is an extension of the zero-writer rule's purpose rather than a weakening of it.
+
+## Not implemented, and deliberately so
+
+**An arbitrary target output duration** — "make it about ten minutes" — is a different feature
+asking a different question (which count is *closest*, not which is *smallest that fits*), and
+mixing the two would make Auto Repeat to Fit's promise ambiguous. There is still **no CLI flag**
+for voice, so the headless entry point has no clips to fit and its argv is untouched.
