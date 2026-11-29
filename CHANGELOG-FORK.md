@@ -20,14 +20,66 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
-### 2026-11-29 — R15-B Audio Cutter Folder Batch V1 (in review; **not merged, not installed, not owner-tested**)
+### Released — 2026-11-29 (R15-B Folder Batch V1 + R2 + R3 merged as `16241b68` and installed)
+
+PR #118 (head `65e0c138`) merged into `main` as the ordinary two-parent merge commit
+**`16241b68`**, and installed as the current production release. The merged tree is `b76b7906` —
+**byte-for-byte the tree the acceptance run tested**, because a merge commit's tree is the merge
+result and `main` was a direct ancestor of the candidate, so no unreviewed source entered `main`.
+Three commits landed: V1 (`36b6ae4c`), R2 (`60571ae4`) and R3 (`65e0c138`).
+
+**Owner approval is EVIDENCE-BASED, and that distinction is the point of this paragraph.** The
+owner authorised the merge and the install after reviewing the delegated acceptance package
+(`OWNER_EVIDENCE_REVIEW_APPROVED_MERGE_INSTALL`). **The owner did not personally perform an attended
+playtest.** Nothing in this repository should be read as claiming manual owner testing of R15-B.
+
+What the approval rests on, all of it machine-measured rather than observed by a person:
+
+- a delegated GUI acceptance run through the real served application in a real browser —
+  **22 PASS, 0 FAIL, 4 NOT VERIFIED**, all four of the latter being human-only checks;
+- one further admission defect found during that run, reproduced, fixed, pushed and re-verified on
+  the committed build (R3, below);
+- the final targeted regression gate: **1627 passed, 12 skipped, 0 failed**, with the real-FFmpeg
+  tier enabled rather than skipped;
+- **897 published clips fully decoded** across 11 real batches, with channel layout preserved per
+  source, every manifest agreeing with the disk, no staging artifacts, no leftover checkpoints and
+  no source file modified;
+- a real cancellation that terminated and reaped the live FFmpeg child and kept every clip already
+  published;
+- a competing request refused with no second job admitted, and the invocation-identity protection
+  exercised in both directions;
+- the recursive Audio Review handoff verified, including that it does **not** scan on its own;
+- all 25 files in the evidence integrity manifest verified by SHA256.
+
+**Accepted limitations, carried into the release rather than closed.** The owner reviewed these and
+explicitly declined a further development cycle for them:
+
+- the **native Windows toast was never observed**. Chrome's permission for the test origin was left
+  at `default` on purpose, because granting it would have changed the owner's own browser profile;
+  the dispatcher correctly constructed zero `Notification` objects, and exactly one truthful
+  envelope per admitted batch was measured instead. A dispatched envelope is not a toast;
+- the **native Browse… dialogs were not exercised** — every path was typed;
+- **subjective listening quality was not assessed**. Decoding proves well-formed audio, not that the
+  cuts land in sensible places;
+- **no manual owner playtest was performed**;
+- the **transient panel delivery-order residual remains**: a Cancel and the generator's terminal
+  frame are separate HTTP events whose delivery order the server does not control. The render panel
+  carries the same residual;
+- **Count Files may retain an earlier scan result after the input folder changes.** Presentation
+  only — it is a stale read-out, not a batch-execution defect, and the batch itself always discovers
+  against the folder it is actually given.
+
+### 2026-11-29 — R15-B Audio Cutter Folder Batch V1 (as written; see the release note above for what actually shipped)
 
 One **Start Folder Batch** press cuts a whole folder of recordings — supported audio files *and*
 audio-bearing video containers — with no per-file approval. Written on
 `feat/r15b-audio-cutter-folder-batch-v1` and published as a **draft** pull request.
 
-**What this is not:** it is not merged, not installed into the production checkout, and the operator
-has not used it. Nothing below claims otherwise.
+**Historical note.** This entry was written on the day the work was done, when it was true that the
+feature was *"not merged, not installed, and not owner-tested"*. Two of those three have since
+changed — it merged as `16241b68` and is installed — so the original status line has been corrected
+rather than left to be read as current. The third is still true in the strict sense: there was no
+attended owner playtest, and approval was evidence-based. The dated body below is unchanged.
 
 **Added**
 
