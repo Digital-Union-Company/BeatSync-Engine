@@ -29,16 +29,27 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import time
 
 import pytest
 
 from beatsync_fork import library_cache_records as a3
 from beatsync_fork import library_cache_report as a5
+from beatsync_fork import library_inventory as a1
 
 from test_library_inventory_panel import (  # noqa: E402  (harness reuse is the point)
+    BUTTON,
     HANDLER,
+    JOINED_FIGURES_FN,
+    JOINED_FN,
+    SUMMARY_FN,
+    WINDOW_FN,
     _SRC,
+    _code,
+    _f3_bodies,
+    _func,
+    _source as _panel_source,
     cfg,
     contract_module,  # noqa: F401  (imported so pytest collects it as a fixture here too)
     load_f3,
@@ -387,14 +398,20 @@ def test_m9_a_fully_covered_multi_window_inspection_is_a_LABELLED_FLOOR_not_a_to
 # GROUP N -- F3: a name cursor is not a filesystem snapshot
 # =============================================================================================
 
-def _drive(ns, media, cache, contract, between):
+def _drive(ns, media, cache, contract, between, inspect_sources=True):
     """Drive the inspection generator, running `between` at each window boundary.
 
     S4 turned the boundary into a `yield` rather than a callback, so a test that mutates the
     folder mid-inspection steps the generator itself. That is strictly closer to the shipped
     path than a callback was: this is the same iteration the handler performs.
+
+    `inspect_sources` is passed EXPLICITLY and defaults to the asserting value. Every group
+    below is about candidates, and S4/F5 made the source probe conditional on this flag -- it
+    used to happen whether or not it was asked for, which is the defect. Group P drives the
+    OFF path on purpose; these helpers drive the configuration their assertions describe.
     """
-    pending = ns["_f3_windowed_inspection_iter"](str(cache), _roots(ns, media), contract)
+    pending = ns["_f3_windowed_inspection_iter"](str(cache), _roots(ns, media), contract,
+                                                 inspect_sources)
     while True:
         try:
             next(pending)
@@ -413,8 +430,10 @@ def _roots(ns, media):
     return ns["_f3_media_inventory"](str(media))[1]
 
 
-def _inspect(ns, media, cache, contract):
-    return ns["_f3_windowed_inspection"](str(cache), _roots(ns, media), contract)
+def _inspect(ns, media, cache, contract, inspect_sources=True):
+    """The finished accumulation. See `_drive` for why `inspect_sources` is explicit."""
+    return ns["_f3_windowed_inspection"](str(cache), _roots(ns, media), contract,
+                                         inspect_sources)
 
 
 @pytest.fixture
@@ -712,19 +731,617 @@ def test_o11_the_percentage_disappears_when_its_denominator_stops_describing_the
     A folder that changes size under the inspection invalidates the denominator -- entries listed
     by the first window no longer describe the population being counted. The count is then shown
     on its own. There is deliberately no second denominator to fall back to.
+
+    [R14-B S4 / F6] The population is `entries_consumed`, and this fixture deliberately keeps it
+    DIFFERENT from `records_assessed`. The original fixture set both to 600, which is exactly why
+    the suite could not see that the line printed one of them and divided the other.
     """
     ns = load_f3(local_default="")
     stable = {"windows": 3, "records_assessed": 600, "candidate_count": 4, 'started': 0.0,
+              "sources_assessed": True,
               "entries_listed_first": 1000, "entries_listed_last": 1000,
-              "entries_examined": 600}
+              "entries_consumed": 750}
     drifted = dict(stable, entries_listed_last=1001)
-    over = dict(stable, entries_examined=1200)
+    over = dict(stable, entries_consumed=1200)
 
     assert "%" in ns["_f3_progress_line"](stable)
+    assert "75%" in ns["_f3_progress_line"](stable), (
+        "the percentage must be computed from the figure it prints: 750 of 1000 is 75%, and "
+        "600/1000 would be the records population divided by the entries population")
+    assert "750 of 1000" in ns["_f3_progress_line"](stable), (
+        "the numerator printed must be the numerator divided")
     assert "%" not in ns["_f3_progress_line"](drifted), (
         "a changed listing size must take the percentage away, not rescale it")
     assert "%" not in ns["_f3_progress_line"](over), (
-        "more examined than listed means the denominator is wrong; show neither a >100% figure "
+        "more consumed than listed means the denominator is wrong; show neither a >100% figure "
         "nor a clamped one")
     for acc in (stable, drifted, over):
-        assert "600" in ns["_f3_progress_line"](acc), "the count itself is always shown"
+        line = ns["_f3_progress_line"](acc)
+        assert "600" in line, "the record count itself is always shown"
+        assert str(acc["entries_consumed"]) in line, "and so is the entry count"
+
+
+# =============================================================================================
+# GROUP P -- the S4 FINAL ACCEPTANCE findings (F5-F8)
+#
+# S4's four findings were closed and its measurements stand. Integration-level review of the
+# committed candidate `b0c13e89` then found four more, each reproduced on that exact tree before
+# anything was changed (`evidence/s4-final/repro_s4_final_before.py`):
+#
+# * **F5** -- `_f3_windowed_inspection_iter` never took `inspect_sources`, so it probed source
+#   state and re-observed record identity on EVERY window regardless. Measured with records
+#   ticked and sources NOT ticked: 1 source-verdict pass, 1 identity pass, 1 real
+#   `list_directory` of the operator's library folder, 3 `probe_root` observations -- and a
+#   summary publishing `confirmed-missing candidate: 3 records (exact)`. The second default-off
+#   opt-in gated the display and nothing else.
+# * **F6** -- the progress line printed `records_assessed` as the numerator of a percentage
+#   computed from `entries_examined / entries_listed`: three populations in one sentence.
+#   Measured: `7 of 14 entries (93%)`. And `entries_examined` double-counted the boundary entry
+#   F1's commit-on-completion cursor correctly re-examines -- 17 for a 14-entry folder.
+# * **F7** -- `_f3_candidate_lines_joined` published `acc['candidate_count']`, a raw running sum,
+#   while the summary published `join_window_figures`, which withholds when any window withheld.
+#   Measured: summary `not assessed`, block `candidate records: 2`, on the same screen.
+# * **F8** -- the newest-inspection latch was process-global, so a press in one browser session
+#   superseded an unrelated session's running inspection; a superseded generator stops yielding,
+#   so that session's page was left on a progress frame that never resolved.
+# =============================================================================================
+
+
+class _Counted:
+    """Count calls the SHIPPED code makes to one name in its own namespace.
+
+    Replacing the namespace entry is what makes this decisive rather than circumstantial: the
+    loaded functions resolve each other through that dict, so this observes the real call the
+    real `_f3_windowed_inspection_iter` makes -- or does not make.
+    """
+
+    def __init__(self, ns, name):
+        self.ns, self.name, self.calls = ns, name, []
+        self._real = ns[name]
+
+    def __enter__(self):
+        def recorded(*a, **k):
+            self.calls.append((a, k))
+            return self._real(*a, **k)
+        self.ns[self.name] = recorded
+        return self
+
+    def __exit__(self, *exc):
+        self.ns[self.name] = self._real
+        return False
+
+
+class _CountedModule:
+    """Count calls to a real A1 entry point, so "no source probe" is not vacuous."""
+
+    def __init__(self, module, name):
+        self.module, self.name, self.calls = module, name, []
+        self._real = getattr(module, name)
+
+    def __enter__(self):
+        def recorded(*a, **k):
+            self.calls.append(str(a[0]) if a else "")
+            return self._real(*a, **k)
+        setattr(self.module, self.name, recorded)
+        return self
+
+    def __exit__(self, *exc):
+        setattr(self.module, self.name, self._real)
+        return False
+
+
+@pytest.fixture
+def optin(tmp_path):
+    """A library with media, and a cache whose records name present AND missing sources in it.
+
+    Rooted in its OWN subdirectory, because `test_p14` legitimately wants this fixture and
+    `splitable` in one test and both would otherwise claim `tmp_path / "Library"`.
+    """
+    base = tmp_path / "optin"
+    media = base / "Library"
+    cache = base / "input" / "video_analysis_cache"
+    media.mkdir(parents=True)
+    cache.mkdir(parents=True)
+    (media / "present.mp4").write_bytes(b"\0" * 4096)
+    for i in range(1, 3):
+        _write(cache, i, media / "present.mp4")
+    for i in range(3, 7):
+        _write(cache, i, media / f"gone_{i}.mp4")
+    return {"media": str(media), "cache": str(cache), "input": str(base / "input"),
+            "missing": 4}
+
+
+# ---------------------------------------------------------------- F5: the second opt-in gates WORK
+
+def test_p1_records_only_makes_no_source_probe_and_no_identity_reobservation(optin,
+                                                                            contract_module):
+    """F5, measured at the CALLS rather than at the rendered text.
+
+    The question is not whether the read-out mentions sources. It is whether the inspection
+    touched the operator's library folder and stat'ed their cache records to answer a question
+    they did not ask. Three counters, all of which must be empty.
+    """
+    ns = load_f3(local_default=optin["input"])
+    with _Counted(ns, "_f3_source_verdicts") as verdicts, \
+         _Counted(ns, "_f3_record_identities") as identities, \
+         _CountedModule(a1, "list_directory") as listings:
+        out = ns[HANDLER](optin["media"], True, False)
+
+    assert verdicts.calls == [], (
+        f"{len(verdicts.calls)} source-verdict pass(es) with source checking OFF")
+    assert identities.calls == [], (
+        f"{len(identities.calls)} record-identity re-observation(s) with source checking OFF")
+    assert listings.calls == [], (
+        f"a source probe listed {listings.calls} with source checking OFF")
+    assert ns["F3_SOURCES_OFF"] in out, "and the read-out must say the question was not put"
+
+
+def test_p2_the_four_checkbox_states_are_four_different_answers(optin, contract_module):
+    """The two independent default-off choices, stated as the matrix they are.
+
+    Neither selected -> media only. Records only -> a record inventory and NO source assessment.
+    Sources only -> subordinate, so no record pass and therefore no source pass either. Both ->
+    the full permitted preview. Only the last may reach a source probe.
+    """
+    expectations = [
+        (False, False, 0, False),
+        (True, False, 0, False),
+        (False, True, 0, False),
+        (True, True, 1, True),
+    ]
+    for records, sources, wanted_probes, wanted_candidates in expectations:
+        ns = load_f3(local_default=optin["input"])
+        with _Counted(ns, "_f3_source_verdicts") as verdicts, \
+             _Counted(ns, "_f3_record_identities") as identities:
+            out = ns[HANDLER](optin["media"], records, sources)
+        label = f"records={records} sources={sources}"
+        assert len(verdicts.calls) == wanted_probes, f"{label}: {len(verdicts.calls)} probes"
+        if not wanted_probes:
+            assert identities.calls == [], f"{label}: identity re-observed anyway"
+        found = f"{optin['missing']} records" in out
+        assert found == wanted_candidates, f"{label}: candidate figure present={found}"
+    # And the one state that is NOT a simple conjunction: sources alone is refused for a stated
+    # reason, not silently treated as off.
+    ns = load_f3(local_default=optin["input"])
+    assert ns["F3_SOURCES_NEEDS_RECORDS"] in ns[HANDLER](optin["media"], False, True)
+
+
+def test_p3_with_sources_off_the_candidate_axis_is_not_assessed_never_zero(optin,
+                                                                          contract_module):
+    """F5's product consequence. A zero would be an answer to a question nobody put."""
+    ns = load_f3(local_default=optin["input"])
+    out = ns[HANDLER](optin["media"], True, False)
+
+    summary = out[:out.index(ns["F3_SUMMARY_DETAIL_FOLLOWS"])]
+    candidate_lines = [ln for ln in summary.splitlines()
+                       if "confirmed-missing candidate" in ln or "candidate record bytes" in ln]
+    assert candidate_lines, "the summary must still carry the axis, labelled"
+    for line in candidate_lines:
+        assert "not assessed" in line, line
+        assert ": 0 " not in line, f"a fabricated zero reached the summary: {line!r}"
+    assert ns["F3_SUMMARY_CAVEAT_NOT_ASSESSED"] in out
+    assert ns["F3_SUMMARY_PATHS_NOT_ASSESSED"] in out, (
+        "the distinct-candidate-paths count is a count OF candidates, so it is not assessed "
+        "either -- printing 0 there is the same fabrication one line down")
+
+
+def test_p4_the_f5_gate_control_fires(optin, contract_module):
+    """Negative control. With the gate forced open, test_p1's counters must go non-zero.
+
+    Without this, `test_p1` would pass just as happily against an implementation that never
+    probed at all, and would prove nothing about the gate.
+    """
+    def force_open(name, node):
+        if name != WINDOW_FN:
+            return node
+        clone = ast.parse(ast.unparse(node)).body[0]
+        branch = next(s for s in ast.walk(clone)
+                      if isinstance(s, ast.If) and "assess_sources" in ast.unparse(s.test))
+        branch.test = ast.Constant(True)
+        mutated = ast.fix_missing_locations(clone)
+        assert ast.unparse(mutated) != ast.unparse(node), "the control changed nothing"
+        return mutated
+
+    ns = load_f3(local_default=optin["input"], mutations=(force_open,))
+    with _Counted(ns, "_f3_source_verdicts") as verdicts:
+        ns[HANDLER](optin["media"], True, False)
+
+    assert verdicts.calls, "the planted defect was not observed, so test_p1 proves nothing"
+
+
+# ------------------------------------------------- F6: one population, counted once, divided once
+
+def test_p5_entries_consumed_is_exact_across_windows_and_examined_is_not(tmp_path):
+    """F6's arithmetic half, measured against A3 directly at three different ceilings.
+
+    `entries_examined` cannot be summed over a continuation and `entries_consumed` can. This is
+    asserted in BOTH directions deliberately: that consumed is exact, and that examined is not --
+    because if examined were also exact the choice between them would be arbitrary and a later
+    edit could swap them back without any test noticing.
+    """
+    folder = tmp_path / "cache"
+    folder.mkdir()
+    for i in range(1, 13):
+        _write(folder, i, tmp_path / f"clip_{i}.mp4", pad=200)
+    for i in range(5):
+        (folder / f"noise_{i}.txt").write_text("x")
+    (folder / "subdir").mkdir()
+    on_disk = len(os.listdir(folder))
+    one = os.path.getsize(folder / _name(1))
+
+    for label, kw in (("records", dict(max_records=2)),
+                      ("entries", dict(max_entries=3)),
+                      ("bytes", dict(max_total_bytes=one * 2 + 10))):
+        cursor, examined, consumed, windows = "", 0, 0, 0
+        while windows < 400:
+            inv = a3.read_records(str(folder), resume_after=cursor, **JSON, **kw)
+            windows += 1
+            examined += int(inv.entries_examined or 0)
+            consumed += int(inv.entries_consumed or 0)
+            nxt = str(inv.last_examined or "")
+            if not nxt or nxt == cursor:
+                break
+            cursor = nxt
+        assert windows > 1, f"{label}: the ceiling did not split the folder"
+        assert consumed == on_disk, (
+            f"{label}: consumed {consumed} of {on_disk} entries -- a prefix count must be exact")
+        assert examined >= consumed, f"{label}: examined {examined} < consumed {consumed}"
+
+    # And the direction that justifies the choice: a record ceiling DOES re-examine its boundary.
+    cursor, examined, consumed = "", 0, 0
+    while True:
+        inv = a3.read_records(str(folder), resume_after=cursor, max_records=2, **JSON)
+        examined += int(inv.entries_examined or 0)
+        consumed += int(inv.entries_consumed or 0)
+        nxt = str(inv.last_examined or "")
+        if not nxt or nxt == cursor:
+            break
+        cursor = nxt
+    assert examined > consumed, (
+        "a record ceiling must re-examine the entry it interrupted; if it did not, the two "
+        "counters would be interchangeable and this correction would be pointless")
+
+
+def test_p6_every_progress_frame_divides_the_number_it_prints(splitable, tmp_path,
+                                                              contract_module):
+    """F6's display half, checked arithmetically on the real frames rather than by eye.
+
+    The shipped defect was visible in a single frame -- `7 of 14 entries (93%)` -- and no test
+    saw it, because `test_o11`'s fixture set `records_assessed` and `entries_examined` to the
+    same value and the two populations coincided.
+    """
+    media, cache = splitable["media"], splitable["cache"]
+    ns = load_f3(local_default=str(tmp_path / "input"))
+    frames = [f for f in ns[HANDLER + "_stream"](str(media), True, True)
+              if f.startswith("Inspecting... window")]
+
+    assert len(frames) > 1, "no multi-window progress to check"
+    checked = 0
+    for frame in frames:
+        found = re.search(r"(\d+) of (\d+) folder entries \((\d+)%\)", frame)
+        if not found:
+            continue
+        checked += 1
+        num, den, pct = (int(found.group(1)), int(found.group(2)), int(found.group(3)))
+        assert round(100.0 * num / den) == pct, (
+            f"the fraction and its percentage describe different populations: {frame!r}")
+    assert checked, "no frame carried a percentage, so nothing was checked"
+    last = frames[-1]
+    assert "100%" in last, (
+        f"a fully covered folder must finish at 100%, not drop its percentage: {last!r}")
+
+
+def test_p7_the_candidate_clause_is_omitted_rather_than_zeroed_when_sources_off(
+        optin, contract_module):
+    """`0 candidate(s) so far` is a measured-looking zero for an unasked question."""
+    ns = load_f3(local_default=optin["input"])
+    off = [f for f in ns[HANDLER + "_stream"](optin["media"], True, False)
+           if f.startswith("Inspecting... window")]
+    on = [f for f in ns[HANDLER + "_stream"](optin["media"], True, True)
+          if f.startswith("Inspecting... window")]
+
+    assert off, "records-only must still show progress"
+    for frame in off:
+        assert "candidate" not in frame, f"a candidate count with sources off: {frame!r}"
+    assert any("candidate" in f for f in on), (
+        "negative control: with sources ON the clause must be present")
+
+
+def test_p8_enumeration_completeness_and_figure_exactness_are_two_sentences(splitable, tmp_path,
+                                                                           contract_module):
+    """F6's labelling half. A bounded inspection that covered the whole folder is COMPLETE.
+
+    S4 derived the status from the candidate figure's exactness, so a multi-window join -- which
+    is a floor by construction -- was reported as though its ENUMERATION had stopped early. The
+    three states are now distinct, and the first word is the enumeration's.
+    """
+    media, cache = splitable["media"], splitable["cache"]
+    ns = load_f3(local_default=str(tmp_path / "input"))
+    acc = _inspect(ns, media, cache, contract_module)
+    lines = "\n".join(ns["_f3_summary_lines"](acc, str(media), str(cache), 1, 4096))
+
+    assert acc["windows"] > 1 and not acc["exact"], "this fixture must span windows and be a floor"
+    assert not acc["stopped"], "and it must have reached the end of the listing"
+    assert "INCOMPLETE" not in lines, (
+        "a pass that walked the folder to its end must not be labelled as having stopped early")
+    assert ns["F3_SUMMARY_CAVEAT_FLOOR"] in lines, (
+        "and the floor must still be stated, in its own clause")
+    assert a5.LOWER_BOUND in lines, "the figure itself still carries its exactness"
+
+
+def test_p9_any_multi_window_join_is_a_floor(splitable, tmp_path, contract_module):
+    """The conservative answer to a same-cardinality listing change.
+
+    A name cursor over a re-listed folder cannot detect a change that keeps the entry count the
+    same, and this panel deliberately builds no filesystem snapshot to detect one. It does not
+    need to: a window only continues BECAUSE it hit a ceiling, and a ceiling already demotes the
+    join. So every multi-window result is a floor whatever happened between the windows, and the
+    undetectable case is covered by the label rather than by a detector.
+    """
+    media, cache = splitable["media"], splitable["cache"]
+    ns = load_f3(local_default=str(tmp_path / "input"))
+    acc = _inspect(ns, media, cache, contract_module)
+    joined, _bytes, _state = ns["_f3_joined_figures"](acc, str(cache))
+
+    assert acc["windows"] > 1
+    assert joined.exactness == a5.LOWER_BOUND, (
+        "a join across windows is never publishable as a whole-folder total")
+
+
+# ------------------------------------------ F7: the summary and the candidate block are ONE figure
+
+@pytest.fixture
+def mixed_windows(tmp_path):
+    """Two windows: the first holds in-scope records, the second only out-of-scope ones.
+
+    An ordinary state of a large cache, not a contrived one -- and it makes the second window
+    withhold its own candidate figure, which is what the join must then do too.
+    """
+    media = tmp_path / "Library"
+    outside = tmp_path / "Elsewhere"
+    cache = tmp_path / "input" / "video_analysis_cache"
+    for folder in (media, outside, cache):
+        folder.mkdir(parents=True, exist_ok=True)
+    (media / "present.mp4").write_bytes(b"\0" * 1024)
+    _write(cache, 1, media / "gone_a.mp4")
+    _write(cache, 2, media / "gone_b.mp4")
+    _write(cache, 3, outside / "other_a.mp4")
+    _write(cache, 4, outside / "other_b.mp4")
+    return {"media": media, "cache": cache, "input": tmp_path / "input"}
+
+
+def _two_windows(ns, fixture, contract):
+    ns["F3_WINDOW_RECORDS"] = 2
+    ns["F3_WINDOW_ENTRIES"] = 2
+    return _inspect(ns, fixture["media"], fixture["cache"], contract)
+
+
+def test_p10_a_withheld_join_withholds_the_block_below_it_too(mixed_windows, contract_module):
+    """F7, reproduced and closed. The two blocks must not describe one inspection differently."""
+    ns = load_f3(local_default=str(mixed_windows["input"]))
+    acc = _two_windows(ns, mixed_windows, contract_module)
+    joined, _bytes, _state = ns["_f3_joined_figures"](acc, str(mixed_windows["cache"]))
+    block = ns["_f3_candidate_lines_joined"](acc, str(mixed_windows["cache"]))
+
+    assert acc["windows"] == 2, acc["windows"]
+    assert not joined.available, "this fixture must make the join withhold"
+    assert int(acc["candidate_count"] or 0) > 0, (
+        "and the running integer must be non-zero, or the contradiction cannot arise")
+    text = "\n".join(block)
+    assert "candidate records:" not in text, (
+        "a whole-inspection candidate total was published under a withheld summary figure")
+    assert ns["F3_CANDIDATE_JOIN_WITHHELD"].split("{")[0] in text
+    assert ns["F3_CANDIDATE_JOIN_WITHHELD_NAMES"] in text, (
+        "the names must be withheld with the figure -- listed, they read as a confirmed set")
+    assert "gone_a.mp4" not in text and "gone_b.mp4" not in text
+
+
+def test_p11_both_renderers_read_the_same_figure_object(mixed_windows, contract_module):
+    """Structural: ONE producer, memoised, so a third derivation cannot appear.
+
+    The behavioural test above can only catch a disagreement a fixture happens to expose. This
+    catches the shape: both call sites resolve `_f3_joined_figures`, and it returns the same
+    objects every time it is asked.
+    """
+    ns = load_f3(local_default=str(mixed_windows["input"]))
+    acc = _two_windows(ns, mixed_windows, contract_module)
+    first = ns["_f3_joined_figures"](acc, str(mixed_windows["cache"]))
+    second = ns["_f3_joined_figures"](acc, str(mixed_windows["cache"]))
+
+    assert first[0] is second[0] and first[1] is second[1], "memoised, or it is two answers"
+    producers = [f for f in (SUMMARY_FN, JOINED_FN, JOINED_FIGURES_FN)
+                 if "join_window_figures" in _code(_func(f))]
+    assert producers == [JOINED_FIGURES_FN], (
+        f"join_window_figures is called from {producers}; exactly one function may own it")
+
+
+def test_p12_a_candidate_whose_authority_is_lost_is_withdrawn_not_restated(splitable, tmp_path,
+                                                                          contract_module):
+    """F7's stale-authority half: the cache folder stops being demonstrably the same folder.
+
+    Names gathered before that are historical observations. Presented under the candidate heading
+    afterwards they read as the current confirmed set, which is the reading this closes.
+    """
+    media, cache = splitable["media"], splitable["cache"]
+    ns = load_f3(local_default=str(tmp_path / "input"))
+    real = ns["_f3_folder_identity"]
+    state = {"n": 0}
+    ns["_f3_folder_identity"] = lambda p: (
+        real(p) if state.__setitem__("n", state["n"] + 1) or state["n"] <= 1
+        else (real(p)[0], real(p)[1] + 1, real(p)[2]))
+
+    acc = _inspect(ns, media, cache, contract_module)
+    text = "\n".join(ns["_f3_candidate_lines_joined"](acc, str(cache)))
+
+    assert not acc["folder_identity_stable"], "the fixture must lose folder identity"
+    assert "source confirmed missing:" not in text, (
+        "a candidate was still named after its folder stopped being the same folder")
+    assert (ns["F3_CANDIDATE_AUTHORITY_LOST"] in text
+            or ns["F3_CANDIDATE_JOIN_WITHHELD_NAMES"] in text)
+
+
+def test_p13_a_source_root_lost_after_a_good_window_leaves_no_confirmed_deletion(
+        splitable, tmp_path, contract_module):
+    """The other way authority is lost: the LIBRARY root goes away mid-inspection.
+
+    A1's `retract_subtree` already takes such findings back -- this states the product
+    consequence, so a refactor that stopped calling it would be caught here and not only in A1's
+    own suite.
+    """
+    media, cache = splitable["media"], splitable["cache"]
+    ns = load_f3(local_default=str(tmp_path / "input"))
+    state = {"n": 0}
+
+    def lose_root(_acc):
+        state["n"] += 1
+        if state["n"] == 1 and media.exists():
+            media.rename(media.parent / "Library-moved-away")
+
+    acc = _drive(ns, media, cache, contract_module, lose_root)
+    joined, _bytes, _axis = ns["_f3_joined_figures"](acc, str(cache))
+    text = "\n".join(ns["_f3_candidate_lines_joined"](acc, str(cache)))
+
+    assert acc["windows"] > 1
+    assert joined.exactness != a5.EXACT, "a lost root cannot yield an exact candidate total"
+    if "candidate records:" in text:
+        assert ns["F3_CANDIDATE_LOWER_BOUND"] in text, (
+            "whatever survives must be labelled a floor, never a total")
+
+
+def test_p14_the_detailed_report_says_whose_observation_it_is(splitable, optin, tmp_path,
+                                                              contract_module):
+    """F7's labelling half, in both directions -- multi-window AND single-window."""
+    ns = load_f3(local_default=str(tmp_path / "input"))
+    many = ns[HANDLER](str(splitable["media"]), True, True)
+    assert ns["F3_DETAIL_LAST_WINDOW"] in many, (
+        "a multi-window report must say the detailed block is the LAST window's")
+    assert ns["F3_DETAIL_WHOLE_FOLDER"] not in many
+
+    one = load_f3(local_default=optin["input"])[HANDLER](optin["media"], True, True)
+    assert ns["F3_DETAIL_WHOLE_FOLDER"] in one, (
+        "and a single-window report must say the block IS the whole folder")
+    assert ns["F3_DETAIL_LAST_WINDOW"] not in one
+
+
+def test_p15_a_candidate_whose_identity_moved_is_set_aside_not_counted(mixed_windows,
+                                                                      contract_module):
+    """A previously observed candidate is replaced on disk, so its stat identity moves.
+
+    Stated here because the windowed path re-observes identity per WINDOW: a record measured in
+    one window and replaced before the report is rendered must not be admitted on a stale stat.
+    `observe_identity` moves on `os.replace` (40/40 measured in A3), and A5 sets such a record
+    aside rather than admitting it.
+    """
+    ns = load_f3(local_default=str(mixed_windows["input"]))
+    cache = mixed_windows["cache"]
+    first = cache / _name(1)
+    real = ns["_f3_record_identities"]
+
+    def moved(local_cache, records):
+        observed = real(local_cache, records)
+        return {k: ((v[0] + 1, v[1], v[2]) if isinstance(v, tuple) and len(v) == 3 else v)
+                for k, v in observed.items()}
+
+    ns["_f3_record_identities"] = moved
+    acc = _two_windows(ns, mixed_windows, contract_module)
+
+    assert first.exists(), "read-only: the fixture record must still be there"
+    assert int(acc["candidate_count"] or 0) == 0, (
+        "a record whose stat identity moved since it was measured must not be a candidate")
+    assert acc["skipped_count"] >= 1, "and it must be reported as set aside, not silently dropped"
+
+
+# ------------------------------------------------------- F8: the latch is per session, not global
+
+def test_p16_a_press_in_one_session_does_not_strand_another_sessions_result(optin,
+                                                                           contract_module):
+    """F8, reproduced and closed.
+
+    S4's latch was one process-global integer, so session B's press made session A's running
+    inspection non-current. A superseded inspection correctly stops publishing -- which, across
+    two sessions, means A's page keeps the last progress frame it received and the real answer is
+    thrown away. Nothing overwrote anything; A simply never got its result.
+    """
+    ns = load_f3(local_default=optin["input"])
+    a_token = ns["_f3_begin_inspection"]("session-A")
+    b_token = ns["_f3_begin_inspection"]("session-B")
+
+    assert ns["_f3_is_current"](a_token, "session-A"), (
+        "session B's press must not supersede session A -- they are two different boxes")
+    assert ns["_f3_is_current"](b_token, "session-B")
+
+    produced = list(ns["_f3_inventory_stream"](
+        optin["media"], True, optin["cache"], True,
+        lambda: ns["_f3_is_current"](a_token, "session-A")))
+    assert len(produced) > 1 and "Analysis cache report" in produced[-1], (
+        "session A's result was stranded by an unrelated session's press")
+
+
+def test_p17_within_one_session_the_newest_press_still_wins(optin, contract_module):
+    """The property F8 must not break. Same box, so the older answer must still be suppressed."""
+    ns = load_f3(local_default=optin["input"])
+    older = ns["_f3_begin_inspection"]("session-A")
+    newer = ns["_f3_begin_inspection"]("session-A")
+
+    assert not ns["_f3_is_current"](older, "session-A")
+    assert ns["_f3_is_current"](newer, "session-A")
+    produced = list(ns["_f3_inventory_stream"](
+        optin["media"], True, optin["cache"], True,
+        lambda: ns["_f3_is_current"](older, "session-A")))
+    assert produced == [ns["F3_PROGRESS_START"]], (
+        "a superseded inspection in the SAME session must still publish nothing")
+
+
+def test_p18_the_handler_reads_session_identity_from_the_injected_request(optin,
+                                                                         contract_module):
+    """The handler must key the latch on the request, and must still work without one."""
+    ns = load_f3(local_default=optin["input"])
+
+    class _Req:
+        def __init__(self, value):
+            self.session_hash = value
+
+    assert ns["_f3_session_key"](_Req("abc")) == "abc"
+    assert ns["_f3_session_key"](None) == ns["F3_NO_SESSION"]
+    assert ns["_f3_session_key"](_Req("")) == ns["F3_NO_SESSION"], (
+        "an empty hash must fall into the NAMED bucket, not become a unique key")
+
+    out = ns[HANDLER](optin["media"], True, True)
+    assert "Analysis cache report" in out, "a scripted call with no request must still work"
+
+    body = _code(_func(HANDLER))
+    assert "_f3_session_key(request)" in body, (
+        "the handler must derive the session from the injected request")
+    assert "_f3_begin_inspection(session)" in body
+
+
+def test_p19_the_session_map_is_bounded(optin):
+    """An unbounded map keyed on a client-supplied hash is a slow leak."""
+    ns = load_f3(local_default=optin["input"])
+    limit = ns["F3_INSPECTION_SESSIONS_TRACKED"]
+    for i in range(limit * 3):
+        ns["_f3_begin_inspection"](f"session-{i}")
+
+    assert len(ns["_f3_latest_by_session"]) <= limit, len(ns["_f3_latest_by_session"])
+    newest = ns["_f3_begin_inspection"]("session-newest")
+    assert ns["_f3_is_current"](newest, "session-newest"), (
+        "the newest session must survive eviction -- it is the one with an answer to protect")
+
+
+def test_p20_no_widget_no_state_and_no_thread_was_added_for_any_of_this():
+    """F5-F8 add no widget, no state object, no thread and no coordinator.
+
+    `test_i4` already bans these from the F-3 bodies; this states it as the claim these four
+    corrections specifically make, because the obvious way to scope a latch per session would
+    have been a `gr.State` and the obvious way to carry progress would have been a thread.
+    """
+    code = _f3_bodies()
+    for forbidden in ("gr.State", "threading", "Thread", "queue.Queue", "ScanCoordinator"):
+        assert forbidden not in code, forbidden
+    text = _panel_source()
+    block = text[text.index(f"{BUTTON}.click("):]
+    block = block[:block.index(")\n") + 2]
+    assert "gr.State" not in block
+    assert "request" not in block, (
+        "gr.Request is INJECTED by annotation; naming it in `inputs` would make Gradio pass a "
+        "widget value positionally into it")

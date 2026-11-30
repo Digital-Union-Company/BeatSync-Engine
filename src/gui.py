@@ -13793,6 +13793,46 @@ F3_CANDIDATE_FAILED = (
     'NOT SHOWN - the candidate preview could not be rendered. The figures below are unaffected, '
     'because they are not derived from this display: ')
 
+# --- R14-B S4 / F7: the joined candidate block and the summary are ONE figure ------------------
+#
+# S4 had two. `_f3_summary_lines` published `join_window_figures`, which WITHHOLDS when any
+# contributing window withheld its own figure; `_f3_candidate_lines_joined` published
+# `acc['candidate_count']`, a raw running sum that knows nothing about withholding. Measured on a
+# two-window fixture whose second window held only out-of-scope records -- an ordinary state of a
+# large cache -- the summary correctly said the candidate figure was not assessed while the block
+# below it published `candidate records: 2` as a whole-inspection total. Both blocks now read the
+# SAME A5 `Figure`, computed once, so there is nothing left that could disagree.
+#: The byte axis can be withheld independently of the count axis, so the intro line must be able
+#: to say so rather than print a `0` beside a real candidate count.
+F3_CANDIDATE_BYTES_WITHHELD = 'not assessed'
+F3_CANDIDATE_JOIN_WITHHELD = (
+    'NO whole-inspection candidate figure: at least one window could not have its source state '
+    'resolved, so no total and no floor is published for the inspection as a whole. The reason '
+    'A5 gives is: ')
+#: And when the figure is withheld, the NAMES are withheld with it. A name observed in a window
+#: that did report is still an observation about that window only -- presenting it under a heading
+#: the summary has just declined to total would be exactly the stale-authority reading F7 forbids.
+F3_CANDIDATE_JOIN_WITHHELD_NAMES = (
+    'The individual observations are not listed either: with the inspection total unresolved they '
+    'would read as a confirmed set, and they are not one.')
+#: [FORK] Digital-Union (R14-B S4 / F7): the authority behind every candidate NAME is the cache
+#: folder the cursor walked. If that folder changed identity mid-inspection the cursor lost its
+#: meaning, so the names gathered before it are historical observations and must not be presented
+#: as the current confirmed set -- the figure is already demoted, and the list is withdrawn.
+F3_CANDIDATE_AUTHORITY_LOST = (
+    'The candidate names are WITHDRAWN: the cache folder did not keep its identity for the whole '
+    'inspection, so names observed earlier describe a folder that is no longer demonstrably the '
+    'one being reported. They were observations, never a confirmed current set.')
+#: The detailed A5 report below the summary describes the LAST window, not the inspection. On any
+#: folder small enough for one window those are the same thing; on a larger one they are not, and
+#: S4 printed the block with no label at all.
+F3_DETAIL_LAST_WINDOW = (
+    'The block below describes the LAST WINDOW of this inspection only, not the whole folder. The '
+    'whole-inspection figures are in the summary at the top. (On a folder small enough for a '
+    'single window these are the same observation.)')
+F3_DETAIL_WHOLE_FOLDER = (
+    'This inspection took a single window, so the block below describes the whole folder.')
+
 # --- R14-B S4: why a windowed inspection stopped, and what that does to its totals ------------
 F3_WINDOW_STOP_TIME = (
     'stopped on the {0:.0f}-second inspection ceiling'.format(180.0))
@@ -13831,21 +13871,84 @@ F3_WINDOW_DISTINCT_BOUNDED = (
 # carrying it printed "status: status: INCOMPLETE ..." -- caught by `test_d5`.
 F3_SUMMARY_STATUS_COMPLETE = 'COMPLETE for this inspection'
 F3_SUMMARY_STATUS_PARTIAL = 'INCOMPLETE - {why}'
+#: [FORK] Digital-Union (R14-B S4 / F6): the THIRD state, and the reason there are three.
+#:
+#: S4 had two, and derived them from the candidate figure's exactness: anything other than an
+#: exact joined figure printed `INCOMPLETE`. That conflated two unrelated facts. An inspection
+#: that walked the folder to the very end and merely could not resolve every observation -- a
+#: multi-window join is a floor by construction, and a records-only pass has no source axis at
+#: all -- was labelled as though its ENUMERATION had stopped early, which is a different and
+#: worse claim. Enumeration completeness and figure exactness are now two separate sentences.
+F3_SUMMARY_STATUS_ENUMERATED = (
+    'COMPLETE - the folder was enumerated to the end; {caveat}')
+F3_SUMMARY_CAVEAT_FLOOR = (
+    'the candidate figures below remain a LOWER BOUND, because not every observation across the '
+    'windows was resolved')
+F3_SUMMARY_CAVEAT_NOT_ASSESSED = (
+    'source state was NOT ASSESSED, so there is no candidate figure at all - not a zero')
+F3_SUMMARY_CAVEAT_UNRESOLVED = (
+    'no whole-inspection candidate figure could be established, because at least one window could '
+    'not have its source state resolved; A5 states the reason beside the figure below')
+
+# --- R14-B S4 / F5+F7: the FOUR states the candidate axis can be in, and why four --------------
+#
+# S4 had two -- a figure, or the absence of one -- and rendered the absence identically in every
+# case. Three different absences were therefore reported in the same words, and one of them was a
+# fabricated zero. They are genuinely different findings:
+#
+# * NOT REQUESTED -- the operator did not tick source checking, so nothing looked. Not a zero.
+# * NONE OBSERVED -- the folder WAS enumerated to the end and held no record to assess (an empty
+#   cache is the one empty answer that is a total). "No candidate" is the correct, complete
+#   answer here, and labelling it "unresolved" would understate a finished observation.
+# * UNRESOLVED -- records were read and source checking WAS on, but at least one window could not
+#   have its state resolved, so A5 withholds the join. Neither a total nor a floor.
+# * AVAILABLE -- A5 produced a joined figure, exact or floor, and it is published.
+#
+# Classified in ONE place (`_f3_joined_figures`) and read by both renderers, so the summary's
+# status line and the candidate block cannot describe the same inspection differently.
+F3_AXIS_AVAILABLE = 'available'
+F3_AXIS_NOT_REQUESTED = 'not_requested'
+F3_AXIS_NONE_OBSERVED = 'none_observed'
+F3_AXIS_UNRESOLVED = 'unresolved'
 F3_SUMMARY_MEDIA = '{files} files; logical size: {bytes}'
 F3_SUMMARY_MEDIA_UNKNOWN = 'not established for this folder'
+#: [FORK] Digital-Union (R14-B S4 / F5): with source checking off there are no candidates, so
+#: there are no distinct candidate paths either. Printing `0` there would be the fabricated zero
+#: `test_g1`/`test_g3` exist to catch -- the question was not put, which is not an answer of none.
+F3_SUMMARY_PATHS_NOT_ASSESSED = (
+    'not assessed - source checking was not enabled, so no record is a candidate')
 F3_SUMMARY_DETAIL_FOLLOWS = (
     'The full technical report follows below; the numbers above are the whole result.')
 
 # --- R14-B S4 / F4: progress while a long inspection runs -------------------------------------
+#
+# [FORK] Digital-Union (R14-B S4 / F6) rewrote both templates, because S4's put three different
+# populations in one sentence and read as though they were one:
+#
+#   'Inspecting... window 4: 7 of 14 entries (93%), 4 candidate(s), 0s elapsed.'
+#
+# measured on a 14-entry folder. `7` is `records_assessed` (cache RECORDS), `14` is
+# `entries_listed` (folder ENTRIES), and `93%` is neither -- it is `entries_examined / listed`,
+# where `entries_examined` had summed to 17 across five windows because F1's commit-on-completion
+# cursor correctly re-examines the entry a ceiling interrupted. So the number, its denominator and
+# its percentage disagreed with each other by nearly 2x on the same line.
+#
+# Now: the fraction and the percentage are BOTH folder entries, both from `entries_consumed`
+# (A3's prefix count, which cannot double-count a boundary entry), and the record and candidate
+# figures are separate clauses carrying their own units. Nothing is divided by a population it
+# does not describe.
 F3_PROGRESS_START = 'Inspecting... reading the library folder.'
 F3_PROGRESS_WINDOW = (
-    'Inspecting... window {windows}: {assessed} records assessed, {candidates} candidate(s) so '
-    'far, {seconds:.0f}s elapsed.')
+    'Inspecting... window {windows}: {consumed} folder entries inspected; {assessed} cache '
+    'records assessed{candidates}; {seconds:.0f}s elapsed.')
 #: Shown only when a denominator was established for the SAME population being counted. Without
 #: one no percentage is printed at all -- a percentage of an unknown total is a fabrication.
 F3_PROGRESS_PERCENT = (
-    'Inspecting... window {windows}: {assessed} of {listed} entries ({percent:.0f}%), '
-    '{candidates} candidate(s), {seconds:.0f}s elapsed.')
+    'Inspecting... window {windows}: {consumed} of {listed} folder entries ({percent:.0f}%); '
+    '{assessed} cache records assessed{candidates}; {seconds:.0f}s elapsed.')
+#: The candidate clause, appended to either template above -- and OMITTED entirely when source
+#: checking is off, rather than printed as `0 candidate(s)`.
+F3_PROGRESS_CANDIDATES = '; {candidates} candidate(s) so far'
 # There is deliberately NO "superseded" message. A superseded inspection must not write to the
 # panel at all -- saying so there would be the very overwrite the latch exists to prevent -- so
 # it publishes nothing and the newer inspection's own progress is what the operator sees.
@@ -14346,24 +14449,122 @@ def _f3_candidate_lines(buckets):
 #: still running must not publish over it. One integer behind one lock -- the same shape as
 #: `_active_render_slot`, deliberately NOT a second coordinator: it holds no object, cancels
 #: nothing, and the only question it answers is "am I still the newest?".
+#:
+#: [FORK] Digital-Union (R14-B S4 / F8): the newest inspection in WHICH SESSION. S4 held one
+#: process-global `_f3_latest_inspection`, and the latch's whole justification is that an older
+#: inspection must not land its answer in the box a newer one is writing. **Two browser sessions
+#: are two different boxes**, so there is no box to overwrite -- and the global token made one
+#: session's press supersede the other's, after which the superseded generator stopped yielding
+#: and its page was left showing a progress frame that never resolved. Measured below in
+#: `test_p12`: session A's result was silently stranded by a press in session B.
+#:
+#: So the latch is keyed on `gr.Request.session_hash` -- the identity this file already uses for
+#: `_verify_session_key` and the notification drain -- and remains the same one-integer,
+#: one-lock mechanism per key. Still no object, no thread, no handle, no cancellation: a session
+#: identity is read, no session STATE is stored.
 _f3_inspection_lock = threading.Lock()
 _f3_inspection_seq = 0
-_f3_latest_inspection = 0
+#: ``{session key: newest token claimed by that session}``. Bounded, because an unbounded map
+#: keyed on a client-supplied hash is a slow leak; eviction order is insertion order and the
+#: ceiling is far above any plausible number of concurrently open pages for a local single-user
+#: app. See `_f3_is_current` for why eviction is deliberately fail-OPEN.
+_f3_latest_by_session: dict = {}
+F3_INSPECTION_SESSIONS_TRACKED = 64
+
+#: The bucket a request with no usable `session_hash` falls into -- a scripted API call, or a
+#: transport that did not carry one. One NAMED bucket rather than a unique key, for the same
+#: reason `_verify_session_key` uses one: a unique fallback key could never match the press it
+#: belongs to, so the latch would never suppress anything on that path.
+F3_NO_SESSION = '__no_session__'
 
 
-def _f3_begin_inspection():
-    """Claim the next inspection id. The caller is the newest inspection from this moment."""
-    global _f3_inspection_seq, _f3_latest_inspection
+def _f3_session_key(request) -> str:
+    """The session this inspection belongs to, or the shared fallback bucket."""
+    session = getattr(request, 'session_hash', None) if request is not None else None
+    return str(session) if session else F3_NO_SESSION
+
+
+def _f3_begin_inspection(session=F3_NO_SESSION):
+    """Claim the next inspection id. The caller is the newest inspection IN ITS OWN SESSION.
+
+    The token itself stays process-wide and monotonic, so two tokens are never equal across
+    sessions; what is per-session is which token is the newest.
+    """
+    global _f3_inspection_seq
     with _f3_inspection_lock:
         _f3_inspection_seq += 1
-        _f3_latest_inspection = _f3_inspection_seq
+        key = str(session or F3_NO_SESSION)
+        _f3_latest_by_session[key] = _f3_inspection_seq
+        while len(_f3_latest_by_session) > F3_INSPECTION_SESSIONS_TRACKED:
+            for oldest in _f3_latest_by_session:
+                del _f3_latest_by_session[oldest]
+                break
         return _f3_inspection_seq
 
 
-def _f3_is_current(token) -> bool:
-    """Is this still the newest inspection? Read under the lock, never cached by the caller."""
+def _f3_is_current(token, session=F3_NO_SESSION) -> bool:
+    """Is this still the newest inspection in its own session? Read under the lock, never cached.
+
+    An **absent** session reports current. That direction is deliberate: the only thing this latch
+    exists to prevent is an older answer overwriting a newer one in the same box, and a session
+    the map has forgotten has no newer answer on record to protect. Failing closed there would
+    reintroduce F8's defect -- a result silently withheld from an operator who is still waiting
+    for it -- in exchange for nothing.
+    """
     with _f3_inspection_lock:
-        return token == _f3_latest_inspection
+        newest = _f3_latest_by_session.get(str(session or F3_NO_SESSION))
+        return True if newest is None else token == newest
+
+
+def _f3_joined_figures(acc, cache):
+    """[FORK] Digital-Union (R14-B S4 / F7): the ONE pair of joined figures, memoised on `acc`.
+
+    Returns ``(count, bytes, state)`` -- two A5 :class:`Figure` objects and one of the four
+    ``F3_AXIS_*`` classifications. A5 still authors both numbers: this calls
+    `join_window_figures` and computes nothing itself. What it adds is *singularity*. The summary
+    and the candidate block were each deriving a whole-inspection candidate total by their own
+    route, and the two routes answered differently; worse, each classified the ABSENCE of a
+    figure in its own words, so "nobody looked" and "one window could not be resolved" and "the
+    folder was empty" were reported identically. One producer, read by both.
+
+    The result is cached on the accumulation, so a second call cannot derive a third answer. It is
+    keyed on nothing: one accumulation describes one inspection, and `cache` is that inspection's
+    own folder.
+    """
+    from beatsync_fork import library_cache_report as fork_cache_report
+
+    held = acc.get('joined_figures')
+    if held is not None:
+        return held
+    exhausted = not bool(acc.get('stopped'))
+    common = dict(subject=cache,
+                  listing_stable=bool(acc.get('listing_stable')),
+                  folder_stable=bool(acc.get('folder_identity_stable')),
+                  exhausted=exhausted,
+                  extra_limitations=tuple(acc.get('limitations') or ()))
+    count = fork_cache_report.join_window_figures(acc.get('count_figures') or (), **common)
+    byte_figure = fork_cache_report.join_window_figures(acc.get('bytes_figures') or (), **common)
+    if count.available:
+        state = F3_AXIS_AVAILABLE
+    elif not acc.get('sources_assessed'):
+        state = F3_AXIS_NOT_REQUESTED
+    elif not (acc.get('count_figures') or ()):
+        # No window produced a figure, because no window read a record. Nothing about source
+        # state failed here, so this is NOT "unresolved" -- it is "no record was read, therefore
+        # no record is a candidate", which is what `F3_CANDIDATE_NONE` says. The reason the folder
+        # yielded no record (empty, missing, refused, or a ceiling hit before any) is A3's own
+        # state and bound lines, and the status line above carries it: an unenumerated folder
+        # still reads INCOMPLETE, because `exhausted` is tested first.
+        #
+        # This is the same distinction A5 itself draws between its two withheld reasons -- "no
+        # window produced a figure to join" versus "a window withheld its figure" -- so the split
+        # is aligned with the authority rather than invented beside it.
+        state = F3_AXIS_NONE_OBSERVED
+    else:
+        state = F3_AXIS_UNRESOLVED
+    held = (count, byte_figure, state)
+    acc['joined_figures'] = held
+    return held
 
 
 def _f3_summary_lines(acc, library, cache, media_files, media_bytes):
@@ -14378,35 +14579,47 @@ def _f3_summary_lines(acc, library, cache, media_files, media_bytes):
     from beatsync_fork import cache_admin as fork_cache_admin
     from beatsync_fork import library_cache_report as fork_cache_report
 
+    # [R14-B S4 / F7] The two joined figures are NOT computed here any more. They are computed
+    # once, by the inspection that produced the windows, and parked on the accumulation -- so this
+    # summary and the candidate block below it render the SAME `Figure` objects rather than two
+    # independently-derived answers that can disagree. `_f3_joined_figures` is the one producer.
+    joined_count, joined_bytes, axis = _f3_joined_figures(acc, cache)
     exhausted = not bool(acc.get('stopped'))
-    joined_count = fork_cache_report.join_window_figures(
-        acc.get('count_figures') or (), subject=cache,
-        listing_stable=bool(acc.get('listing_stable')),
-        folder_stable=bool(acc.get('folder_identity_stable')),
-        exhausted=exhausted, extra_limitations=tuple(acc.get('limitations') or ()))
-    joined_bytes = fork_cache_report.join_window_figures(
-        acc.get('bytes_figures') or (), subject=cache,
-        listing_stable=bool(acc.get('listing_stable')),
-        folder_stable=bool(acc.get('folder_identity_stable')),
-        exhausted=exhausted, extra_limitations=tuple(acc.get('limitations') or ()))
 
-    if exhausted and joined_count.exactness == fork_cache_report.EXACT:
-        status = F3_SUMMARY_STATUS_COMPLETE
-    else:
+    # [R14-B S4 / F6] Three states, not two, and the ENUMERATION decides the first word.
+    # Deriving the status from the candidate figure's exactness -- which S4 did -- labelled a pass
+    # that walked the folder to its end as INCOMPLETE whenever a figure was merely a floor, and a
+    # multi-window join is a floor by construction.
+    if not exhausted:
         why = acc.get('stopped') or (acc.get('limitations')
                                      or ['not every observation was established'])[0]
         status = F3_SUMMARY_STATUS_PARTIAL.format(why=why)
+    elif axis == F3_AXIS_NONE_OBSERVED or joined_count.exactness == fork_cache_report.EXACT:
+        status = F3_SUMMARY_STATUS_COMPLETE
+    elif axis == F3_AXIS_NOT_REQUESTED:
+        status = F3_SUMMARY_STATUS_ENUMERATED.format(caveat=F3_SUMMARY_CAVEAT_NOT_ASSESSED)
+    elif axis == F3_AXIS_UNRESOLVED:
+        status = F3_SUMMARY_STATUS_ENUMERATED.format(caveat=F3_SUMMARY_CAVEAT_UNRESOLVED)
+    else:
+        status = F3_SUMMARY_STATUS_ENUMERATED.format(caveat=F3_SUMMARY_CAVEAT_FLOOR)
 
     if media_files is None:
         media = F3_SUMMARY_MEDIA_UNKNOWN
     else:
         media = F3_SUMMARY_MEDIA.format(files=f'{media_files:,}',
                                         bytes=fork_cache_admin.format_bytes(media_bytes))
-    paths = len(acc.get('distinct_sources') or ())
+    # [R14-B S4 / F5] With source checking off no record was ever a candidate, so there is no
+    # population of candidate paths to count. `0` there would be a measured-looking zero for a
+    # question that was never put -- the fabrication `test_g1` forbids.
+    if acc.get('sources_assessed'):
+        paths = len(acc.get('distinct_sources') or ())
+        distinct = f'{paths:,}' + ('+' if acc.get('distinct_bounded') else '')
+    else:
+        distinct = F3_SUMMARY_PATHS_NOT_ASSESSED
     return fork_cache_report.summary_lines(
         scope=library, cache=cache, status=status, media=media,
         windows=acc.get('windows', 0), assessed=acc.get('records_assessed', 0),
-        distinct_paths=f'{paths:,}' + ('+' if acc.get('distinct_bounded') else ''),
+        distinct_paths=distinct,
         elapsed=f"{acc.get('seconds', 0.0):.1f}s",
         candidates=joined_count, candidate_bytes=joined_bytes,
         limitations=tuple(acc.get('limitations') or ()))
@@ -14431,20 +14644,42 @@ def _f3_progress_line(acc):
     """[FORK] Digital-Union (R14-B S4 / F4): one progress line from an in-flight accumulation.
 
     **The percentage is conditional, and that is the whole point of this function.** It is
-    entries-examined over entries-listed: one population, folder entries, both measured by the
+    entries-consumed over entries-listed: one population, folder entries, both measured by the
     same reader. It is printed only while the listing size the FIRST window saw still matches the
     latest one -- the moment the folder changes size under the inspection the denominator stops
     describing the population being counted, and the count is then shown on its own rather than as
     a fraction of a number that is no longer true. A percentage of an unknown or stale total is a
     fabricated figure, so there is no fallback denominator and no estimate.
+
+    [FORK] Digital-Union (R14-B S4 / F6) corrected two separate things here.
+
+    **The numerator printed was not the numerator divided.** S4 formatted `records_assessed` into
+    the fraction and computed the percentage from `entries_examined`, so a 14-entry folder read in
+    five windows produced ``7 of 14 entries (93%)`` -- three populations in one sentence, two of
+    them disagreeing by nearly 2x. The fraction, the percentage and the denominator are now all
+    folder entries; the record count is a separate clause carrying its own unit.
+
+    **And the numerator double-counted.** `entries_examined` cannot be summed across a
+    continuation: F1's commit-on-completion cursor means the entry a ceiling interrupted is
+    examined by that window and examined again by the next, which is correct behaviour and an
+    incorrect total -- 17 examined for 14 entries, measured. A3 now reports `entries_consumed`,
+    the count of entries it advanced the cursor over, and consumed entries are a strict prefix of
+    the sorted listing, so summing them is exact. Measured across three different ceilings on an
+    18-entry folder: 18 consumed every time, against 23, 18 and 29 examined.
+
+    **The candidate clause is omitted when source checking is off**, rather than printed as
+    ``0 candidate(s)``. Nothing looked for a candidate on that path, and a zero there is an answer
+    to a question that was never put.
     """
     elapsed = time.monotonic() - acc.get('started', time.monotonic())
     listed = acc.get('entries_listed_first')
-    examined = int(acc.get('entries_examined', 0) or 0)
+    consumed = int(acc.get('entries_consumed', 0) or 0)
+    candidates = ('' if not acc.get('sources_assessed')
+                  else F3_PROGRESS_CANDIDATES.format(candidates=acc.get('candidate_count', 0)))
     common = dict(windows=acc.get('windows', 0), assessed=acc.get('records_assessed', 0),
-                  candidates=acc.get('candidate_count', 0), seconds=elapsed)
-    if listed and acc.get('entries_listed_last') == listed and 0 < examined <= listed:
-        return F3_PROGRESS_PERCENT.format(listed=listed, percent=100.0 * examined / listed,
+                  consumed=consumed, candidates=candidates, seconds=elapsed)
+    if listed and acc.get('entries_listed_last') == listed and 0 < consumed <= listed:
+        return F3_PROGRESS_PERCENT.format(listed=listed, percent=100.0 * consumed / listed,
                                           **common)
     return F3_PROGRESS_WINDOW.format(**common)
 
@@ -14461,8 +14696,22 @@ def _f3_folder_identity(path):
     return fork_cache_records.observe_identity(path)
 
 
-def _f3_windowed_inspection_iter(local_cache, verified_roots, contract):
+def _f3_windowed_inspection_iter(local_cache, verified_roots, contract, inspect_sources=False):
     """[FORK] Digital-Union (R14-B S4 / F2): join bounded windows into one inspection.
+
+    [FORK] Digital-Union (R14-B S4 / F5): ``inspect_sources`` is the SECOND opt-in, and this
+    function must receive it. S4 did not take the parameter at all and probed source state and
+    re-observed record identity on **every** window regardless, so the operator's second
+    default-off tick gated only the DISPLAY. Measured on the committed candidate with records
+    ticked and sources NOT ticked: one `_f3_source_verdicts` pass, one `_f3_record_identities`
+    pass, one real `list_directory` of the operator's library folder and three `probe_root`
+    observations -- and a summary publishing ``confirmed-missing candidate: 3 records (exact)``,
+    a figure derived entirely from evidence nobody asked for. With records ticked alone the
+    inspection now makes no source probe and no identity re-observation whatsoever, and the
+    candidate axis reports NOT ASSESSED rather than a zero.
+
+    The same fail-closed identity test the rest of this panel uses (``is not True``), for the same
+    reason: a stray ``1`` or ``'false'`` arriving from anywhere must not enable a filesystem pass.
 
     Returns an accumulation dict. **No new engine**: every window is the existing A3 reader, the
     existing S1 source-verdict producer, the existing S3 identity re-observation and the existing
@@ -14490,10 +14739,18 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract):
     from beatsync_fork import library_cache_report as fork_cache_report
 
     started = time.monotonic()
+    # [R14-B S4 / F5] Resolved ONCE, here, and read everywhere below. `is not True` so only the
+    # explicit boolean enables a filesystem probe.
+    assess_sources = inspect_sources is True
     identity_at_start = _f3_folder_identity(local_cache)
     acc = {
         'windows': 0, 'records_recognised': 0, 'records_parsed': 0, 'records_assessed': 0,
-        'entries_examined': 0, 'entries_listed_first': None, 'entries_listed_last': None,
+        'entries_examined': 0, 'entries_consumed': 0,
+        'entries_listed_first': None, 'entries_listed_last': None,
+        # [R14-B S4 / F5] Carried on the accumulation so every renderer downstream can tell
+        # "no candidate was found" from "nobody looked", which are different findings and only
+        # one of them is a zero.
+        'sources_assessed': assess_sources,
         'candidates': [], 'count_figures': [], 'bytes_figures': [],
         'candidate_count': 0, 'candidate_bytes': 0,
         'distinct_sources': set(), 'distinct_bounded': False,
@@ -14542,25 +14799,35 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract):
         acc['records_recognised'] += int(inventory.records_recognised or 0)
         acc['records_parsed'] += int(getattr(inventory, 'records_parsed', 0) or 0)
         acc['entries_examined'] += int(inventory.entries_examined or 0)
+        # [R14-B S4 / F6] The honest progress population: entries this window CONSUMED, which is
+        # a prefix of the sorted listing and therefore cannot double-count the boundary entry a
+        # ceiling interrupted. `entries_examined` is kept beside it because the A3 bound reporting
+        # is about what was looked at, but it is no longer what any displayed figure divides.
+        acc['entries_consumed'] += int(getattr(inventory, 'entries_consumed', 0) or 0)
 
         # The detail list is the whole window by construction, so this assesses everything the
         # window read -- the property the S3 panel could not have.
         window_records = inventory.records
         if window_records:
-            try:
-                verdicts, notes = _f3_source_verdicts(window_records, verified_roots)
-            except Exception as exc:
-                verdicts, notes = (), [F3_SOURCES_FAILED + str(exc)]
-                acc['exact'] = False
-            for note in notes:
-                if note not in acc['source_notes']:
-                    acc['source_notes'].append(note)
-            identities = {}
-            if verdicts:
+            # [R14-B S4 / F5] The gate. With source checking off nothing here reaches a
+            # filesystem: no directory listing for a source probe, no root re-observation, and no
+            # stat of any record. An empty verdict tuple and an empty identity map are what A5 is
+            # then given, and A5's own rule turns that into NOT ASSESSED -- not into zero.
+            verdicts, notes, identities = (), [], {}
+            if assess_sources:
                 try:
-                    identities = _f3_record_identities(local_cache, window_records)
-                except Exception:
-                    identities = {}
+                    verdicts, notes = _f3_source_verdicts(window_records, verified_roots)
+                except Exception as exc:
+                    verdicts, notes = (), [F3_SOURCES_FAILED + str(exc)]
+                    acc['exact'] = False
+                for note in notes:
+                    if note not in acc['source_notes']:
+                        acc['source_notes'].append(note)
+                if verdicts:
+                    try:
+                        identities = _f3_record_identities(local_cache, window_records)
+                    except Exception:
+                        identities = {}
             buckets = fork_cache_report.estimate_reclaimable(
                 fork_cache_report.bind_observation(
                     inventory=inventory, source_verdicts=verdicts,
@@ -14569,9 +14836,16 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract):
             acc['records_assessed'] += len(window_records)
             acc['last_verdicts'] = verdicts
             acc['last_identities'] = identities
-            # The per-window FIGURES are kept; A5 joins them at the end. The two running
-            # integers below are progress-display state only and never reach the read-out --
-            # every published number comes back out of `join_window_figures`.
+            # The per-window FIGURES are kept; A5 joins them at the end.
+            #
+            # [R14-B S4 / F7] The two running integers below are LIVE PROGRESS state and nothing
+            # else. S4's comment here claimed they "never reach the read-out" and that was false:
+            # `_f3_candidate_lines_joined` published `acc['candidate_count']` straight into the
+            # finished report, which is how a withheld joined figure in the summary came to sit
+            # above a definite whole-inspection total in the block below it. Both renderers now
+            # read `_f3_joined_figures`, so the claim the comment makes is finally true -- and it
+            # is stated as what these two values ARE for rather than as a property of the
+            # read-out, because that is the part a later edit could quietly break again.
             acc['count_figures'].append(buckets.candidate_count)
             acc['bytes_figures'].append(buckets.candidate_bytes)
             if buckets.candidate_count.available:
@@ -14649,34 +14923,71 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract):
     return acc
 
 
-def _f3_windowed_inspection(local_cache, verified_roots, contract):
+def _f3_windowed_inspection(local_cache, verified_roots, contract, inspect_sources=False):
     """The joined inspection, for a caller that wants only the finished accumulation.
 
     A thin drain over :func:`_f3_windowed_inspection_iter` -- it holds no logic of its own, so
-    there is nothing here that can disagree with the generator.
+    there is nothing here that can disagree with the generator. ``inspect_sources`` defaults to
+    the refusing value here as well (R14-B S4 / F5), so a caller that omits it cannot accidentally
+    enable a filesystem probe.
     """
-    return _f3_drain(_f3_windowed_inspection_iter(local_cache, verified_roots, contract))
+    return _f3_drain(_f3_windowed_inspection_iter(local_cache, verified_roots, contract,
+                                                  inspect_sources))
 
 
-def _f3_candidate_lines_joined(acc):
+def _f3_candidate_lines_joined(acc, cache=''):
     """[FORK] Digital-Union (R14-B S4 / F2): the candidate preview over JOINED windows.
 
     The S3 renderer's rules, unchanged, applied to a total that spans windows: the count comes
     from the accumulation and never from the bounded list; an inexact total is labelled a FLOOR
     on the same line as its number; and records and distinct source paths are counted and named
     separately, because two records can name one missing file.
+
+    [FORK] Digital-Union (R14-B S4 / F7): **the count comes from A5's JOINED FIGURE**, not from
+    `acc['candidate_count']`. The two are not the same thing, and S4 shipped both: the running
+    integer is a plain sum over whichever windows happened to report, while
+    `join_window_figures` withholds the whole join when *any* contributing window could not have
+    its source state resolved. Measured on a two-window fixture whose second window held only
+    out-of-scope records -- an ordinary state of a large cache, not a contrived one -- the summary
+    said the candidate figure was not assessed and this block published ``candidate records: 2``
+    directly underneath it. Reading the same object closes that by construction rather than by
+    keeping two derivations in step.
+
+    **A withheld figure withholds the names too**, and so does a cache folder that changed
+    identity mid-inspection. A name observed in an earlier window is an observation about that
+    window; printed under a heading whose total has just been declined, or after the cursor's own
+    folder stopped being demonstrably the same folder, it reads as a confirmed current set. It is
+    not one, and presenting it as one is the stale-authority reading this finding is about.
     """
     from beatsync_fork import ffmpeg_diagnostics as fork_diagnostics
     from beatsync_fork import library_cache_records as fork_cache_records
 
-    count = int(acc.get('candidate_count', 0) or 0)
+    joined, joined_bytes, axis = _f3_joined_figures(acc, cache or '')
+    if axis == F3_AXIS_NOT_REQUESTED:
+        # [R14-B S4 / F5] Nothing looked. Unreachable from the shipped handler, which renders
+        # `F3_CANDIDATE_OFF` on that path, but stated here so this renderer cannot be the one that
+        # turns an unasked question into "no candidate".
+        return ['  ' + F3_CANDIDATE_OFF]
+    if axis == F3_AXIS_UNRESOLVED:
+        return ['  ' + F3_CANDIDATE_JOIN_WITHHELD + str(joined.withheld_reason or ''),
+                '  ' + F3_CANDIDATE_JOIN_WITHHELD_NAMES,
+                '  ' + F3_CANDIDATE_NOT_AN_ACTION]
+    count = 0 if axis == F3_AXIS_NONE_OBSERVED else int(joined.value or 0)
     if not count:
         return ['  ' + F3_CANDIDATE_NONE]
+    if not acc.get('folder_identity_stable'):
+        return ['  ' + F3_CANDIDATE_AUTHORITY_LOST,
+                '  ' + F3_CANDIDATE_NOT_AN_ACTION]
     shown = list(acc.get('candidates') or ())
-    exactness = F3_CANDIDATE_EXACT if acc.get('exact') else F3_CANDIDATE_LOWER_BOUND
+    # A5's own exactness, rather than a second opinion derived from `acc['exact']`. They agreed in
+    # S4; one of them being authoritative is what stops them disagreeing later.
+    exactness = (F3_CANDIDATE_EXACT if joined.exactness == fork_cache_report.EXACT
+                 else F3_CANDIDATE_LOWER_BOUND)
+    byte_text = (f'{int(joined_bytes.value or 0):,}' if joined_bytes.available
+                 else F3_CANDIDATE_BYTES_WITHHELD)
     lines = ['  ' + F3_CANDIDATE_INTRO.format(
                 count=count, exactness=exactness,
-                bytes=f"{int(acc.get('candidate_bytes', 0) or 0):,}", shown=len(shown)),
+                bytes=byte_text, shown=len(shown)),
              '  ' + F3_CANDIDATE_IDENTITY_NOTE,
              '  ' + F3_CANDIDATE_BYTES_NOTE]
     for candidate in shown:
@@ -14798,7 +15109,10 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
         # `verified_roots` is what the media half actually proved -- so the windows run against
         # the same jurisdiction the report is about and no root is observed a second time.
         try:
-            acc = yield from _f3_windowed_inspection_iter(local_cache, verified_roots, contract)
+            # [R14-B S4 / F5] `inspect_sources` is threaded through, so the second opt-in gates
+            # the WORK and not merely the display of it.
+            acc = yield from _f3_windowed_inspection_iter(local_cache, verified_roots, contract,
+                                                          inspect_sources)
         except Exception as exc:
             return {'lines': [F3_RECORDS_FAILED + str(exc)], 'acc': None}
     try:
@@ -14838,6 +15152,14 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
     lines.append('  folder: ' + local_cache)
     if os.path.normcase(resolved) != os.path.normcase(os.path.abspath(local_cache)):
         lines.append('  ' + F3_LOCAL_RESOLVED_ELSEWHERE + resolved)
+    # [R14-B S4 / F7] Say WHOSE observation this block is. S4 rendered the last window's report
+    # with no label at all, directly under a summary describing the whole inspection, so on any
+    # folder large enough to need a second window two differently-scoped sets of figures sat on
+    # one screen looking alike. The single-window case is labelled too, because "this is the whole
+    # folder" is the more useful statement when it is true.
+    if acc is not None:
+        lines.append('  ' + (F3_DETAIL_WHOLE_FOLDER if int(acc.get('windows', 0) or 0) <= 1
+                             else F3_DETAIL_LAST_WINDOW))
     lines.append(F3_RECORDS_STATE_PREFIX + str(inventory.state))
     lines.append(F3_RECORDS_BOUND_PREFIX + (str(inventory.bound) or F3_RECORDS_BOUND_NONE))
     lines.append(_f3_record_truth_line(inventory))
@@ -14932,7 +15254,7 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
     else:
         try:
             lines.extend(_f3_candidate_lines(buckets) if acc is None
-                         else _f3_candidate_lines_joined(acc))
+                         else _f3_candidate_lines_joined(acc, local_cache))
         except Exception as exc:
             lines.append('  ' + F3_CANDIDATE_FAILED + str(exc))
     lines.append('')
@@ -15059,14 +15381,21 @@ def _f3_inventory_lines(root_text, inspect_records, local_cache, inspect_sources
                                               inspect_sources, windowed))
 
 
-def _on_library_inventory_click(root_text='', inspect_records=False, inspect_sources=False):
+def _on_library_inventory_click(root_text='', inspect_records=False, inspect_sources=False,
+                                request: "gr.Request" = None):
     """Build the local-only inventory. Every parameter default is the refusing one, so a value
     that never arrives cannot name a folder, enable a record pass or enable a source pass.
 
     This handler writes exactly one widget, its own read-out box. It is not a render: it takes no
     render mutex, holds no lifecycle, joins no concurrency lane, touches no processing directory
-    and carries no session state. It starts no subprocess and installs no JavaScript. It writes
+    and stores no session state. It starts no subprocess and installs no JavaScript. It writes
     nothing, anywhere -- including no temporary file.
+
+    [FORK] Digital-Union (R14-B S4 / F8): `request` is Gradio's INJECTED `gr.Request` -- not a
+    widget, never listed in `inputs`, defaulting to `None` so a scripted call still works. It is
+    read for `session_hash` and nothing else, exactly as `_verify_session_key` and the
+    notification drain already do. Reading a session IDENTITY is what makes the newest-inspection
+    latch per-page; it stores no session state and keeps nothing alive.
 
     [FORK] Digital-Union (R14-B S4 / F4): a GENERATOR, so a long inspection can show progress
     through the mechanism this file already uses for the Audio Cutter batch -- successive yields
@@ -15077,12 +15406,19 @@ def _on_library_inventory_click(root_text='', inspect_records=False, inspect_sou
     still running stops writing the moment a newer press starts instead of landing its older
     answer on top seconds later. The check is made at the point of publication, under the
     latch's own lock -- where the mutation actually happens.
+
+    **Newest within this session, not newest in the process (S4 / F8).** The latch exists to stop
+    an older answer overwriting a newer one *in the same box*. Two browser sessions have two
+    boxes, so a press in one must not supersede the other: S4's process-global token did exactly
+    that, and because a superseded generator stops yielding, the other page was left showing a
+    progress frame that never resolved -- its result silently stranded rather than overwritten.
     """
-    token = _f3_begin_inspection()
+    session = _f3_session_key(request)
+    token = _f3_begin_inspection(session)
     local_cache = os.path.join(get_input_dir(), A6_LOCAL_CACHE_DIRNAME)
 
     def still_mine():
-        return _f3_is_current(token)
+        return _f3_is_current(token, session)
 
     # No `yield F3_PROGRESS_START` here: `_f3_inventory_stream` opens with it, and both yielding
     # it printed the working message twice into the same box on every press.

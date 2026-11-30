@@ -374,6 +374,20 @@ class RecordInventory:
     #: an index, because the listing is re-sorted on every pass and an index into a folder that
     #: gained or lost an entry would silently skip or repeat one.
     last_examined: str = ""
+    #: [FORK] Digital-Union (R14-B S4 / F6): how many entries this pass **consumed** -- advanced
+    #: :attr:`last_examined` over -- as opposed to merely examined.
+    #:
+    #: The two differ by exactly the entry in flight when a ceiling broke the loop, and that
+    #: difference is why :attr:`entries_examined` cannot be summed across a continuation: F1 made
+    #: the cursor commit on completion, so the entry a window examined but did not consume is
+    #: correctly re-examined by the next window and counted twice. Measured on a 14-entry folder
+    #: split into five windows: 17 examined, 14 consumed.
+    #:
+    #: Consumed entries are a strict PREFIX of the sorted listing -- ``resume_after`` skips every
+    #: name ``<= cursor`` -- so summing this across windows is an exact, monotone count of distinct
+    #: entries with no de-duplication and no retained listing. It is reported here rather than
+    #: re-derived by a caller from ``bound`` kinds, so there is one authority for it.
+    entries_consumed: int = 0
     other_files: int = 0
     other_bytes: int = 0
 
@@ -946,7 +960,8 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
         # Reachable and empty: a complete observation of a folder with nothing in it. This is the
         # one empty answer that IS a total.
         return finish(resolved=resolved, state=CACHE_EMPTY, complete=True, bound=BOUND_NONE,
-                      entries_listed=0, entries_examined=0, last_examined="",
+                      entries_listed=0, entries_examined=0, entries_consumed=0,
+                      last_examined="",
                       entries_complete=True, assessments_complete=True)
 
     parse_counts: dict = {}
@@ -965,6 +980,7 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
     details: list = []
 
     entries_examined = 0
+    entries_consumed = 0
     last_examined = ""
     #: [R14-B S4 / F1] The entry currently in flight. It becomes `last_examined` only once the
     #: body has demonstrably been left without breaking -- see the commit-on-completion note in
@@ -1048,6 +1064,11 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
         if pending:
             last_examined = pending
             pending = ""
+            # [R14-B S4 / F6] Counted at the commit, never at the claim. Incrementing beside
+            # `entries_examined` instead would reproduce the double count this field exists to
+            # avoid: the entry in flight when a ceiling breaks the loop is examined by this
+            # window and examined again by the next one, and only one of those is a consumption.
+            entries_consumed += 1
         if resume_after and name <= resume_after:
             continue
         if should_stop is not None and should_stop():
@@ -1375,6 +1396,7 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
         if pending:
             last_examined = pending
             pending = ""
+            entries_consumed += 1
 
     # Truncating the reported names means the pass can no longer show its work in full, so the
     # result is not a complete observation even if every entry was classified. A2's mutant C6
@@ -1396,6 +1418,7 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
     return finish(
         resolved=resolved, state=CACHE_PRESENT, complete=complete_pass, bound=bound,
         entries_listed=len(names), entries_examined=entries_examined,
+        entries_consumed=entries_consumed,
         last_examined=last_examined,
         other_files=other_files, other_bytes=other_bytes,
         records_recognised=records_recognised, records_attempted=records_attempted,

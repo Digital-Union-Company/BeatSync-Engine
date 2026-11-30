@@ -119,6 +119,12 @@ JOINED_FN = "_f3_candidate_lines_joined"
 FOLDER_ID_FN = "_f3_folder_identity"
 BEGIN_FN = "_f3_begin_inspection"
 CURRENT_FN = "_f3_is_current"
+#: R14-B S4 final acceptance. `_f3_joined_figures` is the single producer of the joined candidate
+#: figures (F7) and `_f3_session_key` scopes the newest-inspection latch to one browser session
+#: (F8). Registered for the reason every other `_f3_*` function is: the structural bans below are
+#: only ever as wide as `F3_FUNCTIONS`, and `test_s7` pins that tuple against `gui.py`.
+JOINED_FIGURES_FN = "_f3_joined_figures"
+SESSION_KEY_FN = "_f3_session_key"
 PROGRESS_FN = "_f3_progress_line"
 DRAIN_FN = "_f3_drain"
 LINES_DRAIN_FN = "_f3_inventory_lines"
@@ -138,7 +144,8 @@ REPORT_BOX = "library_inventory_box"
 F3_FUNCTIONS = (HANDLER, LINES_FN, MEDIA_FN, RECORD_FN, IDENTITY_FN, SHARED_KEYS_FN, LOCATION_FN,
                 TRUTH_FN, CLOCK_FN, SOURCES_FN, SAMPLE_FN, IDENTITIES_FN, CANDIDATE_FN,
                 WINDOW_FN, STREAM_FN, SUMMARY_FN, JOINED_FN, FOLDER_ID_FN, BEGIN_FN, CURRENT_FN,
-                PROGRESS_FN, DRAIN_FN, LINES_DRAIN_FN, RECORD_DRAIN_FN, WINDOW_DRAIN_FN)
+                PROGRESS_FN, DRAIN_FN, LINES_DRAIN_FN, RECORD_DRAIN_FN, WINDOW_DRAIN_FN,
+                JOINED_FIGURES_FN, SESSION_KEY_FN)
 
 #: The three PURE A6 helpers this panel is permitted to read, and the only three. All touch no
 #: disk. Sharing them is the "one parser, not two that can disagree" argument A4 and A6 make; a
@@ -447,7 +454,10 @@ def load_f3(*, shared_config=None, local_default="", fs=None, mutations=()) -> d
         "queue": __import__("queue"),
         "_f3_inspection_lock": __import__("threading").Lock(),
         "_f3_inspection_seq": 0,
-        "_f3_latest_inspection": 0,
+        # [R14-B S4 / F8] The latch is keyed per browser session now, so the harness supplies the
+        # map rather than one integer. A FRESH dict per `load_f3`, so one test's sessions cannot
+        # leak into another's and the eviction ceiling is exercised on its own terms.
+        "_f3_latest_by_session": {},
     }
 
     tree = _tree()
@@ -1956,12 +1966,26 @@ def test_i1_the_registration_is_three_inputs_and_exactly_one_output():
 
 
 def test_i2_the_inputs_list_matches_the_handler_parameter_order():
-    """Gradio passes handler arguments positionally, so a silent reordering is a real defect."""
+    """Gradio passes handler arguments positionally, so a silent reordering is a real defect.
+
+    [R14-B S4 / F8] `request` is the injected `gr.Request` and is deliberately NOT in `inputs` --
+    Gradio fills it by annotation, not by position. So the claim is stated as the two halves it
+    actually is: the WIDGET parameters, in order, match `inputs` exactly; and `request` is last,
+    so appending it cannot shift any widget's index. Asserting the whole parameter list against
+    `inputs` would have forbidden the injection outright.
+    """
     params = [a.arg for a in _func(HANDLER).args.args]
     inputs = [ast.unparse(e) for e in
               {k.arg: k.value for k in _click(BUTTON).keywords}["inputs"].elts]
-    assert params == ["root_text", "inspect_records", "inspect_sources"], params
+    assert params[:3] == ["root_text", "inspect_records", "inspect_sources"], params
+    assert params == ["root_text", "inspect_records", "inspect_sources", "request"], params
     assert inputs == [FOLDER_BOX, RECORDS_BOX, SOURCES_BOX], inputs
+    assert len(inputs) == 3 and len(params) == 4, (
+        "every widget parameter must be named in `inputs`, and the only parameter that is not "
+        "must be the injected request")
+    annotated = {a.arg: ast.unparse(a.annotation) for a in _func(HANDLER).args.args
+                 if a.annotation is not None}
+    assert "gr.Request" in annotated.get("request", ""), annotated
 
 
 def test_i3_the_panel_writes_no_existing_widget_and_joins_no_gate_collection():

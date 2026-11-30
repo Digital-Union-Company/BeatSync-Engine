@@ -12,7 +12,7 @@ paths:
 > Scoped rule. The always-loaded constitution is the root `CLAUDE.md`; operating policies are in
 > `.claude/rules/operating-policies.md`.
 
-# The Media Library maintenance preview (R14-A/B, through S4)
+# The Media Library maintenance preview (R14-A/B, through S4 final acceptance)
 
 Read-only, in the strong sense: this surface **has no action**. There is no delete, clean,
 quarantine, migrate or rename control anywhere in it, and a missing source is an observation to
@@ -39,6 +39,10 @@ authority that can disagree with the one printed beside it.
 * **S2** printed a bounded sample of confirmed-missing source **paths**. Display only.
 * **S3** made it **measurable**: a candidate is a RECORD, counted and sized.
 * **S4** made it work on a library too large for one pass, and gave the result a summary.
+* **S4 final acceptance** closed four integration findings in the committed S4 candidate: the
+  source opt-in gated only the display (F5), the progress line divided one population and printed
+  another (F6), the summary and the candidate block derived one total two ways (F7), and the
+  newest-inspection latch was process-global and stranded other sessions (F8).
 
 ## A candidate is a record, and seven things must hold
 
@@ -193,16 +197,17 @@ at all — one stack, no shared mutable state, nothing that could touch a Gradio
 handler's own thread.
 
 **A percentage is printed only when its denominator describes the same population**: entries
-examined over entries listed, both from the same reader. The moment the listing size changes, or
-more entries are examined than were listed, the percentage disappears and the count is shown
-alone. There is no fallback denominator and no estimate.
+**consumed** over entries listed, both from the same reader. The moment the listing size changes,
+or more entries are consumed than were listed, the percentage disappears and the count is shown
+alone. There is no fallback denominator and no estimate. See S4/F6 below for why the numerator is
+`entries_consumed` and not `entries_examined`, and why it is not `records_assessed`.
 
 **A superseded inspection publishes nothing.** Admission is the existing newest-wins token
 (`_f3_begin_inspection` / `_f3_is_current`, read under its own lock) — the same mechanism
 `render_invocation_state` uses, not a second coordinator. An older inspection is drained to
 completion and its answer discarded, because this read-out holds no cancellation token; it is not
 a render. There is deliberately **no** "superseded" message, since writing one would be the
-overwrite the latch exists to prevent.
+overwrite the latch exists to prevent. **The latch is keyed per browser session** — see S4/F8.
 
 ### The summary is A5's, including its labels
 
@@ -212,6 +217,117 @@ and computes nothing: `test_g1` forbids the panel authoring a figure and `test_g
 in its bodies. A first draft declared a panel template for every summary line while A5 rendered
 its own literals, leaving eleven dead constants and two authorities for one string. They are
 deleted rather than wired.
+
+## S4 final acceptance — four integration findings (F5–F8)
+
+S4's own four findings were closed and its measurements stand. Reviewing the **committed**
+candidate as an integrated surface then found four more. Each was reproduced on that exact tree
+before anything was changed, and each correction is about one of them.
+
+### F5 — the second opt-in gated the DISPLAY, not the WORK
+
+`_f3_windowed_inspection_iter` did not take `inspect_sources` at all, so it called
+`_f3_source_verdicts` and `_f3_record_identities` on **every window regardless**. Measured with
+records ticked and sources NOT ticked: one source-verdict pass, one identity pass, one real
+`list_directory` of the operator's library folder, three `probe_root` observations — and a summary
+publishing `confirmed-missing candidate: 3 records (exact)`, a figure derived entirely from
+evidence nobody asked for.
+
+The flag is threaded through and resolved once, with the panel's own fail-closed `is not True`.
+With records ticked alone the inspection now makes **no** source probe and **no** identity
+re-observation: measured 0, 0, 0 against the same fixture, with both ticked still 1, 1, 1.
+
+**The four checkbox states are four different answers, and one of them is not a zero.** With
+source checking off, nothing looked — so the candidate axis reports NOT ASSESSED, the
+distinct-candidate-paths count reports not assessed too (it is a count *of candidates*), and the
+progress line **omits** its candidate clause rather than printing `0 candidate(s)`.
+
+### F6 — the progress line divided one population and printed another
+
+It formatted `records_assessed` into the fraction and computed the percentage from
+`entries_examined / entries_listed`. Three populations in one sentence: measured
+`7 of 14 entries (93%)`, where `7/14` is 50%.
+
+And the numerator double-counted. `entries_examined` **cannot be summed across a continuation**:
+F1's commit-on-completion cursor means the entry a ceiling interrupted is examined by that window
+and examined again by the next, which is correct behaviour and an incorrect total — 17 examined
+for a 14-entry folder. So A3 now reports **`entries_consumed`**, incremented at the same place
+`last_examined` is committed. Consumed entries are a strict **prefix** of the sorted listing
+(`resume_after` skips every name `<= cursor`), so summing them across windows is exact with no
+de-duplication and no retained listing: measured 18 consumed at three different ceilings on an
+18-entry folder, against 23, 18 and 29 examined. `entries_examined` is kept for A3's own bound
+reporting; nothing displayed divides it.
+
+**Enumeration completeness and figure exactness are two sentences, not one.** S4 derived the
+status from the candidate figure's exactness, so a pass that walked the folder to its very end was
+labelled `INCOMPLETE` whenever a figure was merely a floor — and a multi-window join is a floor by
+construction. There are three status values now, and the **enumeration** decides the first word:
+
+| state | when |
+|---|---|
+| `INCOMPLETE - {why}` | the inspection stopped before the listing was exhausted |
+| `COMPLETE for this inspection` | enumerated to the end, and the joined figure is exact (or there was no record to assess) |
+| `COMPLETE - the folder was enumerated to the end; {caveat}` | enumerated to the end, figures are a floor / not requested / unresolved |
+
+### F7 — two derivations of one candidate total
+
+`_f3_summary_lines` published `join_window_figures`, which **withholds** the whole join when any
+contributing window withheld its own figure. `_f3_candidate_lines_joined` published
+`acc['candidate_count']`, a raw running sum that knows nothing about withholding. Measured on a
+two-window fixture whose second window held only out-of-scope records — an ordinary state of a
+large cache — the summary said the candidate figure was not assessed and the block directly below
+it published `candidate records: 2` as a whole-inspection total. S4's own comment claimed those
+running integers "never reach the read-out"; they did.
+
+`_f3_joined_figures` is now the **one** producer, memoised on the accumulation, and both renderers
+read the same `Figure` objects. It also classifies the absence of a figure, because three
+different absences were being reported in identical words:
+
+| `F3_AXIS_*` | meaning |
+|---|---|
+| `NOT_REQUESTED` | source checking was off; nothing looked. Not a zero. |
+| `NONE_OBSERVED` | no window produced a figure because no window read a record. "No candidate" is the correct, complete answer. |
+| `UNRESOLVED` | records were read with source checking on, but a window could not be resolved. Neither a total nor a floor. |
+| `AVAILABLE` | A5 produced a joined figure, exact or floor, and it is published. |
+
+That split is aligned with A5's own two withheld reasons — "no window produced a figure to join"
+versus "a window withheld its figure" — rather than invented beside them.
+
+**A withheld figure withholds the NAMES too, and so does a lost folder identity.** A name observed
+in an earlier window is an observation about that window; printed under a heading whose total has
+just been declined, or after the cache folder stopped being demonstrably the same folder, it reads
+as the current confirmed set. It is not one. Same for the library root going away mid-inspection:
+A1's `retract_subtree` already takes those findings back, and what survives is labelled a floor.
+
+**The detailed report says whose observation it is.** It describes the **last window**, and S4
+rendered it with no label at all, directly beneath a summary describing the whole inspection. Both
+cases are now labelled, including the single-window one — "this is the whole folder" is the more
+useful statement when it is true.
+
+**A same-cardinality listing change is covered by the label, not by a detector.** A name cursor
+over a re-listed folder cannot see a change that keeps the entry count the same, and this panel
+deliberately builds no filesystem snapshot. It does not need one: a window only continues *because*
+it hit a ceiling, and a ceiling already demotes the join — so **every** multi-window result is a
+floor whatever happened between the windows.
+
+### F8 — the newest-inspection latch was process-global
+
+The latch exists to stop an older answer overwriting a newer one **in the same box**. Two browser
+sessions are two boxes, so a press in one must not supersede the other — and S4's single global
+integer did exactly that. Because a superseded generator stops yielding, the other page was left
+showing a progress frame that never resolved: its result **silently stranded** rather than
+overwritten, which is worse than the overwrite the latch was built to prevent.
+
+The latch is keyed on `gr.Request.session_hash` — the identity this file already uses for
+`_verify_session_key` and the notification drain — in a bounded map
+(`F3_INSPECTION_SESSIONS_TRACKED`), still one integer per key behind the same one lock. `request`
+is **injected** by annotation and is never listed in `inputs`: naming it there would make Gradio
+pass a widget value positionally into it. An absent session key reports *current*, deliberately
+fail-**open**: the only thing this latch prevents is an older answer landing on a newer one, and a
+session the map has forgotten has no newer answer on record to protect.
+
+No `gr.State`, no thread, no coordinator, and no new widget: a session **identity** is read, no
+session **state** is stored.
 
 ## Never create a directory by looking
 

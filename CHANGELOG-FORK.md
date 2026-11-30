@@ -20,6 +20,99 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### R14-B S4 final acceptance — the opt-in gated the display, and three figures described four populations — 2026-11-30 (**source only, not released**)
+
+S4's own four findings were closed and its measurements stand: 15 000 records across 75 windows,
+303 of 303 planted candidates found, 1.000 payload opens per record, no record lost between
+windows. Reviewing the **committed** candidate (`b0c13e89`) as an integrated surface rather than
+as four separate fixes then found four more. Each was reproduced on that exact tree before
+anything was edited.
+
+**The second opt-in gated the DISPLAY, not the WORK.** `_f3_windowed_inspection_iter` never took
+`inspect_sources` at all, so it called `_f3_source_verdicts` and `_f3_record_identities` on every
+window regardless of what the operator ticked. Measured with records ticked and source checking
+NOT ticked: one source-verdict pass, one record-identity re-observation, one real
+`list_directory` of the operator's library folder, three `probe_root` observations — and a summary
+publishing `confirmed-missing candidate: 3 records (exact)`, a figure derived entirely from
+evidence nobody asked for. The flag is threaded through and resolved once with the panel's own
+fail-closed `is not True`: measured 0, 0, 0 on the same fixture, with both ticked still 1, 1, 1.
+**With source checking off, the candidate axis reports NOT ASSESSED** — so does the
+distinct-candidate-paths count, because that is a count *of candidates* — and the progress line
+**omits** its candidate clause rather than printing `0 candidate(s)`. A zero is an answer, and no
+question was put.
+
+**The progress line divided one population and printed another.** It formatted
+`records_assessed` into the fraction while computing the percentage from
+`entries_examined / entries_listed`: three populations in one sentence, measured as
+`7 of 14 entries (93%)` where 7/14 is 50%. And the numerator double-counted, because
+`entries_examined` cannot be summed across a continuation — S4/F1's commit-on-completion cursor
+correctly re-examines the entry a ceiling interrupted, so a 14-entry folder read in five windows
+reported 17. A3 now reports **`entries_consumed`**, incremented at the same statement that commits
+`last_examined`; consumed entries are a strict **prefix** of the sorted listing, so summing them is
+exact with no de-duplication and no retained listing. Measured at three different ceilings on an
+18-entry folder: 18 consumed every time, against 23, 18 and 29 examined. The fraction, its
+denominator and its percentage are now all folder entries; the record count is a separate clause
+with its own unit. `entries_examined` is kept for A3's bound reporting and nothing displayed
+divides it.
+
+**A completed bounded inspection was labelled as though its enumeration had stopped early.** The
+status was derived from the candidate figure's exactness, and a multi-window join is a floor by
+construction — so a pass that walked the folder to its very end read `INCOMPLETE`. Enumeration
+completeness and figure exactness are two different facts and are now two sentences: the
+enumeration decides the first word, and a third status states the caveat separately.
+
+**The summary and the candidate block derived one total two ways.** `_f3_summary_lines` published
+`join_window_figures`, which withholds the whole join when any contributing window withheld its
+own figure; `_f3_candidate_lines_joined` published `acc['candidate_count']`, a raw running sum
+that knows nothing about withholding. Measured on a two-window fixture whose second window held
+only out-of-scope records — an ordinary state of a large cache, not a contrived one — the summary
+said *not assessed* and the block directly beneath it published `candidate records: 2` as a
+whole-inspection total. S4's own comment claimed those running integers "never reach the
+read-out"; they did, and that comment is corrected rather than left standing. `_f3_joined_figures`
+is now the one producer, memoised, and both renderers read the same `Figure` objects. It also
+classifies the *absence* of a figure four ways, because three different absences were being
+reported in identical words: not requested, no record observed, unresolved, available — a split
+aligned with A5's own two withheld reasons rather than invented beside them.
+
+**A withheld figure now withholds the names, and so does a lost authority.** A name observed in an
+earlier window is an observation about that window; printed under a heading whose total has just
+been declined, or after the cache folder stopped being demonstrably the same folder, it reads as
+the current confirmed set. The detailed report is also **labelled as the last window's** — S4
+rendered it with no label at all, directly beneath a summary describing the whole inspection.
+A same-cardinality listing change is covered by the label rather than by a detector: a window only
+continues *because* it hit a ceiling, and a ceiling already demotes the join, so every
+multi-window result is a floor whatever happened between the windows. No filesystem snapshot
+engine was introduced and no payload is re-read.
+
+**The newest-inspection latch was process-global, and stranded other sessions.** The latch exists
+to stop an older answer overwriting a newer one *in the same box*. Two browser sessions are two
+boxes, so a press in one must not supersede the other — and one global integer did exactly that.
+Because a superseded generator stops yielding, the other page was left showing a progress frame
+that never resolved: its result **silently stranded** rather than overwritten, which is worse than
+the overwrite the latch was built to prevent. It is keyed on `gr.Request.session_hash` now — the
+identity this file already uses for `_verify_session_key` and the notification drain — in a bounded
+map, still one integer per key behind the same one lock. `request` is **injected** by annotation
+and is never listed in `inputs`; naming it there would make Gradio pass a widget value
+positionally into it. An absent key reports *current*, deliberately fail-open: a session the map
+has forgotten has no newer answer to protect, and failing closed there would reintroduce the
+defect in exchange for nothing.
+
+**No widget, no state object, no thread and no coordinator was added** for any of the four. A
+session *identity* is read; no session *state* is stored.
+
+**Still display-only.** No delete, clean, quarantine, rename or migration control exists, and none
+was added. No cache was deleted, moved or expanded, no user media was touched, and the owner's
+real cache was never enumerated: every measurement above is from a synthetic fixture in a
+temporary directory with the shared cache explicitly disabled.
+
+**20 new tests** (group P in `tests/test_library_large_library.py`), including a negative control
+that plants the F5 defect back and requires the counters to fire, and an arithmetic check that
+every progress frame's printed fraction equals its own percentage. Three existing tests were
+corrected rather than loosened: two suite helpers now pass `inspect_sources` explicitly, because
+the configuration their assertions describe is the one with source checking on; and `test_o11`'s
+fixture had set `records_assessed` and `entries_examined` to the same value, which is exactly why
+the suite could not see that the line printed one and divided the other.
+
 ### R14-B S4 — a library too large for one pass, inspected and summarised — 2026-11-30 (**source only, not released**)
 
 S3 shipped a continuation primitive and said plainly that the panel did not drive it: past the
