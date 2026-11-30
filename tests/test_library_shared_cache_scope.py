@@ -740,3 +740,56 @@ def test_t5_the_would_select_fact_is_about_the_future_not_the_past(world, contra
     assert ns["F3_SCOPE_WOULD_SELECT"].split("{")[0] not in local_out, (
         "the local scope does not consult the resolver, so it must not answer this")
     assert ns["F3_LOCATION_SELECTED_NOT_INSPECTED"] in local_out
+
+
+def test_s13_a_withheld_join_on_a_shared_cache_explains_the_scope_split(world, contract_module):
+    """The measured limitation, made legible instead of left to be inferred.
+
+    A shared cache normally holds records from several libraries. A window containing only
+    out-of-scope records has no source verdict to contribute, A5 withholds axis D for it, and
+    `join_window_figures` then withholds the whole join -- so an inspection that positively found
+    candidates in some windows publishes NO whole-folder figure.
+
+    That is conservative and it is RELEASED S4 behaviour: correcting it means changing either
+    A5's axis-D rule or the join's withholding rule, both of which affect every existing local
+    read-out, and this increment is not authorised to redesign S4. What it can do is stop the
+    operator reading "not assessed" as a failed probe, so the reason is counted during the
+    inspection and stated.
+    """
+    shared = world["tmp"] / "SharedCache" / "VideoAnalysis"
+    # Enough foreign records that whole windows hold nothing in scope.
+    for i in range(400):
+        _write(shared, 2000 + i, world["tmp"] / "OtherLibrary" / f"foreign_{i:04d}.mp4")
+    ns = _ns(world)
+    ns["F3_WINDOW_RECORDS"] = 50
+    ns["F3_WINDOW_ENTRIES"] = 50
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    acc = ns["_f3_windowed_inspection"](world["shared"], roots, "stage5_cache_v3", True)
+    joined, _bytes, axis = ns["_f3_joined_figures"](acc, world["shared"])
+    block = "\n".join(ns["_f3_candidate_lines_joined"](acc, world["shared"]))
+
+    assert acc["windows"] > 2
+    assert acc["windows_with_no_in_scope_record"] >= 1, (
+        "this fixture must produce at least one window with nothing in scope")
+    assert axis == "unresolved" and not joined.available
+    assert ns["F3_SHARED_SCOPE_WITHHELD_NOTE"].split("{")[0] in block, (
+        "the operator is told the figure is not assessed and never told why")
+    assert str(acc["windows_with_no_in_scope_record"]) in block
+    assert ns["F3_CANDIDATE_NOT_AN_ACTION"] in block, (
+        "the standing not-an-authorisation sentence must survive the extra note")
+
+
+def test_s14_the_scope_split_note_is_absent_when_it_is_not_the_reason(world, contract_module):
+    """Control. The note must not appear on an inspection where every window had scope.
+
+    Without this the note would read as boilerplate attached to every withheld figure, which is
+    exactly as uninformative as the bare "not assessed" it replaces.
+    """
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    # A single window, every record in scope or present: nothing is withheld for scope reasons.
+    acc = ns["_f3_windowed_inspection"](world["local"], roots, "stage5_cache_v3", True)
+    block = "\n".join(ns["_f3_candidate_lines_joined"](acc, world["local"]))
+
+    assert acc["windows_with_no_in_scope_record"] == 0
+    assert ns["F3_SHARED_SCOPE_WITHHELD_NOTE"].split("{")[0] not in block

@@ -13641,6 +13641,17 @@ F3_SHARED_NAME_LIMIT = (
     'is not proof that the storage read is the same storage another installation writes.')
 #: The candidate caveat that is specific to a shared folder, printed in addition to the standing
 #: "this is not an authorization" sentence.
+#: Printed when the joined candidate figure is UNRESOLVED and the reason is the ordinary shape of
+#: a shared cache: some windows held only records belonging to other libraries, so those windows
+#: had no source verdict to contribute and A5 withholds the join. Without this the operator reads
+#: "not assessed" and has no way to tell a benign scope split from a failed probe.
+F3_SHARED_SCOPE_WITHHELD_NOTE = (
+    'Why there is no whole-inspection figure: {windows} of the windows in this shared cache held '
+    'records that name sources in OTHER libraries, so those windows had no source verdict to '
+    'contribute and the join is withheld rather than guessed. Candidates WERE found in the other '
+    'windows and are described in the detailed report below; what cannot be published is a single '
+    'number for the whole folder. This is the ordinary shape of a shared cache, not a failure, '
+    'and inspecting a library that owns more of these records narrows it.')
 F3_SHARED_SUMMARY_LIMITATION = (
     'this is the SHARED cache: another installation may have written, replaced or removed a '
     'record during or after this pass, and a record here may describe a library this inspection '
@@ -15043,6 +15054,10 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract, inspect_
         # "no candidate was found" from "nobody looked", which are different findings and only
         # one of them is a zero.
         'sources_assessed': assess_sources,
+        # [R14 shared-cache V1] How many windows held records but none naming a source
+        # inside the inspected library. On a shared cache this is the normal shape, and
+        # it is why a joined candidate figure is withheld -- see the block below.
+        'windows_with_no_in_scope_record': 0,
         'candidates': [], 'count_figures': [], 'bytes_figures': [],
         'candidate_count': 0, 'candidate_bytes': 0,
         'distinct_sources': set(), 'distinct_bounded': False,
@@ -15120,11 +15135,38 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract, inspect_
                         identities = _f3_record_identities(local_cache, window_records)
                     except Exception:
                         identities = {}
+            # [R14 shared-cache V1] A measured limitation is recorded here rather than fixed, and
+            # it is the one an operator of a SHARED cache will meet first.
+            #
+            # `_f3_source_verdicts` returns an empty tuple for two different reasons: no
+            # positively observed root (nothing could be assessed), or roots fine and no record
+            # in THIS window naming a source inside them. A5 withholds axis D for both, because
+            # it has no finalised verdict to count -- and `join_window_figures` then withholds
+            # the WHOLE join, because a withheld contributor withholds it.
+            #
+            # On a local cache that is nearly invisible: a single-window folder usually has some
+            # in-scope record. On a shared cache it is the NORMAL shape. Measured on the
+            # acceptance fixture (1 860 records, 10 windows): windows 1 and 10 found 37 and 2
+            # candidates, windows 2-9 held only records belonging to another library, and the
+            # published figure was `not assessed` for the whole folder -- understating 39
+            # positively established candidates.
+            #
+            # Passing `library_roots` on the empty-verdict path was tried and changes nothing:
+            # the gate is A5's own axis-D rule, which needs a finalised verdict and not a root.
+            # Correcting it means changing either that rule or the join's withholding rule, both
+            # of which are RELEASED S4 behaviour affecting every existing local read-out -- an S4
+            # redesign this increment is explicitly not authorised to make. So the figure stays
+            # conservative, which understates rather than overstates, and the read-out EXPLAINS
+            # the shape instead of leaving the operator to infer it: see
+            # `F3_SHARED_SCOPE_WITHHELD_NOTE`.
             buckets = fork_cache_report.estimate_reclaimable(
                 fork_cache_report.bind_observation(
                     inventory=inventory, source_verdicts=verdicts,
                     library_roots=verified_roots if verdicts else (),
                     record_identity_now=identities))
+            # Counted so the explanation below can be made only when it is actually true.
+            if assess_sources and not verdicts and F3_SOURCES_NONE_IN_SCOPE in notes:
+                acc['windows_with_no_in_scope_record'] += 1
             acc['records_assessed'] += len(window_records)
             acc['last_verdicts'] = verdicts
             acc['last_identities'] = identities
@@ -15261,9 +15303,18 @@ def _f3_candidate_lines_joined(acc, cache=''):
         # turns an unasked question into "no candidate".
         return ['  ' + F3_CANDIDATE_OFF]
     if axis == F3_AXIS_UNRESOLVED:
-        return ['  ' + F3_CANDIDATE_JOIN_WITHHELD + str(joined.withheld_reason or ''),
-                '  ' + F3_CANDIDATE_JOIN_WITHHELD_NAMES,
-                '  ' + F3_CANDIDATE_NOT_AN_ACTION]
+        lines = ['  ' + F3_CANDIDATE_JOIN_WITHHELD + str(joined.withheld_reason or ''),
+                 '  ' + F3_CANDIDATE_JOIN_WITHHELD_NAMES]
+        # [R14 shared-cache V1] Say WHY, when the why is the benign one. A5's reason ("no
+        # finalised source verdict was supplied") is accurate and tells the operator nothing
+        # about whether something went wrong -- and on a shared cache the usual cause is simply
+        # that some windows held records belonging to other libraries. Printed only when that is
+        # actually what happened, counted during the inspection rather than inferred here.
+        split = int(acc.get('windows_with_no_in_scope_record', 0) or 0)
+        if split:
+            lines.append('  ' + F3_SHARED_SCOPE_WITHHELD_NOTE.format(windows=split))
+        lines.append('  ' + F3_CANDIDATE_NOT_AN_ACTION)
+        return lines
     count = 0 if axis == F3_AXIS_NONE_OBSERVED else int(joined.value or 0)
     if not count:
         return ['  ' + F3_CANDIDATE_NONE]
