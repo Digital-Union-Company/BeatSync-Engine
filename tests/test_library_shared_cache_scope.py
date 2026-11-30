@@ -792,8 +792,13 @@ def test_u1_a_foreign_only_window_is_an_established_zero_not_an_unknown(world, c
     for i in range(10):
         _write(only_foreign, 4000 + i, world["tmp"] / "OtherLibrary" / f"f_{i}.mp4")
     inv = _unbounded(ns, only_foreign, roots, contract_module)
+    # `sources_requested=True` is REQUIRED from the final increment onward, and supplying it is
+    # the point rather than an accommodation: the operator asking for the source half is what
+    # makes "no source is missing here" a finding this pass is allowed to publish. Group V's
+    # `test_v1` is the control -- the identical observation with the opt-in withheld.
     buckets = a5.estimate_reclaimable(a5.bind_observation(
-        inventory=inv, source_verdicts=(), library_roots=roots, record_identity_now={}))
+        inventory=inv, source_verdicts=(), library_roots=roots, record_identity_now={},
+        sources_requested=True))
 
     assert inv.scope_assessed and inv.scope_counts.get(a3.SCOPE_IN, 0) == 0
     assert inv.scope_counts.get(a3.SCOPE_OUT, 0) == 10
@@ -840,9 +845,12 @@ def test_u2_everything_that_is_not_a_proof_still_withholds(world, contract_modul
         elif case == "scope-not-assessed":
             object.__setattr__(inv, "scope_assessed", False)
 
+    # The opt-in is granted in EVERY case here, so each case is withheld by the one condition it
+    # actually removes. Omitting it would let condition 0 withhold all five, and the parametrised
+    # control would then prove nothing about the conditions it names.
     buckets = a5.estimate_reclaimable(a5.bind_observation(
         inventory=inv, source_verdicts=(), library_roots=supplied_roots,
-        record_identity_now={}))
+        record_identity_now={}, sources_requested=True))
     assert buckets.confirmed_missing.value is None, (
         f"{case}: a figure was published where nothing was established")
     assert buckets.candidate_count.value is None, case
@@ -1075,3 +1083,323 @@ def test_u12_a_configuration_change_during_a_continuation_does_not_switch_folder
         f"the inspection switched folders mid-continuation: {seen['dirs']}")
     assert "other_cache_" not in "".join(
         str(getattr(c, "source_path", "")) for c in (acc.get("candidates") or ()))
+
+
+# =============================================================================================
+# Group V -- the final bounded correctness checks
+#
+# Two narrow edge cases in the R2 aggregation correction, both REPRODUCED against the committed
+# R2 tree before anything was changed, plus the wording that correction made obsolete.
+#
+#   A. the predicate read A3's `inspection_roots` and `scope_counts`, neither of which is a
+#      statement that the operator asked for the source half -- so a pass forbidden to look at a
+#      single source file still published `0 records (exact)`;
+#   B. A3 bumps `scope_counts` only inside the parsed-payload branch, so a positively classified
+#      SUBSET passed as proof about the WHOLE consumed population;
+#   C. the record checkbox still promised the pass "never targets the shared analysis-cache
+#      folder", printed directly above the selector that offers it.
+#
+# `test_v4` is the one that matters most: it is the regression guard for the FIRST attempt at B,
+# which used `records_recognised` as its denominator and so rebuilt the very defect R2 corrected.
+# =============================================================================================
+
+
+def test_v1_a_pass_that_was_never_allowed_to_look_publishes_no_measured_zero(world,
+                                                                             contract_module):
+    """A: consent is carried, never deduced from the evidence.
+
+    The control for `test_u1`: the SAME observation over the SAME shape of entirely foreign
+    folder, with the one difference that the operator did not tick the source box. Every one of
+    conditions 1-7 is satisfied here -- verified roots, scope assessed, no in-scope record, no
+    stray key, a stable joinable pass, a fully accounted parse ledger -- which is exactly why the
+    opt-in has to be its own condition: the evidence cannot distinguish these two cases, and only
+    the request can.
+    """
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    folder = world["tmp"] / "ForeignNoOptIn"
+    folder.mkdir()
+    for i in range(10):
+        _write(folder, 6000 + i, world["tmp"] / "OtherLibrary" / f"f_{i}.mp4")
+    inv = _unbounded(ns, folder, roots, contract_module)
+
+    granted = a5.estimate_reclaimable(a5.bind_observation(
+        inventory=inv, source_verdicts=(), library_roots=roots, record_identity_now={},
+        sources_requested=True))
+    withheld = a5.estimate_reclaimable(a5.bind_observation(
+        inventory=inv, source_verdicts=(), library_roots=roots, record_identity_now={}))
+
+    assert granted.confirmed_missing.value == 0, "the opt-in case is test_u1 and must still hold"
+    assert granted.confirmed_missing.exactness == a5.EXACT
+    assert withheld.confirmed_missing.value is None, (
+        "a measured zero was published for a source question nobody asked")
+    assert withheld.confirmed_missing.exactness != a5.EXACT
+    assert withheld.candidate_count.value is None, "D-prime must follow axis D here too"
+    assert withheld.candidate_bytes.value is None, (
+        "a byte total is a measurement and must be withheld with the count it belongs to")
+
+
+@pytest.mark.parametrize("supplied", [False, None, 0, "", "yes", 1, "true"])
+def test_v2_only_the_boolean_true_is_consent(supplied, world, contract_module):
+    """A: `is True`, so nothing that merely looks true can stand in for a tick.
+
+    `"yes"`, `1` and `"true"` are the cases that matter: all three are truthy, and a truthiness
+    test would read any of them as permission. The record and source gates in `gui.py` have used
+    `is not True` since S1 for this reason, and the figure must not be laxer than the probe.
+    """
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    folder = world["tmp"] / f"Consent_{abs(hash(repr(supplied))):x}"
+    folder.mkdir()
+    for i in range(8):
+        _write(folder, 6100 + i, world["tmp"] / "OtherLibrary" / f"f_{i}.mp4")
+    inv = _unbounded(ns, folder, roots, contract_module)
+
+    obs = a5.bind_observation(inventory=inv, source_verdicts=(), library_roots=roots,
+                              record_identity_now={}, sources_requested=supplied)
+    assert obs.sources_requested is False, (
+        f"{supplied!r} was carried as consent; only the boolean True may be")
+    assert a5.estimate_reclaimable(obs).confirmed_missing.value is None
+
+
+def test_v3_a_subset_that_could_be_scoped_is_not_proof_about_the_whole_population(
+        world, contract_module):
+    """B: positively foreign records beside recognised records that never reached the classifier.
+
+    The six unscopeable records are recognised, consumed and charged -- they are simply not
+    parseable, so `_classify_scope` is never called for them and conditions 3, 4 and 5 cannot
+    see them at all. Any one of them could name a source inside the inspected library, so the
+    eligible population is not established as empty and the figure is withheld.
+    """
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    folder = world["tmp"] / "ForeignPlusUnknown"
+    folder.mkdir()
+    for i in range(20):
+        _write(folder, 6200 + i, world["tmp"] / "OtherLibrary" / f"f_{i}.mp4")
+    for i in range(6300, 6304):          # malformed: truncated JSON
+        (folder / _name(i)).write_text(
+            '{"cache_contract": "stage5_cache_v3", "video_file": ', encoding="utf-8")
+    for i in range(6400, 6402):          # valid JSON that is not an object
+        (folder / _name(i)).write_text('["not", "an", "object"]', encoding="utf-8")
+    inv = _unbounded(ns, folder, roots, contract_module)
+
+    scoped = sum(inv.scope_counts.values())
+    assert inv.scope_counts.get(a3.SCOPE_IN, 0) == 0, "nothing in scope -- conditions 3-5 pass"
+    assert inv.scope_counts.get(a3.SCOPE_OUT, 0) == 20
+    assert set(inv.scope_counts) == {a3.SCOPE_OUT}, "no stray scope key -- condition 4 passes"
+    assert inv.records_attempted == 26, inv.records_attempted
+    assert scoped == 20, "six consumed records never reached the scope question"
+    assert sum(v for k, v in inv.parse_counts.items() if k != a3.PARSE_OK) == 6
+
+    buckets = a5.estimate_reclaimable(a5.bind_observation(
+        inventory=inv, source_verdicts=(), library_roots=roots, record_identity_now={},
+        sources_requested=True))
+    assert buckets.confirmed_missing.value is None, (
+        "a classified subset was published as proof about the whole consumed population")
+    assert buckets.candidate_count.value is None
+    assert buckets.candidate_bytes.value is None
+    # And axis G still reports what it genuinely established. Withholding D must not suppress
+    # the scope finding, which is the useful half of a foreign-cache read-out.
+    assert buckets.out_of_scope.value == 20, buckets.out_of_scope
+
+
+def test_v4_the_accounting_check_does_not_withhold_an_ordinary_continuation_window(
+        world, contract_module):
+    """B, the regression guard -- and the reason this test exists at all.
+
+    The first attempt at `test_v3`'s condition compared `sum(scope_counts.values())` against
+    `records_recognised`, which looked obviously right and was measurably wrong: a window
+    RECOGNISES the record past its ceiling in order to detect the ceiling, then commits its
+    cursor before it and leaves that record to the next window. So every full window reports
+    `records_recognised == max_records + 1` against `records_attempted == max_records`, the
+    comparison failed on every window, and windows 2-9 of the 1 860-record fixture went straight
+    back to `not assessed` with the joined figure `unresolved` -- the exact aggregation defect R2
+    was raised to correct, rebuilt by a safety check meant to narrow it.
+
+    So this asserts the ledger shape directly, on a real bounded window, and then asserts that
+    such a window still qualifies. A whole-folder total per continuation window is precisely what
+    condition 7 must NOT require.
+    """
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    folder = world["tmp"] / "ManyForeign"
+    folder.mkdir()
+    for i in range(60):
+        _write(folder, 6500 + i, world["tmp"] / "OtherLibrary" / f"f_{i}.mp4")
+
+    window = a3.read_records(
+        str(folder), is_record_name=ac.is_record_name, contract=contract_module,
+        inspection_roots=roots, resume_after="", max_entries=1_000, max_records=25,
+        max_record_bytes=1_000_000, max_total_bytes=50_000_000, max_reported_names=25)
+
+    assert window.records_attempted == 25, window.records_attempted
+    assert window.records_recognised == 26, (
+        "the look-ahead that detects the ceiling is the whole point of this test")
+    assert window.entries_consumed == 25, "the cursor commits BEFORE the look-ahead record"
+    assert sum(window.scope_counts.values()) == 25
+    assert window.records_recognised != sum(window.scope_counts.values()), (
+        "recognition is not an accounting denominator, and this is why")
+
+    buckets = a5.estimate_reclaimable(a5.bind_observation(
+        inventory=window, source_verdicts=(), library_roots=roots, record_identity_now={},
+        sources_requested=True))
+    assert buckets.confirmed_missing.value == 0, (
+        "an ordinary bounded continuation window was withheld; this rebuilds the R2 defect")
+    assert buckets.confirmed_missing.exactness == a5.EXACT
+
+
+def test_v5_the_accounting_reads_the_parse_ledger_and_not_recognition():
+    """B, structurally: the denominator is pinned, from A5's own source.
+
+    `test_v4` catches the regression on this repository's fixtures. This catches it on a fixture
+    nobody has written yet, by asserting what the predicate is allowed to read -- the same
+    discipline `test_u3` applies to explanatory strings.
+    """
+    # `_func` resolves names in `gui.py`; this predicate lives in A5, so the node is taken from
+    # A5's own source. `_code` then strips the docstring and `ast.unparse` drops every comment,
+    # so the prose above the predicate -- which names `records_recognised` at length, explaining
+    # why it is wrong -- cannot satisfy or break a single assertion below.
+    with open(_SRC_A5, encoding="utf-8") as handle:
+        a5_tree = ast.parse(handle.read())
+    node = next(n for n in ast.walk(a5_tree) if isinstance(n, ast.FunctionDef)
+                and n.name == "_positively_empty_eligible_population")
+    body = _code(node)
+    assert "parse_counts" in body, "condition 7 must read A3's parse ledger"
+    assert "PARSE_OK" in body
+    assert "records_recognised" not in body, (
+        "recognition includes the ceiling look-ahead and must not be an accounting denominator")
+
+
+def test_v6_the_record_opt_in_no_longer_promises_a_local_only_pass():
+    """C: the obsolete claims are gone, and the limit that is still true is still stated."""
+    ns = load_f3()
+    label = ns["LABEL_LIBRARY_INVENTORY_RECORDS"]
+    info = ns["INFO_LIBRARY_INVENTORY"]
+
+    assert "never targets the shared" not in label, (
+        "the panel promised something the cache selector makes false")
+    assert "OWN LOCAL" not in label
+    assert "off by default" in label, "the default-off statement is load-bearing and stays"
+    assert "NAMES" in label, "the alias limit is still true and still worth reading twice"
+
+    assert "Only the record half is bound to this installation" not in info
+    assert "it targets this installation's own local cache folder" not in info
+    assert "optionally of this installation's own local analysis-cache records" not in info
+    for kept in ("Nothing here deletes, moves, creates or changes any file or folder",
+                 "**The Media Library half inspects the folder you supply, whichever folder "
+                 "that is.**",
+                 "**Record reading is off by default.**",
+                 "they do not prove the two folders are different storage",
+                 "The Discarded folder is not part of this read-out"):
+        assert kept in info, f"an unrelated statement was lost from the panel copy: {kept!r}"
+
+
+def test_v7_both_default_off_opt_ins_and_every_input_position_are_preserved():
+    """C: wording only. The widget set and its order are asserted, not described.
+
+    "No GUI redesign" is checked rather than promised: the Media Library accordion's inputs are
+    read out of `create_ui`'s own AST, in source order, and pinned as an exact list -- so adding,
+    removing, reordering or re-defaulting a control fails here even if every label still reads
+    correctly.
+    """
+    gui_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "src", "gui.py")
+    with open(gui_path, encoding="utf-8") as handle:
+        tree = ast.parse(handle.read())
+    create_ui = next(node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef) and node.name == "create_ui")
+
+    found = []
+    for node in ast.walk(create_ui):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name) or not target.id.startswith("library_inventory"):
+            continue
+        func = node.value.func
+        kind = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "?")
+        kwargs = {kw.arg: kw.value for kw in node.value.keywords}
+        default = kwargs.get("value")
+        found.append((target.id, kind,
+                      default.value if isinstance(default, ast.Constant) else None))
+
+    assert found == [
+        ("library_inventory_folder", "Textbox", None),
+        ("library_inventory_records", "Checkbox", False),
+        ("library_inventory_sources", "Checkbox", False),
+        ("library_inventory_scope", "Radio", None),
+        ("library_inventory_btn", "Button", None),
+        ("library_inventory_box", "Textbox", None),
+    ], found
+
+
+def test_v8_both_rendered_blocks_carry_the_opt_in(world, contract_module):
+    """A, in the rendered read-out -- and at BOTH of the panel's `bind_observation` call sites.
+
+    There are two, they produce different parts of one screen, and they failed together: the
+    windowed inspection that feeds the SUMMARY, and the detailed block that re-binds the last
+    window's own evidence. Fixing either alone would leave a read-out whose two halves disagree
+    about whether a zero was measured, which is worse than the defect.
+
+    Driven through `_f3_windowed_inspection` / `_f3_summary_lines` / `_f3_record_lines` rather
+    than the whole handler, following `test_u5`: the handler's scope resolution needs a real
+    filesystem, and this test is about the figures, not about path resolution.
+
+    Read under the LOCAL scope deliberately. `sources_requested` is a statement about the
+    REQUEST, so it is scope-independent, and the local scope needs no resolver -- which keeps
+    this test about the opt-in rather than about path resolution. The shared scope's own figures
+    are `test_u5` and `test_u6`. (Configuring this folder as the SHARED cache and then reading it
+    locally is refused instead, by R2's alias check -- correctly, and measured while writing
+    this.)
+    """
+    foreign = world["tmp"] / "ForeignBothBlocks"
+    foreign.mkdir()
+    for i in range(12):
+        _write(foreign, 6600 + i, world["tmp"] / "OtherLibrary" / f"f_{i}.mp4")
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+
+    for requested, measured_expected in ((False, False), (True, True)):
+        acc = ns["_f3_windowed_inspection"](str(foreign), roots, contract_module, requested)
+        summary = "\n".join(ns["_f3_summary_lines"](acc, world["lib"], str(foreign), 3, 4096,
+                                                    LOCAL))
+        # In windowed mode the record half returns `{'lines': [...], 'acc': ...}`, because the
+        # caller needs the accumulation as well as the text. Joining the mapping itself would
+        # silently join its KEYS and assert against `'lines\nacc'`.
+        produced = ns["_f3_record_lines"](str(foreign), roots, requested, True)
+        detail = "\n".join(produced["lines"] if isinstance(produced, dict) else produced)
+
+        # Only the SOURCE axes, by their own printed labels. A blanket search for
+        # "0 records (exact)" over either block is wrong and was measured wrong: the detailed
+        # block legitimately carries other axes' established zeros -- axis F's
+        # "obsolete: 0 records (exact)" over 12 fully covered records, axis E's resolvable-path
+        # zero -- and none of those depends on the source opt-in.
+        axes = {
+            "summary": [ln for ln in summary.splitlines()
+                        if "confirmed-missing candidate:" in ln
+                        or "candidate record bytes:" in ln],
+            "detailed block": [ln for ln in detail.splitlines()
+                               if "D source confirmed missing:" in ln
+                               or "D' candidates:" in ln
+                               or "D' candidate record bytes:" in ln],
+        }
+        for block, lines in axes.items():
+            assert lines, f"the {block} printed no source-axis line at all"
+            joined = " | ".join(lines)
+            if measured_expected:
+                assert "(exact)" in joined, (
+                    f"the {block} withheld a population the opt-in established -- that is R2")
+                assert "0 records (exact)" in joined
+            else:
+                assert "(exact)" not in joined, (
+                    f"the {block} published a measured source figure for an unasked question: "
+                    f"{joined}")
+                assert "not assessed" in joined, (
+                    f"the {block} must SAY the question was not put, not merely omit a figure")
+
+        # Axis G is unaffected in BOTH cases, and that is the point of the feature: which records
+        # belong to the inspected library is a scope fact the operator may see without
+        # authorising a single source probe.
+        assert "12 records (exact)" in detail, (
+            "withholding the source axis must not suppress the scope finding beside it")

@@ -13461,11 +13461,18 @@ def _on_library_cache_report_click(probe_shared_folder=False):
 #: the one worth putting in a title.
 LABEL_LIBRARY_INVENTORY = 'Media Library inventory (read-only)'
 LABEL_LIBRARY_INVENTORY_FOLDER = 'Media Library folder to inspect'
+#: [R14 shared-cache final / C] Scope-neutral. Until V1 the record pass could only ever read this
+#: installation's own local folder, and saying so was the honest description; V1 made the cache a
+#: selection, which turned "never targets the shared analysis-cache folder" into a promise the
+#: panel no longer keeps -- printed directly above a selector offering that very folder. The
+#: NAME-comparison limit is kept word for word, because it is still exactly true and still the
+#: thing worth reading twice: it now guards both directions, refusing a local folder that matches
+#: the configured shared one and a shared folder that resolves onto the local cache.
 LABEL_LIBRARY_INVENTORY_RECORDS = (
-    "Also read this installation's OWN LOCAL analysis-cache records (off by default; the record "
-    'pass never targets the shared analysis-cache folder, but it compares folder NAMES and so '
-    'cannot prove two names are not one folder - read the limit note in the read-out before '
-    'ticking this)')
+    'Also read analysis-cache records (off by default; reads the ONE cache you select below - '
+    "this installation's own local cache unless you choose the shared one. The checks compare "
+    'folder NAMES and so cannot prove two names are not one folder - read the limit note in the '
+    'read-out before ticking this)')
 #: [FORK] Digital-Union (R14-B S1). The SECOND default-off tick, and deliberately a second one
 #: rather than more work hidden behind the first: reading this installation's own records and
 #: going out to look for the operator's media are different questions about different folders,
@@ -13479,9 +13486,16 @@ LABEL_LIBRARY_INVENTORY_SOURCES = (
     'listing per folder and one status read per file. It opens no media, changes nothing, and a '
     'record whose source is gone is still never a record this read-out says you may remove.')
 LABEL_LIBRARY_INVENTORY_BUILD = 'Build inventory'
+#: [R14 shared-cache final / C] The two obsolete claims are replaced, and nothing else: the record
+#: half is bound to a SELECTED cache rather than to this installation, so "optionally of this
+#: installation's own local analysis-cache records", "Only the record half is bound to this
+#: installation" and "it targets this installation's own local cache folder" each described a
+#: panel that no longer exists. Everything that is still true is left as it stands -- the
+#: nothing-is-modified paragraph, the absolute-path refusal, the Media-Library-half paragraph, the
+#: NAME-comparison limit and the Discarded-folder exclusion.
 INFO_LIBRARY_INVENTORY = (
-    'A read-only read-out of one Media Library folder you name, and optionally of this '
-    "installation's own local analysis-cache records. Nothing here deletes, moves, creates or "
+    'A read-only read-out of one Media Library folder you name, and optionally of one '
+    'analysis-cache folder you select. Nothing here deletes, moves, creates or '
     'changes any file or folder, nothing here is a recommendation to remove anything, and no '
     'figure here is offered as reclaimable space.\n\n'
     'Name the folder as a plain absolute path. A blank, relative, quoted or environment-'
@@ -13490,12 +13504,13 @@ INFO_LIBRARY_INVENTORY = (
     '**The Media Library half inspects the folder you supply, whichever folder that is.** It '
     'does not recognise the shared analysis-cache folder and does not refuse it: if you type '
     'that folder here, that folder is what gets listed and counted. Only the record half is '
-    'bound to this installation.\n\n'
-    "**Record reading is off by default.** Ticked, it targets this installation's own local "
-    'cache folder, accepted only after its typed and resolved paths are both compared against '
-    'the shared folder configured at startup. Those checks compare NAMES: they do not prove the '
-    'two folders are different storage. If your local and shared analysis-cache folders may be '
-    'two names for the same folder, do not tick the box.\n\n'
+    'bound to the cache you select below.\n\n'
+    '**Record reading is off by default.** Ticked, it reads the one cache selected below - this '
+    "installation's own local folder, or the shared folder configured at startup - and that "
+    'folder is accepted only after its typed and resolved paths are compared against the other '
+    "scope's. Those checks compare NAMES: they do not prove the two folders are different "
+    'storage. If your local and shared analysis-cache folders may be two names for the same '
+    'folder, do not tick the box.\n\n'
     'The Discarded folder is not part of this read-out. Record reading is off until you tick '
     'its own box **and** press the button below.')
 
@@ -15191,10 +15206,19 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract, inspect_
             # nothing in scope -- is NOT decided here and NOT read off a note. A5 decides it from
             # A3's own `scope_counts` and `inspection_roots`; see
             # `_positively_empty_eligible_population`.
+            #
+            # [R14 shared-cache final / A] `sources_requested` carries the OPT-IN itself, which is
+            # a fact about what the operator asked for and is not recoverable from the evidence:
+            # `inspection_roots` go to A3 for scope classification either way -- the operator may
+            # see which records belong to the library they named without authorising a single
+            # source probe -- so without this argument A5 could, and did, publish a measured zero
+            # on a pass that never looked. It is `assess_sources`, the same resolved boolean that
+            # gates the probe above, so the figure and the probe cannot disagree about consent.
             buckets = fork_cache_report.estimate_reclaimable(
                 fork_cache_report.bind_observation(
                     inventory=inventory, source_verdicts=verdicts,
                     library_roots=verified_roots if (verdicts or assess_sources) else (),
+                    sources_requested=assess_sources,
                     record_identity_now=identities))
             # [R14 shared-cache R2 / F2] A5's OWN scope figure for this window, kept so the whole
             # inspection can report a joined scope population instead of the last window's.
@@ -15675,6 +15699,10 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
         fork_cache_report.bind_observation(
             inventory=inventory,
             source_verdicts=source_verdicts,
+            # [R14 shared-cache final / A] The same opt-in the heading above branches on, handed
+            # to A5 so its candidate axis cannot claim a measured zero for a question this
+            # read-out has just told the operator it did not ask. `is True` to match the gate.
+            sources_requested=(inspect_sources is True),
             library_roots=verified_roots if source_verdicts else (),
             record_identity_now=identity_now))
 

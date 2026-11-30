@@ -1748,6 +1748,23 @@ Three constraints decide whether that report is honest:
 > Owner approval was **evidence-based**. See `CHANGELOG-FORK.md` (2026-11-30, Released) for the
 > merge identities and the full accepted-evidence list.
 
+> **R14 SHARED-CACHE INSPECTION — FINAL BOUNDED CORRECTIONS, 2026-12-01.** Two narrow edge cases
+> in R2's correction, both reproduced on the committed R2 tree before anything was edited. A
+> measured zero now requires that **someone asked**: the predicate read A3's inspection roots and
+> scope counts, neither of which is a statement that the source box was ticked, so a pass
+> forbidden to look still published `0 records (exact)` beside its own "not inspected — tick BOTH
+> boxes" sentence. The probe itself never ran, so the breach was in the figure rather than the
+> filesystem. And a **classified subset is not proof about the whole consumed population**: A3
+> counts scope only for parsed payloads, so malformed, non-object, unreadable, oversized and
+> not-read records were invisible to every scope condition — the population must now account for
+> itself from A3's parse ledger. The first attempt at that check used `records_recognised` and
+> **rebuilt the R2 defect**, because a window recognises the record past its ceiling to detect the
+> ceiling; `test_v4` is the permanent guard. Both R2 results re-verified unchanged (39 candidates /
+> 8 152 bytes, and the 120-record foreign control's truthful exact zero). Panel copy that promised
+> a local-only record pass is now scope-neutral, wording only, with the widget set and both
+> default-off values pinned from `create_ui`'s AST. Still read-only, still no maintenance action,
+> so every bullet below remains unbuilt.
+>
 > **R14 SHARED-CACHE INSPECTION R2 — source only, 2026-11-30, NOT released.** V1's scope
 > selection worked; reporting a shared cache did not. A window holding only records from another
 > library was treated as an unresolved in-scope assessment, so one such window withheld the whole

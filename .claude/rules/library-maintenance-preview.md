@@ -511,6 +511,60 @@ read-out. The panel title stopped claiming "(local only)" for the same reason.
 **The folder is bound once.** A Settings change during a continuation does not redirect the
 inspection; `test_u12` watches every `read_records` call and requires them all to name one folder.
 
+### Final — an established zero needs BOTH a request and an accounted population
+
+Two conditions were added to `_positively_empty_eligible_population`, making eight. Both close a
+hole that R2's six could not see, and both were **reproduced on the committed R2 tree first**.
+
+**Condition 0 — the operator asked.** `Observation.sources_requested` carries the source opt-in,
+defaults to `False`, and is tested `is True`. It is **carried, never deduced**: A3 receives
+`inspection_roots` in order to classify *scope*, which an operator may see without authorising a
+single source probe, so verified roots and a complete `scope_counts` are present either way and
+say nothing whatever about permission. With record reading on and source checking off over an
+entirely foreign cache, R2 published `0 records (exact)` and `0 bytes (exact)` in a read-out that
+also said "not inspected — tick BOTH boxes". The probe itself never ran — zero library listings and
+zero status reads, counted through a wrapped `os` — so the breach was in the *figure*, not the
+filesystem. Supplied at **both** `bind_observation` call sites (`_f3_windowed_inspection_iter` for
+the summary, `_f3_record_lines_iter` for the detailed block): fixing one leaves a screen whose
+halves disagree about whether a zero was measured. `test_v1` is the control for `test_u1` — the
+same observation with the tick withheld — and `test_v2` pins `"yes"`, `1` and `"true"` as **not**
+consent, because the figure must not be laxer than the probe gate.
+
+**Condition 7 — the population accounts for itself.** A3 bumps `scope_counts` *inside* the
+parsed-payload branch, so a malformed, non-object, unreadable, vanished, oversized or not-read
+record never reaches `_classify_scope` and is invisible to conditions 3, 4 and 5 alike. 40 foreign
+records beside 4 malformed and 2 non-object ones gave `scope_counts == {scope_out: 40}`, no stray
+key, no in-scope record — and an EXACT zero over six records of unknown scope (`test_v3`). The
+check reads A3's **parse ledger**: `sum(parse_counts.values()) == parse_counts[PARSE_OK]` and
+`sum(scope_counts.values()) == parse_counts[PARSE_OK]`. Same shape as A3's own
+`completion_accounted == records_parsed`, for the same reason.
+
+> **`records_recognised` is not an accounting denominator, and `test_v4` exists because trying it
+> rebuilt the defect R2 was raised to correct.** A window recognises the record **past** its
+> ceiling in order to detect the ceiling, then commits its cursor before it and leaves that record
+> to the next window — so every full window reports `records_recognised == max_records + 1` against
+> `records_attempted == max_records`. Comparing against recognition failed on every window and sent
+> windows 2–9 of the 1 860-record fixture back to `not assessed` with the join `unresolved`. The
+> parse ledger counts only what the window consumed, so the look-ahead is excluded by construction.
+> `test_v5` pins the denominator structurally, from A5's own AST, for a fixture nobody has written
+> yet.
+
+Condition 7 compares a window's own two ledgers against each other — **never** a whole-folder
+total. That distinction is the whole reason it is not `counts_exact` by another name: requiring a
+folder total per continuation window would withhold every window of a large folder, which is
+precisely the R2 defect.
+
+**Withholding axis D never suppresses axis G.** Which records belong to the inspected library is a
+scope fact, and it is reported in both cases — asserted in `test_v3` and `test_v8`. On a foreign
+cache that is the useful half of the read-out.
+
+**The panel copy is scope-neutral.** The record checkbox promised the pass "never targets the
+shared analysis-cache folder" directly above the selector offering it, and the info block said the
+record half is "bound to this installation"; both predate V1's selector. The NAME-comparison limit
+is kept **word for word** — still exactly true, and now guarding both directions. `test_v7` pins
+the accordion's widgets, their order and both default-off values as an exact list taken from
+`create_ui`'s own AST, so "wording only" is checked rather than promised.
+
 ### The limitation an operator of a shared cache meets first
 
 > **SUPERSEDED BY R2.** This section is the V1 record and is kept as written, because it is what

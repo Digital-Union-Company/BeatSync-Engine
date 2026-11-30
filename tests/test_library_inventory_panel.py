@@ -1959,7 +1959,7 @@ def test_g7_no_a4_observation_is_bound_beside_a_local_record_inventory():
     assert sites, "no bind_observation call site"
     for site in sites:
         assert set(_kwargs(site)) == {"inventory", "source_verdicts", "library_roots",
-                                      "record_identity_now"}, _kwargs(site)
+                                      "record_identity_now", "sources_requested"}, _kwargs(site)
     kw = _kwargs(sites[0])
     # R14-B S1 added the two LOCAL-evidence keywords and nothing else. The ban list below is the
     # actual subject of this test and is unchanged: what must never be bound here is A4's SHARED
@@ -1969,8 +1969,15 @@ def test_g7_no_a4_observation_is_bound_beside_a_local_record_inventory():
     # record name -> re-observed stat identity for the records THIS inventory already lists, so
     # it describes the same population again rather than introducing a second one. The ban list
     # below is still the subject of this test and is unchanged.
+    # R14 shared-cache FINAL added `sources_requested`, and it is admitted on the same grounds as
+    # the three before it: it introduces NO second population, because it is not an observation
+    # at all -- it is the boolean the operator's source-state tick resolved to, carrying the
+    # REQUEST rather than any folder, path, measurement or verdict. It cannot name a shared
+    # selection, so the hazard this test exists for is untouched. (It is also why the figure can
+    # no longer claim a measured zero for a question nobody asked; see group V.) The ban list
+    # below remains the subject of this test and remains unchanged.
     assert set(kw) == {"inventory", "source_verdicts", "library_roots",
-                       "record_identity_now"}, kw
+                       "record_identity_now", "sources_requested"}, kw
     bodies = _f3_bodies()
     for forbidden in ("inspect_location", "fork_cache_location", "CacheLocationReport",
                       "flat_measurement", "categories="):

@@ -20,6 +20,66 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### R14 shared-cache inspection — final bounded corrections: consent is carried, and a subset is not a population — 2026-12-01 (**source only at this commit; release status recorded below after merge**)
+
+Two narrow edge cases in R2's aggregation correction, both **reproduced against the committed R2
+tree before anything was edited**, plus the panel copy that correction made obsolete.
+
+**A measured zero now requires that someone asked.** `_positively_empty_eligible_population` read
+A3's `inspection_roots` and `scope_counts` — and neither is a statement that the operator ticked
+the source box. A3 is handed `inspection_roots` to classify *scope*, which the operator may
+legitimately see without authorising a single source probe, so every one of R2's six conditions is
+satisfiable by a pass that was forbidden to look. Measured: record reading on, source checking
+off, over a 40-record entirely foreign cache published `0 records (exact)` and `0 bytes (exact)` in
+the same read-out that said "not inspected — tick BOTH boxes to measure candidates". The
+filesystem half of the opt-in was never breached — **zero** library listings and **zero** status
+reads, counted through a wrapped `os` — but a figure nobody was allowed to measure read as
+measured, and in a report that is the half that matters. `Observation.sources_requested` now
+carries the opt-in itself, defaulting to `False`, tested `is True` so that `"yes"`, `1` and
+`"true"` are not consent, and supplied at **both** of the panel's `bind_observation` call sites —
+the windowed inspection behind the summary and the detailed block that re-binds the last window —
+because fixing one would leave a screen whose two halves disagree about whether a zero was
+measured.
+
+**A classified subset is not proof about the whole consumed population.** A3 bumps `scope_counts`
+*inside* the parsed-payload branch, so a malformed, non-object, unreadable, vanished, oversized or
+not-read record never reaches `_classify_scope` and is invisible to the scope conditions — they can
+only see records that got a scope. Measured: 40 foreign records beside 4 malformed and 2
+non-object ones gave `scope_counts == {scope_out: 40}` with no stray key and no in-scope record,
+and `0 records (exact)` was published over six records whose scope nobody had worked out, any one
+of which could have named a missing source inside the library. The population must now account for
+itself, from A3's own parse ledger: every attempted record parsed, and every parsed record scoped.
+
+**The first attempt at that check rebuilt the very defect R2 exists to correct, and the regression
+guard is the test that matters most here.** Comparing against `records_recognised` looked obviously
+right and was measurably wrong: a window **recognises the record past its ceiling in order to
+detect the ceiling**, then commits its cursor before it and leaves that record to the next window.
+Every full window therefore reports `records_recognised == 201` against `records_attempted == 200`,
+the comparison failed on every window, and windows 2–9 of the 1 860-record fixture went straight
+back to `not assessed` with the join `unresolved`. The parse ledger carries only records the window
+actually consumed, so the look-ahead is excluded by construction rather than by a special case —
+and condition 7 compares a window's own two ledgers against each other, never a whole-folder total,
+which is what keeps it from being `counts_exact` by another name.
+
+Both R2 results are preserved and re-verified: the 1 860-record fixture still publishes **39
+candidates and 8 152 bytes** with windows 2–9 still `exact 0`, and the entirely foreign 120-record
+control still publishes a truthful **exact zero**. Withholding axis D never suppresses axis G — the
+scope finding stands beside it, which is the useful half of a foreign-cache read-out.
+
+**Panel copy caught up with the selector.** The record checkbox still promised that the pass "never
+targets the shared analysis-cache folder", printed directly above the selector that offers it, and
+the info block still said the record half is "bound to this installation". Both are now
+scope-neutral. The NAME-comparison limit is kept word for word — it is still exactly true, and it
+now guards both directions. Wording only: the widget set, order and both default-off values are
+pinned as an exact list read out of `create_ui`'s own AST, so adding, removing, reordering or
+re-defaulting a control fails even if every label still reads correctly.
+
+**14 new tests** (group V). `test_u1` and `test_u2` now supply the opt-in explicitly — a newly
+required input, not a loosened assertion; without it `test_u2`'s five cases would all withhold via
+the new condition and prove nothing about the ones they name. Gate: **the whole repository**,
+justified by the integration delta rather than merely repeated — `Observation` gained a field,
+`bind_observation` a parameter, and the change broke an existing test on first run.
+
 ### R14 shared-cache inspection R2 — a foreign-only window is an established zero, not an unknown — 2026-11-30 (**source only, not released**)
 
 V1's scope selection worked. What it could not do was report a shared cache *usefully*, and the

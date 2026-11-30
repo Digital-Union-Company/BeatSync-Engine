@@ -466,6 +466,15 @@ class Observation:
     #: does. Absent or empty means no record's identity was re-observed, which withholds every
     #: candidate rather than admitting one on an unchecked identity.
     record_identity_now: dict = field(default_factory=dict)
+    #: [FORK] Digital-Union (R14 shared-cache final / A): did the operator actually ASK for the
+    #: source half? Carried explicitly, defaulting to ``False``, because consent is a fact about
+    #: the request and is not deducible from the evidence: A3 is handed ``inspection_roots`` to
+    #: classify scope -- which the operator may legitimately see without the source tick -- so
+    #: verified roots and a complete ``scope_counts`` are present either way and say nothing
+    #: whatever about permission. Only `_positively_empty_eligible_population` reads it, and only
+    #: to refuse: a pass that was never allowed to look at a source cannot establish that no
+    #: source is missing, so it withholds instead of publishing a measured zero.
+    sources_requested: bool = False
     window: tuple = ("", "")
     refusals: tuple = ()
     caveats: tuple = ()
@@ -538,7 +547,7 @@ def _as_category_observation(item) -> CategoryObservation:
 
 def bind_observation(*, location=None, inventory=None, categories=(), flat_measurement=None,
                      source_verdicts=(), library_roots=(), record_identity_now=None,
-                     observed_at="") -> Observation:
+                     sources_requested=False, observed_at="") -> Observation:
     """Establish the folder this evidence is about, recording disagreement instead of guessing.
 
     Pure. The only thing this function decides is **whether** the supplied observations may be read
@@ -693,7 +702,10 @@ def bind_observation(*, location=None, inventory=None, categories=(), flat_measu
     return Observation(identity=identity, location=location, inventory=inventory, categories=cats,
                        flat_measurement=flat_measurement, flat_observed_at=str(observed_at or ""),
                        source_verdicts=verdicts, library_roots=roots,
-                       record_identity_now=identity_now, window=window,
+                       record_identity_now=identity_now,
+                       # `is True`, not truthiness: consent is carried, and a stray non-empty
+                       # value that merely looks true is not a statement that anyone ticked a box.
+                       sources_requested=(sources_requested is True), window=window,
                        refusals=tuple(refusals), caveats=tuple(caveats))
 
 
@@ -1131,7 +1143,7 @@ class _Rejections:
         return bool(self.pre_match_objects or self.matched_objects or self.record_events)
 
 
-def _positively_empty_eligible_population(inv, eligible, unjoinable):
+def _positively_empty_eligible_population(inv, eligible, unjoinable, requested):
     """The population string, when A3 has POSITIVELY established that nothing was in scope.
 
     [FORK] Digital-Union (R14 shared-cache R2 / F1). Returns a population string, or ``None`` --
@@ -1143,8 +1155,17 @@ def _positively_empty_eligible_population(inv, eligible, unjoinable):
     explanatory string, a note or a message: those are written for people, they are reworded
     freely, and a figure that depended on one could be changed by an editorial pass.
 
-    Six conditions, and each rules out a different way of being wrong:
+    Eight conditions, and each rules out a different way of being wrong:
 
+    0. **the operator asked for the source half** (`Observation.sources_requested`). Carried
+       explicitly from the request, never deduced from the evidence -- which is the whole point,
+       because A3 is given `inspection_roots` to classify scope whether or not the source box was
+       ticked, so conditions 1-5 are all satisfiable by a pass that was forbidden to look at a
+       single source file. Measured on the R2 tree: record reading on, source checking off, over a
+       40-record entirely foreign cache published `0 records (exact)` and `0 bytes (exact)` in the
+       same read-out that said "not inspected - tick BOTH boxes to measure candidates". No source
+       was probed -- the filesystem side of the opt-in held -- but a figure nobody was allowed to
+       measure read as measured, which is the half that matters in a report.
     1. **a verified inspection root exists.** Without jurisdiction, "outside every root" is not a
        finding -- there is no root for anything to be outside of. This is `_verified_root_keys`,
        the same authority the verdict join uses below.
@@ -1161,12 +1182,51 @@ def _positively_empty_eligible_population(inv, eligible, unjoinable):
     6. **nothing was unjoinable and the folder was stable.** A recorded path A5 could not key has
        an unknown source state *here* regardless of scope, and a folder that moved under the pass
        makes every count a floor -- neither is an empty population.
+    7. **this pass accounts for every record it actually consumed.** A3 bumps `scope_counts`
+       *inside* the parsed-payload branch, so a malformed, non-object, unreadable, vanished,
+       oversized or not-read record never reaches `_classify_scope` and is therefore invisible to
+       conditions 3, 4 and 5 alike -- they can only see records that got a scope. Without this
+       term a positively classified SUBSET passes as proof about the WHOLE population. Measured
+       on the R2 tree: 40 foreign records plus 4 malformed and 2 non-object records gave
+       `scope_counts == {scope_out: 40}` with no stray key and no in-scope record, and
+       `0 records (exact)` was published over six records whose scope nobody had worked out, any
+       one of which could have named a missing source inside the library.
+
+       The accounting is read from A3's own **parse ledger**: every attempted record parsed
+       (`sum(parse_counts.values()) == parse_counts[PARSE_OK]`) and every parsed record got a
+       scope (`sum(scope_counts.values()) == parse_counts[PARSE_OK]`). Same shape as A3's
+       `completion_accounted == records_parsed`, for the same reason -- a counter that does not
+       account for its own population can silently under-total.
+
+       **This module already measured both shortfalls; it simply did not treat them as
+       disqualifying here.** `_record_axis_figure` computes `answered < parsed` and
+       `parsed < recognised` and names each as a *limitation* on a figure it still publishes --
+       which is right for a per-record axis, where "of the records this pass could read, N are
+       obsolete" is a genuine partial answer. It is not right for this predicate, because the
+       claim being made is **universal**: that the population eligible to have a missing source
+       is empty. A universal claim over an incompletely covered population is not a partial
+       answer, it is a false one. Same arithmetic, stricter consequence.
+
+       `records_recognised` is deliberately **not** the denominator, and trying it first is how
+       its unsuitability was established: a window recognises the record **past** its ceiling in
+       order to detect the ceiling, then commits its cursor before it and leaves that record to
+       the next window. Measured on the 1 860-record fixture, every full window reports
+       `records_recognised == 201` against `records_attempted == 200`, so comparing against
+       recognition withheld windows 2-9 and sent the joined figure back to `unresolved` -- the
+       exact aggregation defect R2 exists to correct, rebuilt by a safety check. The parse ledger
+       carries only records this window actually consumed, so the look-ahead record is excluded
+       by construction rather than by a special case.
 
     What this deliberately does NOT require is `counts_exact`. Axis D's population has always
     been *the records this pass read*; a window that stopped on a ceiling read fewer records, and
     the answer for those records is still exact. Joining windows is where the floor is applied,
-    by `join_window_figures`, which is the one place that owns it.
+    by `join_window_figures`, which is the one place that owns it. Condition 7 is emphatically not
+    `counts_exact` by another name: it compares this window's own two ledgers against each other,
+    so a window that stopped early still qualifies on what it read. Requiring a whole-folder total
+    per continuation window would withhold every window of a large folder.
     """
+    if requested is not True:
+        return None
     if inv is None or unjoinable:
         return None
     if not _verified_root_keys(inv):
@@ -1190,6 +1250,26 @@ def _positively_empty_eligible_population(inv, eligible, unjoinable):
     for rec, _key in eligible:
         if str(getattr(rec, "scope", "")) == SCOPE_IN:
             return None
+    # Condition 7, read from A3's own parse ledger. `None` rather than a default when the ledger
+    # is absent or not a dict: an inventory that cannot say what it did with its records cannot
+    # support a claim about all of them, and defaulting to an empty ledger would make both
+    # comparisons below pass vacuously -- the same mistake as reading an unestablished figure as
+    # a measurement.
+    parse = getattr(inv, "parse_counts", None)
+    if not isinstance(parse, dict) or not parse:
+        return None
+    attempted = _counter_total(parse)
+    parsed = int(parse.get(PARSE_OK, 0) or 0)
+    # (a) nothing this pass opened failed to yield a payload. Any other key -- malformed, not an
+    #     object, unreadable, vanished, too large, not read -- is a record whose scope was never
+    #     put to the classifier, so the population is not proven empty.
+    if attempted != parsed:
+        return None
+    # (b) and every record that did parse reached the scope question. Two independent counters
+    #     over the same population, which is the point: a disagreement withholds rather than
+    #     picking the more convenient one.
+    if _counter_total(counts) != parsed:
+        return None
     return (f"records this pass read: {_counter_total(counts)}; every one of them resolved "
             f"OUTSIDE the verified inspection roots, so the population eligible to have a "
             f"missing source here is empty -- established from "
@@ -1310,7 +1390,8 @@ def _source_state_figure(obs: Observation, inv, subject, window) -> tuple:
         # and 2 candidates, windows 2-9 held only records belonging to another library, and the
         # joined figure was withheld for the whole folder -- hiding 39 candidates and 8 152 bytes
         # that a single unbounded pass over the same folder reports without difficulty.
-        empty = _positively_empty_eligible_population(inv, eligible, unjoinable)
+        empty = _positively_empty_eligible_population(inv, eligible, unjoinable,
+                                                      obs.sources_requested)
         if empty is not None:
             return (Figure(value=0, unit=RECORDS, exactness=EXACT, axis=AXIS_SOURCE,
                            subject=subject, population=empty, basis=basis, window=window,
