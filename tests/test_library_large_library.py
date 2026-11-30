@@ -1143,13 +1143,37 @@ def _two_windows(ns, fixture, contract):
 
 
 def test_p10_a_withheld_join_withholds_the_block_below_it_too(mixed_windows, contract_module):
-    """F7, reproduced and closed. The two blocks must not describe one inspection differently."""
+    """F7, reproduced and closed. The two blocks must not describe one inspection differently.
+
+    [R14 shared-cache R2 / F1] The FIXTURE changed and the claim did not. This test used to make
+    the join withhold by giving the second window only out-of-scope records -- which R2 proved is
+    not an unresolved assessment at all but a positively established empty population, now
+    reported as an exact zero. Keeping that fixture would have meant either asserting the old
+    defect or quietly deleting an F7 guard that is still worth having.
+    So the second window is made to withhold for a GENUINE reason instead: its records ARE in
+    scope and the source pass yields no verdict for them, which is the shape F7 is about.
+    """
     ns = load_f3(local_default=str(mixed_windows["input"]))
+    real_verdicts = ns["_f3_source_verdicts"]
+    seen = {"n": 0}
+
+    def unresolved_after_the_first(records, roots):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            return real_verdicts(records, roots)
+        # In scope, and nothing established about it: the source pass produced no verdict.
+        return ((), ["the source pass established nothing for this window"])
+
+    ns["_f3_source_verdicts"] = unresolved_after_the_first
+    # Both windows hold IN-SCOPE records, so neither is an empty eligible population.
+    shared = mixed_windows["cache"]
+    _write(shared, 5, mixed_windows["media"] / "gone_c.mp4")
+    _write(shared, 6, mixed_windows["media"] / "gone_d.mp4")
     acc = _two_windows(ns, mixed_windows, contract_module)
     joined, _bytes, _state = ns["_f3_joined_figures"](acc, str(mixed_windows["cache"]))
     block = ns["_f3_candidate_lines_joined"](acc, str(mixed_windows["cache"]))
 
-    assert acc["windows"] == 2, acc["windows"]
+    assert acc["windows"] >= 2, acc["windows"]
     assert not joined.available, "this fixture must make the join withhold"
     assert int(acc["candidate_count"] or 0) > 0, (
         "and the running integer must be non-zero, or the contradiction cannot arise")

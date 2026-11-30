@@ -1748,6 +1748,18 @@ Three constraints decide whether that report is honest:
 > Owner approval was **evidence-based**. See `CHANGELOG-FORK.md` (2026-11-30, Released) for the
 > merge identities and the full accepted-evidence list.
 
+> **R14 SHARED-CACHE INSPECTION R2 — source only, 2026-11-30, NOT released.** V1's scope
+> selection worked; reporting a shared cache did not. A window holding only records from another
+> library was treated as an unresolved in-scope assessment, so one such window withheld the whole
+> joined figure — measured as `not assessed` over a folder where 39 candidates and 8 152 bytes
+> were in fact established. R2 corrects the distinction **in A5**, where it belongs: a positively
+> established EMPTY eligible population is a measured zero, proven from A3's own scope counts and
+> never from an explanatory string, while every other reason for an absent verdict still
+> withholds. The summary now reports the whole inspection's scope population rather than the last
+> window's; a configured shared folder that is a junction onto the local cache is refused; and
+> the read-out no longer states a resolved location and then calls the same fact NOT INSPECTED.
+> Still read-only, still no maintenance action, so every bullet below remains unbuilt.
+>
 > **R14 SHARED-CACHE INSPECTION V1 — source only, 2026-11-30, NOT released.** The released preview
 > inspected one folder: this installation's own `input/video_analysis_cache`. The owner actively
 > uses shared analysis storage, so that read-out described a folder their normal workflow barely

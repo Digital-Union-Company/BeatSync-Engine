@@ -442,7 +442,81 @@ labelling:
 combined total is unreachable by construction — the ban is stated anyway, because "unique media"
 across both caches is exactly the figure a later increment would be tempted to invent.
 
+### R2 — the aggregation correction, and why it was an A5 bug rather than a panel one
+
+V1 shipped the scope selection and it worked. What it could not do was report a shared cache
+*usefully*, and the reason was a conflation in A5 that a local-only panel could never expose.
+
+**"No verdict was supplied" has several causes, and they are not equivalent.** The source pass
+was not requested; no verified root anchored the comparison; a record's scope could not be worked
+out; or **every record positively resolved OUT of scope**. The last one needed no verdict because
+there was nothing in jurisdiction to ask about — it is evidence of an absence, not an absence of
+evidence. A5 already treats its mirror image correctly: a window whose every source A1 saw reports
+D = 0 EXACT, because PRESENT "is a positive observation, not a doubt". A record proven to lie
+outside every verified root is equally positive, and axis G counts it as such.
+
+Measured on the 1 860-record acceptance fixture: windows 1 and 10 found 37 and 2 candidates,
+windows 2–9 held only records belonging to another library, and the published whole-folder figure
+was `not assessed` — hiding **39 candidates and 8 152 bytes** that a single unbounded pass over the
+same folder reports without difficulty. Those figures are re-derived in the R2 evidence from A3's
+own `scope_counts` and A1's own finalised verdicts, never from the panel.
+
+`_positively_empty_eligible_population` is the one gate that may turn "no verdict" into a measured
+zero, and it is deliberately hard to satisfy. **Every condition reads a structured observation —
+not one inspects a note, a message or an explanatory string**, because a figure that depended on
+prose could be changed by an editorial pass (`test_u3` pins that). It requires a verified
+inspection root, `scope_assessed`, zero `SCOPE_IN`, *no* mass outside `SCOPE_IN`/`SCOPE_OUT`, no
+unjoinable record, a stable folder, and agreement from the detail list. Anything else returns
+`None`, which means withhold. `test_u2` removes each condition in turn and requires the figure to
+go back to withheld.
+
+**D' now follows axis D instead of re-deriving it.** `_candidate_preview`'s own contract says
+`confirmed` "is axis D's own output" and that the root/verdict requirements "are already met by
+construction" — and it then asked the verdict question a second time. The two agreed until D
+learned to establish an empty population, at which point D said 0 EXACT and D' still withheld.
+Deferring is also the conservative direction: D withholds in strictly *more* situations than an
+empty-verdict test does, and every one of them still withholds, now with D's own stated reason.
+
+What this does **not** do is replace withheld figures with zero anywhere else. Multi-window joins
+are still floors; genuine uncertainty still withholds; `test_p10` was re-fixtured to withhold for
+a real reason rather than deleted.
+
+### R2 — the whole-inspection scope population
+
+The detailed block has always described the **last window**, and on a shared cache its
+out-of-scope count is a small fraction of the folder's. A5's own per-window axis-G `Figure` is now
+collected and joined by the same `join_window_figures` the candidate axes use, and rendered by
+`summary_lines` above the candidate figures — because it is the denominator a reader needs to make
+sense of them. Records are assessed exactly once across a continuation, so the join cannot
+double-count a boundary entry. The in-scope count is deliberately **not** computed by subtraction:
+`assessed - out_of_scope` would silently absorb any record whose scope was never established.
+
+### R2 — identity and wording
+
+**A configured shared folder that is a junction onto the local cache is refused.** V1 compared the
+shared folder's *typed* path against the local folder's typed and resolved paths, but never
+resolved the shared side — so an alias with a different name passed, and local records would have
+been published under a SHARED heading. Reproduced with a real `mklink /J` before the change
+(`test_u8`); `test_u9` is the control that a junction onto a genuinely *separate* folder still
+works, because reaching one shared folder through a link is the feature, not the hazard. A shared
+path that cannot be resolved at all is refused too — fail-closed, because the cost of the other
+direction is local records labelled shared.
+
+**The read-out no longer contradicts itself.** On the shared scope the resolver *has* been
+consulted and its answer printed, and `_f3_location_lines` then said that same fact was NOT
+INSPECTED two screens later. It now refers to the established observation instead, and keeps S4's
+sentence verbatim wherever the resolver genuinely was not consulted — which is still every local
+read-out. The panel title stopped claiming "(local only)" for the same reason.
+
+**The folder is bound once.** A Settings change during a continuation does not redirect the
+inspection; `test_u12` watches every `read_records` call and requires them all to name one folder.
+
 ### The limitation an operator of a shared cache meets first
+
+> **SUPERSEDED BY R2.** This section is the V1 record and is kept as written, because it is what
+> V1 shipped and why. R2 corrected the underlying A5 distinction, so a foreign-only window no
+> longer withholds anything, and the explanatory note described below has been **removed with its
+> cause**. Read the R2 sections above for the behaviour in force.
 
 **A joined candidate figure is withheld whenever any window held no in-scope record** — and on a
 shared cache that is the *normal* shape, because most windows hold records belonging to other

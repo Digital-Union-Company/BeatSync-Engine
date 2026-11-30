@@ -37,6 +37,7 @@ import pytest
 
 from beatsync_fork import analysis_cache as ac
 from beatsync_fork import library_cache_records as a3
+from beatsync_fork import library_cache_report as a5
 from beatsync_fork import library_inventory as a1
 
 from test_library_inventory_panel import (  # noqa: E402  (harness reuse is the point)
@@ -53,6 +54,9 @@ from test_library_inventory_panel import (  # noqa: E402  (harness reuse is the 
 
 LOCAL = "local"
 SHARED = "shared"
+#: The shipped A5 module, for the structural assertion in `test_u3`.
+_SRC_A5 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "src", "beatsync_fork", "library_cache_report.py")
 
 
 def _name(i: int) -> str:
@@ -742,54 +746,332 @@ def test_t5_the_would_select_fact_is_about_the_future_not_the_past(world, contra
     assert ns["F3_LOCATION_SELECTED_NOT_INSPECTED"] in local_out
 
 
-def test_s13_a_withheld_join_on_a_shared_cache_explains_the_scope_split(world, contract_module):
-    """The measured limitation, made legible instead of left to be inferred.
+# [R14 shared-cache R2 / F1] `test_s13` and `test_s14` were here. They asserted that a withheld
+# join on a shared cache EXPLAINED itself as a scope split -- a note V1 added because such a join
+# was withheld at all. R2 removed the cause: a window of only out-of-scope records is a
+# positively established empty population and now contributes an exact zero, so the join is
+# available and there is nothing to explain. The tests are deleted rather than loosened, because
+# a test that asserts the shape of an excuse for a fixed defect is worse than no test: it would
+# fail the moment the defect was fixed, which is exactly what happened.
+# Group U below asserts the behaviour that replaced them.
 
-    A shared cache normally holds records from several libraries. A window containing only
-    out-of-scope records has no source verdict to contribute, A5 withholds axis D for it, and
-    `join_window_figures` then withholds the whole join -- so an inspection that positively found
-    candidates in some windows publishes NO whole-folder figure.
+# =============================================================================================
+# GROUP U -- R2: the aggregation correction, the whole-inspection scope summary, and identity
+#
+# V1 shipped the scope selection and it worked. What it could not do was report a shared cache
+# usefully: a window holding only records from another library was treated as an UNRESOLVED
+# in-scope assessment, A5 withheld axis D for it, and one such window withheld the whole join.
+# Measured on the 1 860-record acceptance fixture -- windows 1 and 10 found 37 and 2 candidates,
+# windows 2-9 held only foreign records, and the published whole-folder figure was
+# `not assessed`, hiding 39 candidates and 8 152 bytes that a single unbounded pass over the
+# same folder reports without difficulty.
+#
+# R2 corrects the distinction in A5 rather than papering over it in the panel.
+# =============================================================================================
 
-    That is conservative and it is RELEASED S4 behaviour: correcting it means changing either
-    A5's axis-D rule or the join's withholding rule, both of which affect every existing local
-    read-out, and this increment is not authorised to redesign S4. What it can do is stop the
-    operator reading "not assessed" as a failed probe, so the reason is counted during the
-    inspection and stated.
+
+def _unbounded(ns, cache, roots, contract):
+    """One A3 pass over the WHOLE folder, so the population is the folder and not a window."""
+    return a3.read_records(
+        str(cache), is_record_name=ac.is_record_name, contract=contract,
+        inspection_roots=roots, max_entries=50_000, max_records=50_000,
+        max_record_bytes=1_000_000, max_total_bytes=500_000_000, max_reported_names=50_000)
+
+
+def test_u1_a_foreign_only_window_is_an_established_zero_not_an_unknown(world, contract_module):
+    """F1, at the A5 level: the distinction itself.
+
+    A window whose every record resolves OUTSIDE the verified roots has no eligible candidate
+    population. That is evidence of an absence, not an absence of evidence, and A5 already
+    treats its mirror image this way -- a window whose every source A1 saw reports 0 EXACT.
+    """
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    only_foreign = world["tmp"] / "ForeignOnlyCache"
+    only_foreign.mkdir()
+    for i in range(10):
+        _write(only_foreign, 4000 + i, world["tmp"] / "OtherLibrary" / f"f_{i}.mp4")
+    inv = _unbounded(ns, only_foreign, roots, contract_module)
+    buckets = a5.estimate_reclaimable(a5.bind_observation(
+        inventory=inv, source_verdicts=(), library_roots=roots, record_identity_now={}))
+
+    assert inv.scope_assessed and inv.scope_counts.get(a3.SCOPE_IN, 0) == 0
+    assert inv.scope_counts.get(a3.SCOPE_OUT, 0) == 10
+    assert buckets.confirmed_missing.value == 0, buckets.confirmed_missing
+    assert buckets.confirmed_missing.exactness == a5.EXACT
+    assert buckets.candidate_count.value == 0, "D' must follow axis D, not re-derive it"
+    assert buckets.candidate_count.exactness == a5.EXACT
+    assert "scope_counts" in (buckets.confirmed_missing.population or ""), (
+        "the zero must cite the structured observation it rests on")
+
+
+@pytest.mark.parametrize("case", ["no-root", "unknown-scope", "unjoinable", "unstable",
+                                  "scope-not-assessed"])
+def test_u2_everything_that_is_not_a_proof_still_withholds(world, contract_module, case):
+    """The predicate must be hard to satisfy. Each case removes exactly one of its conditions.
+
+    This is the control for `test_u1`: without it, "A5 reports zero" would be indistinguishable
+    from "A5 reports zero whenever it has nothing to say", which is the defect inverted.
+    """
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    folder = world["tmp"] / f"Case_{case}"
+    folder.mkdir()
+    for i in range(6):
+        _write(folder, 5000 + i, world["tmp"] / "OtherLibrary" / f"f_{i}.mp4")
+
+    if case == "no-root":
+        inv = _unbounded(ns, folder, (), contract_module)
+        supplied_roots = ()
+    else:
+        inv = _unbounded(ns, folder, roots, contract_module)
+        supplied_roots = roots
+        if case == "unknown-scope":
+            inv.scope_counts[a3.SCOPE_UNKNOWN] = 1
+        elif case == "unjoinable":
+            # A record whose recorded path A5 cannot key: its source state is unknown HERE.
+            object.__setattr__(inv.records[0], "source_path", "not-an-absolute-path")
+        elif case == "unstable":
+            # `unstable` is a derived property (`vanished or changed`), so the underlying
+            # observation is set -- a test that assigned the property would be asserting
+            # against a shape A3 cannot actually produce.
+            object.__setattr__(inv, "changed", ("some_record.json",))
+            assert inv.unstable, "the fixture did not actually make the pass unstable"
+        elif case == "scope-not-assessed":
+            object.__setattr__(inv, "scope_assessed", False)
+
+    buckets = a5.estimate_reclaimable(a5.bind_observation(
+        inventory=inv, source_verdicts=(), library_roots=supplied_roots,
+        record_identity_now={}))
+    assert buckets.confirmed_missing.value is None, (
+        f"{case}: a figure was published where nothing was established")
+    assert buckets.candidate_count.value is None, case
+
+
+def test_u3_the_predicate_reads_no_explanatory_string():
+    """Structural: the gate is built from observations, never from prose.
+
+    A figure that depended on a note could be changed by an editorial pass, which is precisely
+    the kind of coupling this repository keeps finding and removing.
+    """
+    with open(_SRC_A5, encoding="utf-8") as fh:
+        source = fh.read()
+    start = source.index("def _positively_empty_eligible_population")
+    body = source[start:source.index("\ndef ", start + 10)]
+    code = "\n".join(line for line in body.splitlines()
+                     if not line.strip().startswith(("#", '"""', "*", "1.", "2.", "3.", "4.",
+                                                     "5.", "6.")))
+    for forbidden in ("withheld_reason", "F3_SOURCES", ".notes", "detail"):
+        assert forbidden not in code, f"the predicate inspects {forbidden!r}"
+    for required in ("scope_assessed", "scope_counts", "_verified_root_keys", "SCOPE_IN",
+                     "SCOPE_OUT", "unstable"):
+        assert required in body, f"the predicate does not consult {required!r}"
+
+
+def test_u4_the_full_fixture_publishes_its_established_candidates(world, contract_module):
+    """F1's product requirement, on a many-window population.
+
+    The expected figures are NOT trusted: they are re-derived from A3's own scope counts and
+    A1's own finalised verdicts, and the windowed join is required to agree with a single
+    unbounded pass over the same folder.
     """
     shared = world["tmp"] / "SharedCache" / "VideoAnalysis"
-    # Enough foreign records that whole windows hold nothing in scope.
+    for i in range(600):
+        _write(shared, 6000 + i, world["tmp"] / "OtherLibrary" / f"bulk_{i:04d}.mp4")
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+
+    whole = _unbounded(ns, world["shared"], roots, contract_module)
+    verdicts, _notes = ns["_f3_source_verdicts"](whole.records, roots)
+    single = a5.estimate_reclaimable(a5.bind_observation(
+        inventory=whole, source_verdicts=verdicts, library_roots=roots,
+        record_identity_now=ns["_f3_record_identities"](world["shared"], whole.records)))
+
+    ns2 = _ns(world)
+    ns2["F3_WINDOW_RECORDS"] = 50
+    ns2["F3_WINDOW_ENTRIES"] = 50
+    acc = ns2["_f3_windowed_inspection"](world["shared"], roots, contract_module, True)
+    joined, joined_bytes, axis = ns2["_f3_joined_figures"](acc, world["shared"])
+
+    assert acc["windows"] > 5, "the fixture must span many windows"
+    assert acc["windows_with_no_in_scope_record"] >= 1, "and some must hold only foreign records"
+    assert axis == "available", f"the join withheld what a single pass establishes: {axis}"
+    assert joined.value == single.candidate_count.value, (
+        f"windowed {joined.value} != single pass {single.candidate_count.value}")
+    assert joined_bytes.value == single.candidate_bytes.value
+    assert joined.value == world["shared_missing_in_lib"], joined.value
+    # Multi-window results may remain labelled floors -- that is explicitly allowed.
+    assert joined.exactness in (a5.EXACT, a5.LOWER_BOUND)
+
+
+def test_u5_an_entirely_foreign_cache_reports_zero_truthfully(world, contract_module):
+    """Not withheld, and not silent: zero candidates, with the out-of-scope population stated."""
+    foreign = world["tmp"] / "AllForeignCache"
+    foreign.mkdir()
+    for i in range(120):
+        _write(foreign, 7000 + i, world["tmp"] / "OtherLibrary" / f"x_{i:03d}.mp4")
+    ns = _ns(world)
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    acc = ns["_f3_windowed_inspection"](str(foreign), roots, contract_module, True)
+    joined, _bytes, axis = ns["_f3_joined_figures"](acc, str(foreign))
+    summary = "\n".join(ns["_f3_summary_lines"](acc, world["lib"], str(foreign), 3, 4096,
+                                                SHARED))
+
+    assert axis == "available" and joined.value == 0
+    assert "120" in summary, "the out-of-scope population must be reported, not merely implied"
+    assert "OUTSIDE the inspected library" in summary
+
+
+def test_u6_the_whole_inspection_scope_population_is_joined_not_the_last_window(world,
+                                                                                contract_module):
+    """F2. The detailed block is the last window; the SUMMARY must cover the inspection."""
+    shared = world["tmp"] / "SharedCache" / "VideoAnalysis"
     for i in range(400):
-        _write(shared, 2000 + i, world["tmp"] / "OtherLibrary" / f"foreign_{i:04d}.mp4")
+        _write(shared, 8000 + i, world["tmp"] / "OtherLibrary" / f"g_{i:04d}.mp4")
     ns = _ns(world)
     ns["F3_WINDOW_RECORDS"] = 50
     ns["F3_WINDOW_ENTRIES"] = 50
     roots = ns["_f3_media_inventory"](world["lib"])[1]
-    acc = ns["_f3_windowed_inspection"](world["shared"], roots, "stage5_cache_v3", True)
-    joined, _bytes, axis = ns["_f3_joined_figures"](acc, world["shared"])
-    block = "\n".join(ns["_f3_candidate_lines_joined"](acc, world["shared"]))
+    acc = ns["_f3_windowed_inspection"](world["shared"], roots, contract_module, True)
+    summary = "\n".join(ns["_f3_summary_lines"](acc, world["lib"], world["shared"], 3, 4096,
+                                                SHARED))
+
+    whole = _unbounded(ns, world["shared"], roots, contract_module)
+    expected_out = int(whole.scope_counts.get(a3.SCOPE_OUT, 0))
+    last_window_out = int((acc["last_inventory"].scope_counts or {}).get(a3.SCOPE_OUT, 0))
+
+    assert acc["windows"] > 5
+    assert expected_out > last_window_out, "the fixture must make the two differ"
+    assert f"{expected_out}" in summary, (
+        f"the summary reports {last_window_out} (the last window) rather than {expected_out}")
+    assert "OUTSIDE the inspected library" in summary
+    # Records are assessed exactly once, so the joined population cannot double-count.
+    assert acc["records_assessed"] == whole.records_recognised
+
+
+def test_u7_the_detailed_block_is_still_labelled_the_last_window(world, contract_module):
+    """F2 keeps the detailed block honest: it describes the LAST WINDOW, and says so."""
+    shared = world["tmp"] / "SharedCache" / "VideoAnalysis"
+    for i in range(300):
+        _write(shared, 9900 + i, world["tmp"] / "OtherLibrary" / f"h_{i:04d}.mp4")
+    ns = _ns(world)
+    ns["F3_WINDOW_RECORDS"] = 50
+    ns["F3_WINDOW_ENTRIES"] = 50
+    out = ns[HANDLER](world["lib"], True, True, SHARED)
+    assert ns["F3_DETAIL_LAST_WINDOW"] in out
+    assert ns["F3_DETAIL_WHOLE_FOLDER"] not in out
+
+
+# ------------------------------------------------- F3: identity and location wording
+
+def test_u8_a_shared_folder_that_is_a_junction_onto_the_local_cache_is_refused(world,
+                                                                               contract_module):
+    """F3's directly relevant case, and the one a name comparison alone does not see.
+
+    The configured shared folder is a real NTFS junction whose target is this installation's own
+    cache. Its typed name differs from the local one, so V1's comparison -- which resolved only
+    the LOCAL side -- passed it, and the local records would have been published under a SHARED
+    heading. Both sides are resolved now.
+    """
+    link = world["tmp"] / "SharedViaJunction"
+    _junction(link, world["local"])
+    assert os.path.realpath(str(link)) == os.path.realpath(world["local"]), (
+        "the junction does not actually point at the local cache; this test proves nothing")
+    _config(world["config"], link, enabled=True)
+    ns = _ns(world, folder=str(link))
+
+    with _RecordReaderSpy() as spy:
+        out = ns[HANDLER](world["lib"], True, True, SHARED)
+
+    assert spy.calls == [], (
+        "the LOCAL cache was read and would have been reported as the shared one")
+    assert ns["F3_SHARED_IS_LOCAL"] in out
+    assert "local_only_gone" not in out, "a local record surfaced under the shared scope"
+
+
+def test_u9_a_genuinely_separate_junctioned_shared_folder_is_still_allowed(world,
+                                                                           contract_module):
+    """The control for u8. Reaching one shared folder through a junction is the whole feature;
+    refusing every junction would break the supported setup instead of the dangerous one."""
+    real = world["tmp"] / "RealSeparateShared"
+    real.mkdir()
+    for i in (10, 11):
+        _write(real, i, world["tmp"] / "Library" / f"shared_gone_{i}.mp4")
+    link = world["tmp"] / "SharedSeparateLink"
+    _junction(link, real)
+    _config(world["config"], link, enabled=True)
+    ns = _ns(world, folder=str(link))
+
+    with _RecordReaderSpy() as spy:
+        out = ns[HANDLER](world["lib"], True, True, SHARED)
+
+    assert len(spy.calls) >= 1, "a legitimately junctioned shared folder must still be readable"
+    assert ns["F3_SHARED_IS_LOCAL"] not in out
+    assert ns["F3_SCOPE_RESOLVED_ELSEWHERE"].split("{")[0] in out
+
+
+def test_u10_the_resolver_answer_is_not_contradicted_by_a_generic_not_inspected(world,
+                                                                                contract_module):
+    """F3's wording defect: the shared read-out stated the folder a new analysis would select,
+    and then a later generic line said that same fact was NOT INSPECTED."""
+    ns = _ns(world)
+    shared_out = ns[HANDLER](world["lib"], True, True, SHARED)
+    local_out = ns[HANDLER](world["lib"], True, True, LOCAL)
+
+    assert ns["F3_SCOPE_WOULD_SELECT"].split("{")[0] in shared_out
+    assert ns["F3_LOCATION_SELECTED_NOT_INSPECTED"] not in shared_out, (
+        "the resolver was consulted and its answer printed; the generic NOT INSPECTED line "
+        "contradicts it")
+    # The local scope still does not consult the resolver, so there the fact IS uninspected.
+    assert ns["F3_LOCATION_SELECTED_NOT_INSPECTED"] in local_out
+    assert ns["F3_SCOPE_WOULD_SELECT"].split("{")[0] not in local_out
+
+
+def test_u11_the_panel_heading_does_not_claim_local_only_under_the_shared_scope(world,
+                                                                                contract_module):
+    ns = _ns(world)
+    shared_out = ns[HANDLER](world["lib"], True, True, SHARED)
+    assert "local only" not in shared_out.lower().split("where the analysis cache is")[0], (
+        "the read-out still titles itself local-only while reporting the shared cache")
+    assert ns["F3_RECORDS_HEADING_SHARED"] in shared_out
+
+
+def test_u12_a_configuration_change_during_a_continuation_does_not_switch_folders(world,
+                                                                                   contract_module
+                                                                                   ):
+    """The folder is bound ONCE. A Settings change mid-inspection must not silently redirect it,
+    and must not cause observations from two folders to be published as one."""
+    shared = world["tmp"] / "SharedCache" / "VideoAnalysis"
+    for i in range(300):
+        _write(shared, 9000 + i, world["tmp"] / "Library" / f"late_gone_{i:04d}.mp4")
+    other = world["tmp"] / "OtherSharedCache"
+    other.mkdir()
+    for i in range(5):
+        _write(other, 9500 + i, world["tmp"] / "Library" / f"other_cache_{i}.mp4")
+
+    ns = _ns(world)
+    ns["F3_WINDOW_RECORDS"] = 50
+    ns["F3_WINDOW_ENTRIES"] = 50
+    roots = ns["_f3_media_inventory"](world["lib"])[1]
+    reader = a3.read_records
+    seen = {"dirs": set(), "n": 0}
+
+    def watched(cache_dir, **kw):
+        seen["dirs"].add(os.path.normcase(os.path.abspath(str(cache_dir))))
+        seen["n"] += 1
+        if seen["n"] == 2:
+            # The operator reconfigures the shared folder mid-inspection.
+            _config(world["config"], other, enabled=True)
+        return reader(cache_dir, **kw)
+
+    a3.read_records = watched
+    try:
+        acc = ns["_f3_windowed_inspection"](world["shared"], roots, contract_module, True)
+    finally:
+        a3.read_records = reader
 
     assert acc["windows"] > 2
-    assert acc["windows_with_no_in_scope_record"] >= 1, (
-        "this fixture must produce at least one window with nothing in scope")
-    assert axis == "unresolved" and not joined.available
-    assert ns["F3_SHARED_SCOPE_WITHHELD_NOTE"].split("{")[0] in block, (
-        "the operator is told the figure is not assessed and never told why")
-    assert str(acc["windows_with_no_in_scope_record"]) in block
-    assert ns["F3_CANDIDATE_NOT_AN_ACTION"] in block, (
-        "the standing not-an-authorisation sentence must survive the extra note")
-
-
-def test_s14_the_scope_split_note_is_absent_when_it_is_not_the_reason(world, contract_module):
-    """Control. The note must not appear on an inspection where every window had scope.
-
-    Without this the note would read as boilerplate attached to every withheld figure, which is
-    exactly as uninformative as the bare "not assessed" it replaces.
-    """
-    ns = _ns(world)
-    roots = ns["_f3_media_inventory"](world["lib"])[1]
-    # A single window, every record in scope or present: nothing is withheld for scope reasons.
-    acc = ns["_f3_windowed_inspection"](world["local"], roots, "stage5_cache_v3", True)
-    block = "\n".join(ns["_f3_candidate_lines_joined"](acc, world["local"]))
-
-    assert acc["windows_with_no_in_scope_record"] == 0
-    assert ns["F3_SHARED_SCOPE_WITHHELD_NOTE"].split("{")[0] not in block
+    assert seen["dirs"] == {os.path.normcase(os.path.abspath(world["shared"]))}, (
+        f"the inspection switched folders mid-continuation: {seen['dirs']}")
+    assert "other_cache_" not in "".join(
+        str(getattr(c, "source_path", "")) for c in (acc.get("candidates") or ()))

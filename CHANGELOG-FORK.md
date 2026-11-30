@@ -20,6 +20,74 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### R14 shared-cache inspection R2 — a foreign-only window is an established zero, not an unknown — 2026-11-30 (**source only, not released**)
+
+V1's scope selection worked. What it could not do was report a shared cache *usefully*, and the
+cause was a conflation inside A5 that a local-only panel could never expose.
+
+**"No verdict was supplied" has several causes and they are not equivalent.** The source pass was
+not requested; no verified root anchored the comparison; a record's scope could not be worked out;
+or **every record positively resolved OUT of scope**. The last needed no verdict because nothing
+was in jurisdiction to ask about — evidence of an absence, not an absence of evidence. A5 already
+handled the mirror image correctly: a window whose every source A1 saw reports D = 0 EXACT,
+because PRESENT "is a positive observation, not a doubt". A record proven to lie outside every
+verified root is equally positive, and axis G counts it as one.
+
+Measured on the 1 860-record acceptance fixture: windows 1 and 10 found 37 and 2 candidates,
+windows 2–9 held only records belonging to another library, and the published whole-folder figure
+was `not assessed` — hiding **39 candidates and 8 152 logical bytes**. Those figures were
+re-derived from A3's own `scope_counts` and A1's own finalised `published` verdicts before
+anything was edited, and the corrected windowed join now agrees with a single unbounded pass over
+the same folder to the byte.
+
+`_positively_empty_eligible_population` is the only gate that may turn "no verdict" into a
+measured zero, and it is deliberately hard to satisfy: a verified inspection root, `scope_assessed`,
+zero `SCOPE_IN`, **no** mass outside `SCOPE_IN`/`SCOPE_OUT`, no unjoinable record, a stable folder,
+and agreement from the detail list. **Every condition reads a structured observation** — not one
+inspects a note or an explanatory string, because a figure that depended on prose could be changed
+by an editorial pass. Anything else withholds, and a parametrised control removes each condition in
+turn and requires the figure to go back to withheld.
+
+**D' now follows axis D instead of re-deriving it.** `_candidate_preview`'s own contract says
+`confirmed` "is axis D's own output" and that the root and verdict requirements "are already met
+by construction" — and it then asked the verdict question a second time. The two agreed until D
+learned to establish an empty population: D then said 0 EXACT while D' still withheld, so the
+panel's join withheld too. Deferring is also the conservative direction, because D withholds in
+strictly more situations than an empty-verdict test does.
+
+Nothing else became zero. Multi-window joins are still floors, genuine uncertainty still withholds,
+and the F7 guard that a withheld join withholds the block below it was **re-fixtured** to withhold
+for a real reason rather than deleted.
+
+**The summary reports the whole inspection's scope population, not the last window's.** A5's own
+per-window axis-G figure is collected and joined by the same `join_window_figures` the candidate
+axes use, and rendered by `summary_lines` above the candidate figures, because it is the
+denominator those figures are read against. Records are assessed exactly once across a
+continuation, so the join cannot double-count a boundary entry. The in-scope count is deliberately
+not computed by subtraction: `assessed - out_of_scope` would silently absorb any record whose scope
+was never established.
+
+**A configured shared folder that is a junction onto the local cache is now refused.** V1 compared
+the shared folder's typed path against the local folder's typed *and* resolved paths but never
+resolved the shared side, so an alias with a different name passed and local records would have
+been published under a SHARED heading. Reproduced with a real `mklink /J` before the change; the
+control verifies that a junction onto a genuinely separate folder still works, because reaching one
+shared folder through a link is the feature rather than the hazard. An unresolvable shared path is
+refused too.
+
+**Two wording defects.** The read-out stated the folder a new analysis would select and then said,
+two screens later, that the same fact was NOT INSPECTED; it now refers to the established
+observation and keeps S4's sentence verbatim wherever the resolver genuinely was not consulted.
+And the panel stopped titling itself "(local only)" while reporting the shared cache.
+
+V1's scope-split explanation is **removed with its cause**: it existed to excuse a withheld join
+that no longer happens, and keeping it would have misattributed any *other* withholding to a scope
+split. Its two tests are deleted rather than loosened.
+
+**16 new tests** (group U). Gate: **12 532 passed, 28 skipped, 0 failed** — the whole repository,
+justified here by the integration delta rather than merely repeated, because A5 is shared by many
+suites and its axis-D semantics changed.
+
 ### R14 shared-cache inspection V1 — the record half can be pointed at the SHARED cache — 2026-11-30 (**source only, not released**)
 
 Through S4 the maintenance preview inspected exactly one folder: `input/video_analysis_cache`,

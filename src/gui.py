@@ -13454,7 +13454,12 @@ def _on_library_cache_report_click(probe_shared_folder=False):
 # would quietly falsify.
 # =============================================================================================
 
-LABEL_LIBRARY_INVENTORY = 'Media Library inventory (local only)'
+#: [R14 shared-cache R2 / F3] No longer '(local only)'. That was true of every read-out
+#: this panel could produce until V1 made the SHARED cache selectable, and it then sat at
+#: the top of a report about the shared folder -- the panel contradicting its own content.
+#: '(read-only)' keeps the property that actually still holds for both scopes, which is
+#: the one worth putting in a title.
+LABEL_LIBRARY_INVENTORY = 'Media Library inventory (read-only)'
 LABEL_LIBRARY_INVENTORY_FOLDER = 'Media Library folder to inspect'
 LABEL_LIBRARY_INVENTORY_RECORDS = (
     "Also read this installation's OWN LOCAL analysis-cache records (off by default; the record "
@@ -13641,17 +13646,13 @@ F3_SHARED_NAME_LIMIT = (
     'is not proof that the storage read is the same storage another installation writes.')
 #: The candidate caveat that is specific to a shared folder, printed in addition to the standing
 #: "this is not an authorization" sentence.
-#: Printed when the joined candidate figure is UNRESOLVED and the reason is the ordinary shape of
-#: a shared cache: some windows held only records belonging to other libraries, so those windows
-#: had no source verdict to contribute and A5 withholds the join. Without this the operator reads
-#: "not assessed" and has no way to tell a benign scope split from a failed probe.
-F3_SHARED_SCOPE_WITHHELD_NOTE = (
-    'Why there is no whole-inspection figure: {windows} of the windows in this shared cache held '
-    'records that name sources in OTHER libraries, so those windows had no source verdict to '
-    'contribute and the join is withheld rather than guessed. Candidates WERE found in the other '
-    'windows and are described in the detailed report below; what cannot be published is a single '
-    'number for the whole folder. This is the ordinary shape of a shared cache, not a failure, '
-    'and inspecting a library that owns more of these records narrows it.')
+#: There is deliberately NO `F3_SHARED_SCOPE_WITHHELD_NOTE` any more. V1 added one because a
+#: shared cache whose windows mostly held foreign records published "not assessed" for the whole
+#: folder, and the operator deserved to know why. R2/F1 removed the cause: such a window is a
+#: positively established EMPTY eligible population and now contributes an exact zero, so the
+#: join is available and there is nothing to excuse. Keeping the note would have been worse than
+#: useless -- it would still fire when some OTHER window genuinely withheld, blaming the scope
+#: split for a withholding that had a different cause entirely.
 F3_SHARED_SUMMARY_LIMITATION = (
     'this is the SHARED cache: another installation may have written, replaced or removed a '
     'record during or after this pass, and a record here may describe a library this inspection '
@@ -14099,6 +14100,15 @@ F3_LOCATION_CONFIGURED_SUPERSEDED = (
 F3_LOCATION_SHARING_ON = 'sharing was switched on in that startup snapshot'
 F3_LOCATION_SHARING_OFF = (
     'sharing was switched off in that startup snapshot, so the folder above is the stored setting')
+#: [R14 shared-cache R2 / F3] Said INSTEAD of the sentence below when the resolver was actually
+#: consulted -- which happens on the shared scope, where the operator asked about that folder.
+#: Deliberately a cross-reference rather than a second copy of the figure: two places printing
+#: the same resolved path are two places that can disagree after an edit.
+F3_LOCATION_SELECTED_ESTABLISHED = (
+    'the location a NEW analysis would select: ESTABLISHED for this read-out - {folder} '
+    '({source}). It was resolved read-only, creating nothing, and it is reported with its full '
+    'qualifications in the scope block above. It remains NOT a claim about where any completed '
+    'or running analysis actually wrote.')
 F3_LOCATION_SELECTED_NOT_INSPECTED = (
     'the location a NEW analysis would select: NOT INSPECTED - establishing it takes a directory-'
     'state observation of the shared folder, which this local-only read-out does not make. The '
@@ -14338,16 +14348,34 @@ def _f3_scope_target(scope, local_cache):
         out['refusal'] = F3_SHARED_RESOLVER_FAILED.format(
             reason='the resolver returned no path')
         return out
-    # A configured shared folder that IS this installation's own cache would publish local records
-    # under a shared heading. Compared by name on both spellings, the same test the local gate
-    # uses in the opposite direction.
+    # A configured shared folder that IS this installation's own cache would publish local
+    # records under a shared heading.
+    #
+    # [R14 shared-cache R2 / F3] BOTH SIDES ARE RESOLVED. V1 compared the shared folder's typed
+    # path against the local folder's typed AND resolved paths, but never resolved the shared
+    # side -- so a configured shared folder that is an NTFS junction onto the local cache has a
+    # different name, passed, and the local records were read and labelled SHARED. Reproduced
+    # with a real `mklink /J` before this was changed; `test_u8` is that reproduction, and
+    # `test_u9` is the control that a junction onto a genuinely separate folder still works,
+    # because reaching one shared folder through a link is the feature and not the hazard.
+    #
+    # Resolving the shared side is allowed HERE and only here, for the reason the identity gate
+    # gives: on the shared scope the operator has explicitly asked about that folder, so
+    # resolving the path they chose is the request rather than a side effect of someone else's.
     try:
-        if {os.path.normcase(os.path.abspath(shared_path))} & {
-                os.path.normcase(os.path.abspath(local)), os.path.normcase(os.path.realpath(local))}:
+        shared_names = {os.path.normcase(os.path.abspath(shared_path)),
+                        os.path.normcase(os.path.realpath(shared_path))}
+        local_names = {os.path.normcase(os.path.abspath(local)),
+                       os.path.normcase(os.path.realpath(local))}
+        if shared_names & local_names:
             out['refusal'] = F3_SHARED_IS_LOCAL
             return out
     except (OSError, ValueError):
-        pass
+        # A path that cannot be resolved cannot be shown to differ from the local one either.
+        # Refusing is the fail-closed direction: the cost is a read-out, and the cost of the
+        # other direction is local records published as shared.
+        out['refusal'] = F3_SHARED_IS_LOCAL
+        return out
     out['folder'] = shared_path
     return out
 
@@ -14829,6 +14857,10 @@ def _f3_joined_figures(acc, cache):
                   extra_limitations=tuple(acc.get('limitations') or ()))
     count = fork_cache_report.join_window_figures(acc.get('count_figures') or (), **common)
     byte_figure = fork_cache_report.join_window_figures(acc.get('bytes_figures') or (), **common)
+    # [R14 shared-cache R2 / F2] The scope population, joined by the SAME rule and cached beside
+    # the other two, so the summary can report the whole inspection instead of the last window.
+    acc['joined_scope'] = fork_cache_report.join_window_figures(
+        acc.get('scope_figures') or (), **common)
     if count.available:
         state = F3_AXIS_AVAILABLE
     elif not acc.get('sources_assessed'):
@@ -14916,8 +14948,16 @@ def _f3_summary_lines(acc, library, cache, media_files, media_bytes,
     limitations = list(acc.get('limitations') or ())
     if _f3_cache_scope(cache_scope) == F3_SCOPE_SHARED:
         limitations.append(F3_SHARED_SUMMARY_LIMITATION)
+    # [R14 shared-cache R2 / F2] The whole-inspection scope population, rendered by A5 from A5's
+    # own joined Figure. The panel supplies the LABEL and nothing else -- `records_assessed` is
+    # the honest denominator (every record is assessed exactly once across the continuation), and
+    # the in-scope count is NOT computed here: a panel-authored subtraction would be a second
+    # authority, and `assessed - out_of_scope` would silently absorb any record whose scope was
+    # never established. A5 prints what it established; what it did not, it withholds.
+    scope_figure = acc.get('joined_scope')
     return fork_cache_report.summary_lines(
         scope=library, cache=cache, status=status, media=media,
+        out_of_scope=scope_figure,
         windows=acc.get('windows', 0), assessed=acc.get('records_assessed', 0),
         distinct_paths=distinct,
         elapsed=f"{acc.get('seconds', 0.0):.1f}s",
@@ -15059,6 +15099,12 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract, inspect_
         # it is why a joined candidate figure is withheld -- see the block below.
         'windows_with_no_in_scope_record': 0,
         'candidates': [], 'count_figures': [], 'bytes_figures': [],
+        # [R14 shared-cache R2 / F2] A5's per-window axis-G figure, joined at the end by
+        # the same `join_window_figures` the candidate axes use. Records are assessed
+        # exactly once across a continuation -- that is what `records_assessed` means and
+        # what F1's commit-on-completion cursor guarantees -- so summing per-window scope
+        # figures cannot double-count a boundary entry.
+        'scope_figures': [],
         'candidate_count': 0, 'candidate_bytes': 0,
         'distinct_sources': set(), 'distinct_bounded': False,
         'skipped': [], 'skipped_count': 0,
@@ -15135,36 +15181,24 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract, inspect_
                         identities = _f3_record_identities(local_cache, window_records)
                     except Exception:
                         identities = {}
-            # [R14 shared-cache V1] A measured limitation is recorded here rather than fixed, and
-            # it is the one an operator of a SHARED cache will meet first.
+            # [R14 shared-cache R2 / F1] `library_roots` is passed whenever the source pass
+            # actually ran. V1 passed `()` on the empty-verdict path, which told A5 that no root
+            # had been inspected -- and A5 cannot then establish that a record lies demonstrably
+            # OUTSIDE the library, which is the very fact that makes an empty eligible population
+            # provable. The correction in A5 needs the roots to see it.
             #
-            # `_f3_source_verdicts` returns an empty tuple for two different reasons: no
-            # positively observed root (nothing could be assessed), or roots fine and no record
-            # in THIS window naming a source inside them. A5 withholds axis D for both, because
-            # it has no finalised verdict to count -- and `join_window_figures` then withholds
-            # the WHOLE join, because a withheld contributor withholds it.
-            #
-            # On a local cache that is nearly invisible: a single-window folder usually has some
-            # in-scope record. On a shared cache it is the NORMAL shape. Measured on the
-            # acceptance fixture (1 860 records, 10 windows): windows 1 and 10 found 37 and 2
-            # candidates, windows 2-9 held only records belonging to another library, and the
-            # published figure was `not assessed` for the whole folder -- understating 39
-            # positively established candidates.
-            #
-            # Passing `library_roots` on the empty-verdict path was tried and changes nothing:
-            # the gate is A5's own axis-D rule, which needs a finalised verdict and not a root.
-            # Correcting it means changing either that rule or the join's withholding rule, both
-            # of which are RELEASED S4 behaviour affecting every existing local read-out -- an S4
-            # redesign this increment is explicitly not authorised to make. So the figure stays
-            # conservative, which understates rather than overstates, and the read-out EXPLAINS
-            # the shape instead of leaving the operator to infer it: see
-            # `F3_SHARED_SCOPE_WITHHELD_NOTE`.
+            # Which of the two empty-verdict cases this is -- no verified root, or roots fine and
+            # nothing in scope -- is NOT decided here and NOT read off a note. A5 decides it from
+            # A3's own `scope_counts` and `inspection_roots`; see
+            # `_positively_empty_eligible_population`.
             buckets = fork_cache_report.estimate_reclaimable(
                 fork_cache_report.bind_observation(
                     inventory=inventory, source_verdicts=verdicts,
-                    library_roots=verified_roots if verdicts else (),
+                    library_roots=verified_roots if (verdicts or assess_sources) else (),
                     record_identity_now=identities))
-            # Counted so the explanation below can be made only when it is actually true.
+            # [R14 shared-cache R2 / F2] A5's OWN scope figure for this window, kept so the whole
+            # inspection can report a joined scope population instead of the last window's.
+            acc['scope_figures'].append(buckets.out_of_scope)
             if assess_sources and not verdicts and F3_SOURCES_NONE_IN_SCOPE in notes:
                 acc['windows_with_no_in_scope_record'] += 1
             acc['records_assessed'] += len(window_records)
@@ -15305,14 +15339,10 @@ def _f3_candidate_lines_joined(acc, cache=''):
     if axis == F3_AXIS_UNRESOLVED:
         lines = ['  ' + F3_CANDIDATE_JOIN_WITHHELD + str(joined.withheld_reason or ''),
                  '  ' + F3_CANDIDATE_JOIN_WITHHELD_NAMES]
-        # [R14 shared-cache V1] Say WHY, when the why is the benign one. A5's reason ("no
-        # finalised source verdict was supplied") is accurate and tells the operator nothing
-        # about whether something went wrong -- and on a shared cache the usual cause is simply
-        # that some windows held records belonging to other libraries. Printed only when that is
-        # actually what happened, counted during the inspection rather than inferred here.
-        split = int(acc.get('windows_with_no_in_scope_record', 0) or 0)
-        if split:
-            lines.append('  ' + F3_SHARED_SCOPE_WITHHELD_NOTE.format(windows=split))
+        # [R14 shared-cache R2 / F1] V1 appended a scope-split explanation here. It is gone,
+        # with its cause: a window of only out-of-scope records no longer withholds anything, so
+        # reaching this branch now means something genuinely was not established -- and saying
+        # "some windows held foreign records" about THAT would misattribute it.
         lines.append('  ' + F3_CANDIDATE_NOT_AN_ACTION)
         return lines
     count = 0 if axis == F3_AXIS_NONE_OBSERVED else int(joined.value or 0)
@@ -15675,12 +15705,18 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
     return lines
 
 
-def _f3_location_lines():
-    """The three location facts, each labelled separately and two of them explicitly unestablished.
+def _f3_location_lines(target=None):
+    """The three location facts, each labelled separately and two of them usually unestablished.
 
     Collapsing them is the misreading worth preventing: the folder a setting NAMES, the folder a
     new analysis would SELECT and the folder the last analysis actually USED are three different
-    questions, and only the first is answerable from a snapshot this read-out may read.
+    questions, and the third is never answerable here.
+
+    [FORK] Digital-Union (R14 shared-cache R2 / F3): the SECOND fact is no longer unconditionally
+    "NOT INSPECTED". On the shared scope the resolver HAS been consulted and its answer is
+    printed in the scope block above -- and this function then said the same fact had not been
+    established, which is a read-out contradicting itself two screens apart. When an observation
+    exists it is referred to; when it does not, S4's sentence is unchanged.
     """
     lines = [F3_LOCATION_HEADING]
     if _a6_startup_snapshot_superseded():
@@ -15693,7 +15729,12 @@ def _f3_location_lines():
                                    else F3_LOCATION_SHARING_OFF))
         else:
             lines.append('  ' + F3_LOCATION_CONFIGURED_NONE)
-    lines.append('  ' + F3_LOCATION_SELECTED_NOT_INSPECTED)
+    would = (target or {}).get('would_select')
+    if would and would[0]:
+        lines.append('  ' + F3_LOCATION_SELECTED_ESTABLISHED.format(
+            folder=would[0], source=would[1] or '?'))
+    else:
+        lines.append('  ' + F3_LOCATION_SELECTED_NOT_INSPECTED)
     lines.append('  ' + F3_LOCATION_LAST_RUN_UNAVAILABLE)
     lines.append('  ' + F3_LOCATION_SCOPE_NOTE)
     return lines
@@ -15781,7 +15822,7 @@ def _f3_inventory_lines_iter(root_text, inspect_records, local_cache, inspect_so
             lines.extend(produced)
     lines.append('')
 
-    lines.extend(_f3_location_lines())
+    lines.extend(_f3_location_lines(target))
 
     # [FORK] Digital-Union (R14-B S4 / F4): the compact summary goes ON TOP, after everything
     # below it has been produced -- it reports what was measured, so it cannot be written first.

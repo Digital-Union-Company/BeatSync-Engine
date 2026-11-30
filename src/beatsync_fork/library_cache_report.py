@@ -1131,6 +1131,71 @@ class _Rejections:
         return bool(self.pre_match_objects or self.matched_objects or self.record_events)
 
 
+def _positively_empty_eligible_population(inv, eligible, unjoinable):
+    """The population string, when A3 has POSITIVELY established that nothing was in scope.
+
+    [FORK] Digital-Union (R14 shared-cache R2 / F1). Returns a population string, or ``None`` --
+    and ``None`` means *withhold*, so every path that is not a proof falls back to the
+    conservative answer. This is the only gate that may turn "no verdict" into a measured zero,
+    and it is deliberately hard to satisfy.
+
+    **Every condition is read from a STRUCTURED observation.** Not one of them inspects an
+    explanatory string, a note or a message: those are written for people, they are reworded
+    freely, and a figure that depended on one could be changed by an editorial pass.
+
+    Six conditions, and each rules out a different way of being wrong:
+
+    1. **a verified inspection root exists.** Without jurisdiction, "outside every root" is not a
+       finding -- there is no root for anything to be outside of. This is `_verified_root_keys`,
+       the same authority the verdict join uses below.
+    2. **A3 actually assessed scope** (`scope_assessed`). The flag exists precisely because the
+       caller can decline that question, and a declined question is unknown, not empty.
+    3. **no record is in scope** (`scope_counts[SCOPE_IN] == 0`). The aggregate, not the detail
+       list, so a truncated display cannot hide an in-scope record from this test.
+    4. **every scoped record landed in a REAL scope.** Any mass outside `SCOPE_IN`/`SCOPE_OUT` --
+       `SCOPE_UNKNOWN`, `NOT_ASSESSED`, or a value added later -- means some record's scope was
+       not worked out, and one such record is enough to make the population unproven.
+    5. **the detail list agrees.** No supplied record carries `scope == SCOPE_IN`. Belt and
+       braces over the aggregate: two independent structured views of the same fact, and a
+       disagreement between them withholds rather than picks one.
+    6. **nothing was unjoinable and the folder was stable.** A recorded path A5 could not key has
+       an unknown source state *here* regardless of scope, and a folder that moved under the pass
+       makes every count a floor -- neither is an empty population.
+
+    What this deliberately does NOT require is `counts_exact`. Axis D's population has always
+    been *the records this pass read*; a window that stopped on a ceiling read fewer records, and
+    the answer for those records is still exact. Joining windows is where the floor is applied,
+    by `join_window_figures`, which is the one place that owns it.
+    """
+    if inv is None or unjoinable:
+        return None
+    if not _verified_root_keys(inv):
+        return None
+    if not bool(getattr(inv, "scope_assessed", False)):
+        return None
+    if bool(getattr(inv, "unstable", False)):
+        return None
+    counts = getattr(inv, "scope_counts", None)
+    if not isinstance(counts, dict) or not counts:
+        return None
+    if int(counts.get(SCOPE_IN, 0) or 0) != 0:
+        return None
+    stray = {key: int(value or 0) for key, value in counts.items()
+             if key not in (SCOPE_IN, SCOPE_OUT) and int(value or 0)}
+    if stray:
+        return None
+    out = int(counts.get(SCOPE_OUT, 0) or 0)
+    if out <= 0:
+        return None
+    for rec, _key in eligible:
+        if str(getattr(rec, "scope", "")) == SCOPE_IN:
+            return None
+    return (f"records this pass read: {_counter_total(counts)}; every one of them resolved "
+            f"OUTSIDE the verified inspection roots, so the population eligible to have a "
+            f"missing source here is empty -- established from "
+            f"RecordInventory.scope_counts, not inferred from the absence of a verdict")
+
+
 def _source_state_figure(obs: Observation, inv, subject, window) -> tuple:
     """``(Figure, rejected, holds, confirmed_records)`` for axis D. Generates no verdict of its own.
 
@@ -1223,6 +1288,37 @@ def _source_state_figure(obs: Observation, inv, subject, window) -> tuple:
                             notes=tuple(sorted(pre_match))), tuple(holds), ())
 
     if not verdicts:
+        # [FORK] Digital-Union (R14 shared-cache R2 / F1): ONE of the ways to arrive here is not
+        # an absence of evidence. It is evidence of an absence, and conflating the two is what
+        # made a shared cache unreportable.
+        #
+        # "No verdict was supplied" has several causes, and they are not equivalent:
+        #
+        #   * the source pass was never requested            -> nothing is known. Withhold.
+        #   * no verified root anchored the comparison       -> nothing is known. Withhold.
+        #   * a record's scope could not be worked out       -> nothing is known. Withhold.
+        #   * every record positively resolved OUT of scope  -> the eligible candidate population
+        #                                                       is EMPTY, and that is established.
+        #
+        # The last one needed no verdict because there was nothing in jurisdiction to ask about.
+        # A5 already treats its mirror image correctly: a window whose every source A1 saw reports
+        # D = 0 EXACT, because PRESENT "is a positive observation, not a doubt". A record proven
+        # to lie outside every verified root is equally positive, and axis G counts it as such --
+        # so withholding D for it was an asymmetry, not a safeguard.
+        #
+        # Measured before this change, on a 1 860-record shared cache: windows 1 and 10 found 37
+        # and 2 candidates, windows 2-9 held only records belonging to another library, and the
+        # joined figure was withheld for the whole folder -- hiding 39 candidates and 8 152 bytes
+        # that a single unbounded pass over the same folder reports without difficulty.
+        empty = _positively_empty_eligible_population(inv, eligible, unjoinable)
+        if empty is not None:
+            return (Figure(value=0, unit=RECORDS, exactness=EXACT, axis=AXIS_SOURCE,
+                           subject=subject, population=empty, basis=basis, window=window,
+                           notes=("no source verdict was needed: every record this pass read "
+                                  "resolves outside the verified inspection roots, so none was "
+                                  "eligible to have a missing source here",)),
+                    _Rejections(pre_match_objects=len(pre_match),
+                                notes=tuple(sorted(pre_match))), tuple(holds), ())
         return axis_withheld("no finalised source verdict was supplied, so nothing is known about "
                              "any source file")
 
@@ -1552,13 +1648,27 @@ def _candidate_preview(obs: Observation, inv, confirmed, subject, window, source
     population = (f"records counted by axis D: {len(confirmed)}; previewable as candidates: "
                   f"{len(ordered)}; set aside for a missing positive observation: {len(skipped)}")
 
-    if not obs.source_verdicts:
-        reason = ("no finalised source verdict was supplied, so no record is a maintenance "
-                  "candidate")
+    # [FORK] Digital-Union (R14 shared-cache R2 / F1): D' follows AXIS D, not the raw verdict
+    # tuple. This function's own contract says `confirmed` "is axis D's own output" and that
+    # requirements 1, 3 and 6 "are already met by construction" -- and then the test below asked
+    # the verdict question a second time, which is precisely the second admission rule the
+    # docstring warns against. The two agreed until axis D learned to establish an EMPTY eligible
+    # population: D then reported 0 EXACT while D' still withheld, so the panel's joined figure
+    # withheld too and a shared cache published nothing.
+    #
+    # Deferring is also the conservative direction. D withholds in strictly more situations than
+    # an empty-verdict test does -- an unverified root, contradictory verdicts, an unjoinable
+    # population -- and every one of those still withholds here, now for D's own stated reason
+    # rather than a generic one.
+    if source_figure.value is None:
         return ((),
-                withheld(reason, unit=RECORDS, axis=AXIS_SOURCE, subject=subject, basis=basis,
+                withheld(str(source_figure.withheld_reason or
+                             "axis D established no source state"),
+                         unit=RECORDS, axis=AXIS_SOURCE, subject=subject, basis=basis,
                          window=window),
-                withheld(reason, unit=BYTES, axis=AXIS_SOURCE, subject=subject, basis=basis,
+                withheld(str(source_figure.withheld_reason or
+                             "axis D established no source state"),
+                         unit=BYTES, axis=AXIS_SOURCE, subject=subject, basis=basis,
                          window=window),
                 tuple(skipped))
 
@@ -1681,7 +1791,7 @@ CACHE_ROLE_SHARED = (
 def summary_lines(*, scope: str, cache: str, status: str, media: str, windows: int,
                   assessed: int, distinct_paths: str, elapsed: str,
                   candidates: Figure, candidate_bytes: Figure, limitations=(),
-                  cache_role: str = CACHE_ROLE_LOCAL) -> list:
+                  cache_role: str = CACHE_ROLE_LOCAL, out_of_scope: Figure = None) -> list:
     """Render the joined summary. Every FIGURE here is an A5 figure, rendered by A5.
 
     [FORK] Digital-Union (R14-B S4 / F4). The panel supplies labels, states and its own
@@ -1701,6 +1811,14 @@ def summary_lines(*, scope: str, cache: str, status: str, media: str, windows: i
            f"  windows: {windows}; cache records assessed: {assessed:,}",
            f"  distinct source paths among the candidates: {distinct_paths}",
            f"  elapsed: {elapsed}"]
+    # [FORK] Digital-Union (R14 shared-cache R2 / F2): the scope population of the WHOLE
+    # inspection, printed above the candidate figures because it is the denominator a reader
+    # needs to make sense of them -- on a shared cache most records belong to other libraries,
+    # and a candidate count read without that is read against the wrong population. Optional, so
+    # every caller that does not supply one renders exactly the summary it rendered before.
+    if out_of_scope is not None:
+        out.extend(_figure_line("  records whose source lies OUTSIDE the inspected library",
+                                out_of_scope))
     out.extend(_figure_line("  confirmed-missing candidate", candidates))
     out.extend(_figure_line("  candidate record bytes", candidate_bytes))
     out.append("  " + CANDIDATE_SENTENCE)
