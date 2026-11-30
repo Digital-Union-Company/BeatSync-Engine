@@ -1748,6 +1748,37 @@ Three constraints decide whether that report is honest:
 > Owner approval was **evidence-based**. See `CHANGELOG-FORK.md` (2026-11-30, Released) for the
 > merge identities and the full accepted-evidence list.
 
+> **R14 SHARED-CACHE INSPECTION V1 — source only, 2026-11-30, NOT released.** The released preview
+> inspected one folder: this installation's own `input/video_analysis_cache`. The owner actively
+> uses shared analysis storage, so that read-out described a folder their normal workflow barely
+> writes to. This increment adds an **explicitly selected** second scope and nothing else — still
+> read-only, still no delete/clean/quarantine/rename/migrate control anywhere, so every bullet
+> below remains unbuilt.
+>
+> **It does not sweep anything.** The prohibition above on sweeping unrelated shared-cache
+> libraries is unchanged and is honoured by construction: one inspection reads one explicitly
+> named folder, bounded by the same S4 windowed continuation, scoped to the one library root the
+> operator typed. A record belonging to another library is OUT OF SCOPE — never "obsolete" — and
+> its source is never listed or stat'ed, because A3 decides scope against the roots A1 positively
+> observed and the source pass only ever probes in-scope records.
+>
+> **The hard part was refusing to fall back.** `resolve_cache_location` is deliberately total: it
+> always returns a usable path, falling back to the local folder on every failure. That is right
+> for an analysis and wrong for a report — the fallback is a real directory full of real records
+> that are simply not the shared cache. Six distinct failures (sharing off, unconfigured,
+> unavailable, a fallback, a configured folder that is the local one, a resolved folder that is
+> not the configured one) each refuse with their own reason and read nothing. Selecting a scope is
+> also **not** enumerating it: with the shared cache selected and both opt-ins unticked, zero
+> directories are listed and zero records opened, measured at the filesystem.
+>
+> **Still not claimed:** where the last completed or running analysis actually wrote. The new
+> scope block answers the neighbouring question — the folder a NEW analysis would select right
+> now — and only on the shared scope; the local scope still reports that fact NOT INSPECTED and
+> still opens no settings file at all.
+>
+> See `CHANGELOG-FORK.md` (2026-11-30, Unreleased) and
+> `.claude/rules/library-maintenance-preview.md`.
+
 - **Dry-run preview first**, stating the exact file count and the bytes that would be reclaimed.
 - **Preserve unrelated Qwen model and cache variants.** A record keyed by a different backend or
   config token is not obsolete; it belongs to another configuration.

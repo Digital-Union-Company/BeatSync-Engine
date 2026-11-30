@@ -20,7 +20,87 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
-*(nothing pending)*
+### R14 shared-cache inspection V1 — the record half can be pointed at the SHARED cache — 2026-11-30 (**source only, not released**)
+
+Through S4 the maintenance preview inspected exactly one folder: `input/video_analysis_cache`,
+this installation's own. The owner actively uses shared analysis storage, so that read-out
+described a folder their normal workflow barely writes to. This increment adds a **choice** of
+which cache the record half reads, and adds nothing else — no second inventory engine, no sweep
+of unrelated shared libraries, no control that modifies anything. Every figure still comes from
+A1/A3/A5 and the S4 windowed inspection, bound to a different directory.
+
+**Selecting a scope is not enumerating it.** The scope is a third control and deliberately **not
+a third gate**: choosing it resolves a path and reads a configuration, and lists no directory and
+opens no record. The two S4 opt-ins remain the only things that authorise work, remain
+independent and remain default-off — measured at the filesystem, not at the text, with the shared
+cache selected and both boxes unticked: **zero** directory listings, **zero** record opens, and
+the read-out still names the folder that was selected. `_f3_cache_scope` normalises **fail-closed**:
+only the exact shared sentinel selects the shared folder, so a stray `1`, a `None`, a relabelled
+radio or a scripted call all resolve to LOCAL. The dangerous mistake is reading a folder several
+installations share while the operator believes they are looking at their own.
+
+**The shared scope never degrades into the local one, and that is the hard part.**
+`video_analysis.resolve_cache_location` is deliberately TOTAL — it always returns a usable path,
+falling back to the local folder on every failure. Correct for an analysis, where refusing to
+analyse would be worse than analysing locally; **catastrophic for a report**, because the fallback
+is a real directory full of real records that are simply not the shared cache. So the folder is
+admitted only when the operator *requested* sharing, the resolver reports it *available*, and the
+resolved `source` is `shared` — and six distinct failures each refuse with their own reason:
+sharing off or unconfigured, unavailable (quoting the resolver's own notice), a fallback, a
+configured folder that is this installation's own cache, a resolved folder that is not the
+configured one, and a resolver that raised. Every one reads **nothing**, every one still prints
+the scope block so the operator sees which folder was meant before they see why, and none of them
+may read as an empty cache — a sweep over all of them checks for exactly that.
+
+**Resolving is still not creating.** The location goes through
+`_analysis_cache_location_readonly()`, which passes A4's `RefuseDirectoryCreation` — the mechanism
+R14-R1 introduced after *building the interface* created a configured shared folder. A configured
+folder whose parent is gone is refused and is verified **still absent** afterwards. Presence is
+never read off the resolver either: a refused creation still returns `available=True`, which
+answers "where would the next analysis write?" and not "is it there?", so A3's own pass answers
+the second and reports `cache_missing` honestly.
+
+**The local scope reads no settings file, and that is structural rather than incidental.**
+`test_e11` bans `load_config` / `config_path` / `resolve_location` from this call graph; a first
+version of the resolution consulted the resolver for *both* scopes to report "the folder a new
+analysis would select", and the guard caught it. The exemption is now one function wide, covers
+configuration **reading** only — every mutation token stays banned everywhere, including inside
+the exempt function — and cannot leak, because the local scope returns **before** the resolver
+call and a test asserts that on statement order rather than on behaviour.
+
+**The name gate runs in both directions over one rule.** S4 proved a folder was *not* the
+configured shared one; the shared scope needs the opposite claim, and both are the same comparison
+against the same key set, so they are one function. `_f3_local_cache_identity` became a one-line
+call into it and the GROUP E mutators were **re-pointed** at the function that now holds the
+logic — a mutator aimed at a thin wrapper rewrites a body with nothing in it to break, which was
+measured: threading the handler's own folder through instead of recomputing it is what keeps
+`test_e4` real.
+
+**A shared cache is several libraries, and the read-out says so.** Nothing new handles that — A3
+already classifies scope against the roots A1 positively observed and the source pass already
+probes in-scope records only, so a record from another library is excluded **upstream** rather
+than filtered out of a result, and a source outside the inspected roots is never listed or
+stat'ed. What the increment adds is labelling: a scope caveat on every shared candidate path
+including the refusals, a limitation line in the summary, and **A5's cache caption became a
+parameter**. Through S4 it asserted *"LOCAL only; the active shared cache is NOT assessed here"*
+unconditionally — true of every read-out that could then exist, and a false label printed directly
+above shared figures the moment a shared scope is selectable. The local wording is preserved
+verbatim.
+
+**Local and shared figures are never added together.** One inspection reads one folder, so a
+combined total is unreachable by construction; the ban is stated anyway, because "unique media"
+across both caches is exactly the figure a later increment would be tempted to invent.
+
+**What is still not claimed:** where the last completed or currently running analysis actually
+wrote. The scope block answers the neighbouring question — the folder a NEW analysis would select
+right now — as a conditional about the future, on the shared scope only; on the local scope that
+fact stays NOT INSPECTED exactly as S4 left it.
+
+**41 new tests** in `tests/test_library_shared_cache_scope.py` (groups Q/R/S/T: selection-is-not-
+enumeration, every refusal, scope and ownership and concurrency, and the shape). Four existing
+contract tests were updated rather than loosened — the widget census now pins **one** radio
+instead of banning the type, and `test_j1`'s `gr.Radio` poison entry was replaced by a direct
+assertion that the F-3 markup lies outside the spans another suite slices.
 
 ### Released — 2026-11-30 (R14-B S3 + S4 + S4 final acceptance merged as `e506763f` and installed)
 

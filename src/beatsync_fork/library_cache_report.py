@@ -1662,19 +1662,40 @@ def join_window_figures(figures, *, subject: str, window: tuple = ("", ""),
             "inspection",))
 
 
+#: The two cache-role captions this summary can carry, and the reason the caption is a PARAMETER
+#: rather than a literal.
+#:
+#: [FORK] Digital-Union (R14 shared-cache inspection V1). Through S4 there was exactly one
+#: possible scope, so the caption asserted it: *"LOCAL only; the active shared cache is NOT
+#: assessed here"*. That sentence was true for every read-out that could exist -- and becomes a
+#: **false label printed directly above shared figures** the moment a shared scope is selectable.
+#: A caption that describes the wrong folder is worse than no caption, so the caller names the
+#: role and A5 renders it; the local wording is preserved verbatim so a local summary is
+#: unchanged to the character.
+CACHE_ROLE_LOCAL = "LOCAL only; the active shared cache is NOT assessed here"
+CACHE_ROLE_SHARED = (
+    "the configured SHARED cache, read by several installations; this is one bounded observation "
+    "of it, not a continuing guarantee")
+
+
 def summary_lines(*, scope: str, cache: str, status: str, media: str, windows: int,
                   assessed: int, distinct_paths: str, elapsed: str,
-                  candidates: Figure, candidate_bytes: Figure, limitations=()) -> list:
+                  candidates: Figure, candidate_bytes: Figure, limitations=(),
+                  cache_role: str = CACHE_ROLE_LOCAL) -> list:
     """Render the joined summary. Every FIGURE here is an A5 figure, rendered by A5.
 
     [FORK] Digital-Union (R14-B S4 / F4). The panel supplies labels, states and its own
     scope strings; the two numbers that could be mistaken for a cleanup total come through
     :class:`Figure` and are printed by the same `_figure_line` the detailed report uses, so they
     carry their unit and their exactness in the same shape and cannot be read as a promise.
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1): ``cache_role`` is the caption on the
+    cache line. It defaults to :data:`CACHE_ROLE_LOCAL`, so every existing caller renders exactly
+    the line it rendered before.
     """
     out = [JOINED_SUMMARY_HEADING,
            f"  library: {scope}",
-           f"  cache (LOCAL only; the active shared cache is NOT assessed here): {cache}",
+           f"  cache ({cache_role}): {cache}",
            f"  status: {status}",
            f"  media: {media}",
            f"  windows: {windows}; cache records assessed: {assessed:,}",
