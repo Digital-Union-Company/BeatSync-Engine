@@ -20,7 +20,64 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
-### R14 shared-cache inspection — final bounded corrections: consent is carried, and a subset is not a population — 2026-12-01 (**source only at this commit; release status recorded below after merge**)
+*(nothing pending)*
+
+### Released — 2026-12-01 (R14 shared-cache inspection V1 + R2 + final bounded corrections merged as `c34b361f` and installed)
+
+PR #121 (head `31ae7b81`) merged into `main` as the ordinary two-parent merge commit
+**`c34b361feecb9357788fa21c9caae0faf307622f`**, and installed as the current production release.
+The merged tree is **`e0d9a9f37002cb325fb379368c6527fee65ccdd6`** — **byte-for-byte the tree the
+acceptance gate tested**, because a merge commit's tree is the merge result and `main`
+(`50ac1994`) was a direct ancestor of the candidate, so no unreviewed source entered `main`. The
+merge commit's parents are exactly `50ac1994` and `31ae7b81`, and a local `git diff` between the
+merged ref and the approved candidate is **empty**. The merge was pinned with
+`--match-head-commit 31ae7b81…`, so a head that had moved would have refused rather than merged
+something else. The production checkout `I:\GITHUB\BeatSync-Engine` on `runtime/digitalunion-main`
+was advanced by a **fast-forward only** merge to `c34b361f`.
+
+**Owner approval is EVIDENCE-BASED.** The owner authorised the bounded final checks, any necessary
+minimal corrections, the merge and the install after accepting the delegated V1 / R2 acceptance
+evidence, and explicitly stated that no additional manual owner playtest was required. **No
+attended owner playtest of this surface was performed**, and nothing in this repository should be
+read as claiming one.
+
+**What shipped is read-only measurement and nothing that acts on it.** No delete, clean,
+quarantine, rename or migration control exists anywhere in it, so R14-B's cleanup bullets remain
+unbuilt and R14-B is **not** complete — only its measurement half is. No Stage-5 cache identity or
+contract version was touched by any of the three increments.
+
+**Both final edge cases were REPRODUCED before they were corrected**, against the committed R2
+tree, with each reading pinned by the SHA-256 of the exact source files measured.
+`library_cache_records.py` is byte-identical on both trees, so A3 was never modified: the new
+accounting reads counters A3 already published.
+
+**Two process facts are recorded rather than smoothed over, because both changed how this was
+verified.** First, the initial attempt at the accounting check **rebuilt the very aggregation
+defect R2 exists to correct** — comparing against `records_recognised` sent windows 2–9 of the
+1 860-record fixture back to `not assessed` — and it was caught by the preserved control, not by
+review; `test_v4` and `test_v5` are the permanent guards, and the reasoning lives in the
+predicate's own docstring. Second, one whole-repository run was **invalidated and discarded**
+because a source file was edited while it was in flight, which `test_t16` detected by reading that
+file; the authoritative gate was re-run on a frozen tree whose hash is recorded **before and
+after** the run, proving no mid-run drift.
+
+Gate on the released tree: **12 546 passed, 28 skipped, 0 failed** (exit 0). Delegated browser
+acceptance ran on the committed clean build against synthetic fixture storage only, verdict
+`ISOLATED` with zero violations across six read-outs; the owner's real local cache (14 235
+records), shared cache (11 798) and `output/` (11 files) are named in none of them and were never
+enumerated.
+
+Limitations carried into this release by explicit owner authorisation, recorded rather than
+resolved: multi-window observations remain lower bounds; stat identity is not a content hash;
+shared storage is not exclusively locked; same-cardinality listing changes are not comprehensively
+detected; detailed figures describe the last window where labelled; the last completed analysis's
+cache location remains unavailable; the pre-existing parallel free-space test flake is unchanged.
+One further pre-existing inaccuracy is recorded and deliberately **not** fixed:
+`_record_axis_figure` renders a bounded window's ceiling look-ahead as "1 recognised records could
+not be parsed", which misdescribes a record that was *deferred* rather than unparseable — it
+affects a limitation string on a different axis and never a figure.
+
+### R14 shared-cache inspection — final bounded corrections: consent is carried, and a subset is not a population — 2026-12-01 (as written; see the release note above for what actually shipped)
 
 Two narrow edge cases in R2's aggregation correction, both **reproduced against the committed R2
 tree before anything was edited**, plus the panel copy that correction made obsolete.
@@ -80,7 +137,7 @@ the new condition and prove nothing about the ones they name. Gate: **the whole 
 justified by the integration delta rather than merely repeated — `Observation` gained a field,
 `bind_observation` a parameter, and the change broke an existing test on first run.
 
-### R14 shared-cache inspection R2 — a foreign-only window is an established zero, not an unknown — 2026-11-30 (**source only, not released**)
+### R14 shared-cache inspection R2 — a foreign-only window is an established zero, not an unknown — 2026-11-30 (as written; see the release note above for what actually shipped)
 
 V1's scope selection worked. What it could not do was report a shared cache *usefully*, and the
 cause was a conflation inside A5 that a local-only panel could never expose.
@@ -148,7 +205,7 @@ split. Its two tests are deleted rather than loosened.
 justified here by the integration delta rather than merely repeated, because A5 is shared by many
 suites and its axis-D semantics changed.
 
-### R14 shared-cache inspection V1 — the record half can be pointed at the SHARED cache — 2026-11-30 (**source only, not released**)
+### R14 shared-cache inspection V1 — the record half can be pointed at the SHARED cache — 2026-11-30 (as written; see the release note above for what actually shipped)
 
 Through S4 the maintenance preview inspected exactly one folder: `input/video_analysis_cache`,
 this installation's own. The owner actively uses shared analysis storage, so that read-out

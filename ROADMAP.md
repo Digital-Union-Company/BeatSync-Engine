@@ -1748,7 +1748,8 @@ Three constraints decide whether that report is honest:
 > Owner approval was **evidence-based**. See `CHANGELOG-FORK.md` (2026-11-30, Released) for the
 > merge identities and the full accepted-evidence list.
 
-> **R14 SHARED-CACHE INSPECTION — FINAL BOUNDED CORRECTIONS, 2026-12-01.** Two narrow edge cases
+> **R14 SHARED-CACHE INSPECTION — FINAL BOUNDED CORRECTIONS, RELEASED 2026-12-01** (merged as
+> `c34b361f`, installed, owner approval EVIDENCE-BASED with no attended playtest). Two narrow edge cases
 > in R2's correction, both reproduced on the committed R2 tree before anything was edited. A
 > measured zero now requires that **someone asked**: the predicate read A3's inspection roots and
 > scope counts, neither of which is a statement that the source box was ticked, so a pass
@@ -1765,7 +1766,7 @@ Three constraints decide whether that report is honest:
 > default-off values pinned from `create_ui`'s AST. Still read-only, still no maintenance action,
 > so every bullet below remains unbuilt.
 >
-> **R14 SHARED-CACHE INSPECTION R2 — source only, 2026-11-30, NOT released.** V1's scope
+> **R14 SHARED-CACHE INSPECTION R2 — RELEASED 2026-12-01 as part of `c34b361f`.** V1's scope
 > selection worked; reporting a shared cache did not. A window holding only records from another
 > library was treated as an unresolved in-scope assessment, so one such window withheld the whole
 > joined figure — measured as `not assessed` over a folder where 39 candidates and 8 152 bytes
@@ -1777,7 +1778,7 @@ Three constraints decide whether that report is honest:
 > the read-out no longer states a resolved location and then calls the same fact NOT INSPECTED.
 > Still read-only, still no maintenance action, so every bullet below remains unbuilt.
 >
-> **R14 SHARED-CACHE INSPECTION V1 — source only, 2026-11-30, NOT released.** The released preview
+> **R14 SHARED-CACHE INSPECTION V1 — RELEASED 2026-12-01 as part of `c34b361f`.** The previous preview
 > inspected one folder: this installation's own `input/video_analysis_cache`. The owner actively
 > uses shared analysis storage, so that read-out described a folder their normal workflow barely
 > writes to. This increment adds an **explicitly selected** second scope and nothing else — still
