@@ -293,6 +293,12 @@ different absences were being reported in identical words:
 That split is aligned with A5's own two withheld reasons — "no window produced a figure to join"
 versus "a window withheld its figure" — rather than invented beside them.
 
+**And the distinct-path count is gated on the AXIS, not on the checkbox.** The browser acceptance
+of the first corrected candidate found the same reading one line up: with an unreachable library
+root the summary correctly withheld the candidate figure and then printed `distinct source paths
+among the candidates: 0` directly above it. That count is a count *of candidates*, so it is
+available exactly when the candidate figure is — and not one state sooner.
+
 **A withheld figure withholds the NAMES too, and so does a lost folder identity.** A name observed
 in an earlier window is an observation about that window; printed under a heading whose total has
 just been declined, or after the cache folder stopped being demonstrably the same folder, it reads

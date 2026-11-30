@@ -925,6 +925,32 @@ def test_p3_with_sources_off_the_candidate_axis_is_not_assessed_never_zero(optin
         "either -- printing 0 there is the same fabrication one line down")
 
 
+def test_p3b_an_unresolved_candidate_figure_also_withholds_the_distinct_path_count(
+        tmp_path, contract_module):
+    """The same reading, one line up, in the state the BROWSER acceptance found it in.
+
+    Source checking was enabled and the library root was unreachable, so the candidate figure was
+    correctly withheld -- and the summary then printed `distinct source paths among the
+    candidates: 0` directly above it. A definite zero for a population whose total has just been
+    declined is F7's defect on a different line, so the count is gated on the candidate AXIS
+    rather than on the checkbox.
+    """
+    cache = tmp_path / "input" / "video_analysis_cache"
+    cache.mkdir(parents=True)
+    _write(cache, 1, tmp_path / "Library" / "gone.mp4")
+    ns = load_f3(local_default=str(tmp_path / "input"))
+    out = ns[HANDLER](os.path.join("Z:", os.sep, "disconnected-drive", "NoSuchLibrary"),
+                      True, True)
+
+    paths_line = [ln for ln in out.splitlines() if "distinct source paths" in ln]
+    assert paths_line, "the summary must still carry the line, labelled"
+    assert ": 0" not in paths_line[0], (
+        f"a definite zero beside a withheld figure: {paths_line[0]!r}")
+    assert ns["F3_SUMMARY_PATHS_UNRESOLVED"] in out
+    assert ns["F3_SUMMARY_PATHS_NOT_ASSESSED"] not in out, (
+        "source checking WAS enabled here, so 'not enabled' would be the wrong reason")
+
+
 def test_p4_the_f5_gate_control_fires(optin, contract_module):
     """Negative control. With the gate forced open, test_p1's counters must go non-zero.
 

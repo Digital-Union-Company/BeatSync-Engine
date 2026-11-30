@@ -74,6 +74,13 @@ classifies the *absence* of a figure four ways, because three different absences
 reported in identical words: not requested, no record observed, unresolved, available — a split
 aligned with A5's own two withheld reasons rather than invented beside them.
 
+**And the browser acceptance found the same reading one line up.** With source checking enabled
+and an unreachable library root, the summary correctly withheld the candidate figure and then
+printed `distinct source paths among the candidates: 0` directly above it — a definite zero for a
+population whose total had just been declined. That count is a count *of candidates*, so it is now
+gated on the candidate axis rather than on the checkbox, which covers all three absences at once
+and gives each its own reason.
+
 **A withheld figure now withholds the names, and so does a lost authority.** A name observed in an
 earlier window is an observation about that window; printed under a heading whose total has just
 been declined, or after the cache folder stopped being demonstrably the same folder, it reads as
@@ -105,7 +112,7 @@ was added. No cache was deleted, moved or expanded, no user media was touched, a
 real cache was never enumerated: every measurement above is from a synthetic fixture in a
 temporary directory with the shared cache explicitly disabled.
 
-**20 new tests** (group P in `tests/test_library_large_library.py`), including a negative control
+**21 new tests** (group P in `tests/test_library_large_library.py`), including a negative control
 that plants the F5 defect back and requires the counters to fire, and an arithmetic check that
 every progress frame's printed fraction equals its own percentage. Three existing tests were
 corrected rather than loosened: two suite helpers now pass `inspect_sources` explicitly, because

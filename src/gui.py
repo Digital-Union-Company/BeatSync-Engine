@@ -13917,6 +13917,12 @@ F3_SUMMARY_MEDIA_UNKNOWN = 'not established for this folder'
 #: `test_g1`/`test_g3` exist to catch -- the question was not put, which is not an answer of none.
 F3_SUMMARY_PATHS_NOT_ASSESSED = (
     'not assessed - source checking was not enabled, so no record is a candidate')
+#: And the same line when source checking WAS enabled but the candidate figure could not be
+#: established. `0` there is a definite answer for a population the figure beside it has just
+#: declined to total -- F7's reading, one line up.
+F3_SUMMARY_PATHS_UNRESOLVED = (
+    'not assessed - the whole-inspection candidate figure could not be established, so neither '
+    'can a count of the paths those candidates name')
 F3_SUMMARY_DETAIL_FOLLOWS = (
     'The full technical report follows below; the numbers above are the whole result.')
 
@@ -14608,14 +14614,21 @@ def _f3_summary_lines(acc, library, cache, media_files, media_bytes):
     else:
         media = F3_SUMMARY_MEDIA.format(files=f'{media_files:,}',
                                         bytes=fork_cache_admin.format_bytes(media_bytes))
-    # [R14-B S4 / F5] With source checking off no record was ever a candidate, so there is no
-    # population of candidate paths to count. `0` there would be a measured-looking zero for a
-    # question that was never put -- the fabrication `test_g1` forbids.
-    if acc.get('sources_assessed'):
+    # [R14-B S4 / F5+F7] The distinct-path count is a count OF CANDIDATES, so it is available
+    # exactly when the candidate figure is -- and not one state sooner.
+    #
+    # Found in the browser acceptance of the first corrected candidate: with an unreachable
+    # library root the summary correctly withheld the candidate figure and then printed
+    # `distinct source paths among the candidates: 0` one line above it. That is F7's own reading
+    # on a different line -- a definite zero for a population whose total has just been declined.
+    # Gating on the AXIS rather than on the tick covers all three absences at once.
+    if axis == F3_AXIS_AVAILABLE:
         paths = len(acc.get('distinct_sources') or ())
         distinct = f'{paths:,}' + ('+' if acc.get('distinct_bounded') else '')
-    else:
+    elif axis == F3_AXIS_NOT_REQUESTED:
         distinct = F3_SUMMARY_PATHS_NOT_ASSESSED
+    else:
+        distinct = F3_SUMMARY_PATHS_UNRESOLVED
     return fork_cache_report.summary_lines(
         scope=library, cache=cache, status=status, media=media,
         windows=acc.get('windows', 0), assessed=acc.get('records_assessed', 0),
