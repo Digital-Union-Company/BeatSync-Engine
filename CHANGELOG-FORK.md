@@ -91,12 +91,26 @@ verbatim.
 combined total is unreachable by construction; the ban is stated anyway, because "unique media"
 across both caches is exactly the figure a later increment would be tempted to invent.
 
+**One limitation, measured and recorded rather than fixed.** A joined candidate figure is withheld
+whenever ANY window held no in-scope record — and on a shared cache that is the normal shape.
+Measured on the acceptance fixture (1 860 records, 10 windows): windows 1 and 10 found 37 and 2
+candidates, windows 2–9 held only records from another library, and the published whole-folder
+figure was `not assessed` despite 39 candidates having been positively established. The chain is
+A5's own and is released S4 behaviour — a window with no in-scope record has no finalised verdict,
+so axis D is withheld for it, and a withheld contributor withholds the join. Passing
+`library_roots` on that path was tried and changes nothing, because the gate is axis D's
+requirement for a *verdict*. Correcting the figure means changing that rule or the join's
+withholding rule, both of which affect every existing local read-out, so it is deliberately not
+done here. The error is conservative. What is fixed is the legibility: the count of windows with
+nothing in scope is accumulated during the inspection and the candidate block explains the shape,
+printed only when that is actually the reason.
+
 **What is still not claimed:** where the last completed or currently running analysis actually
 wrote. The scope block answers the neighbouring question — the folder a NEW analysis would select
 right now — as a conditional about the future, on the shared scope only; on the local scope that
 fact stays NOT INSPECTED exactly as S4 left it.
 
-**41 new tests** in `tests/test_library_shared_cache_scope.py` (groups Q/R/S/T: selection-is-not-
+**43 new tests** in `tests/test_library_shared_cache_scope.py` (groups Q/R/S/T: selection-is-not-
 enumeration, every refusal, scope and ownership and concurrency, and the shape). Four existing
 contract tests were updated rather than loosened — the widget census now pins **one** radio
 instead of banning the type, and `test_j1`'s `gr.Radio` poison entry was replaced by a direct

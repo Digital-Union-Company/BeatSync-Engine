@@ -442,6 +442,29 @@ labelling:
 combined total is unreachable by construction — the ban is stated anyway, because "unique media"
 across both caches is exactly the figure a later increment would be tempted to invent.
 
+### The limitation an operator of a shared cache meets first
+
+**A joined candidate figure is withheld whenever any window held no in-scope record** — and on a
+shared cache that is the *normal* shape, because most windows hold records belonging to other
+libraries. Measured on the acceptance fixture (1 860 records, 10 windows): windows 1 and 10 found
+37 and 2 candidates, windows 2–9 held only foreign records, and the published whole-folder figure
+was `not assessed`.
+
+The chain is A5's own and is released S4 behaviour: a window with no in-scope record has no
+finalised verdict, so axis D is withheld for it, and `join_window_figures` withholds the whole
+join because a withheld contributor withholds it. Passing `library_roots` on the empty-verdict
+path was tried and changes nothing — the gate is axis D's requirement for a *verdict*, not for a
+root. Correcting the figure means changing either that rule or the join's withholding rule, and
+both affect every existing local read-out, so it is **not** done here: this increment is not
+authorised to redesign S4, and the error is in the conservative direction.
+
+What **is** fixed is the legibility. The count of windows that held nothing in scope is
+accumulated during the inspection, and when the join is unresolved for that reason the candidate
+block says so in terms the operator can act on: candidates were found, what cannot be published is
+one number for the whole folder, and this is the ordinary shape of a shared cache rather than a
+failed probe. `test_s14` is the control that keeps it from becoming boilerplate on every withheld
+figure.
+
 ### What is still not claimed
 
 The location the **last completed or currently running** analysis actually used remains **NOT
