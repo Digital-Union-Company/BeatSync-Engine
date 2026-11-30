@@ -20,7 +20,85 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
-### R14-B S4 final acceptance — the opt-in gated the display, and three figures described four populations — 2026-11-30 (**source only, not released**)
+*(nothing pending)*
+
+### Released — 2026-11-30 (R14-B S3 + S4 + S4 final acceptance merged as `e506763f` and installed)
+
+PR #120 (head `671504ec`) merged into `main` as the ordinary two-parent merge commit
+**`e506763f0a913fe2e9910dfdc8cd1a7b941b5a23`**, and installed as the current production release.
+The merged tree is **`c8b40f2ef721db6e6753725bb222dc21db1602ff`** — **byte-for-byte the tree the
+acceptance gate tested**, because a merge commit's tree is the merge result and `main`
+(`6210ef15`) was a direct ancestor of the candidate, so no unreviewed source entered `main`.
+Verified three ways: `git ls-remote`, the GitHub API, and a local `git diff` between the merged
+ref and the approved candidate which is **empty**. The merge was pinned with
+`--match-head-commit 671504ec…`, so a head that had moved would have refused rather than merged
+something else. The production checkout `I:\GITHUB\BeatSync-Engine` on `runtime/digitalunion-main`
+was advanced by a **fast-forward only** merge to `e506763f`, and its working tree is `c8b40f2e`
+with zero modified paths.
+
+**Owner approval is EVIDENCE-BASED, and that distinction is the point of this paragraph.** The
+owner authorised the merge and the install after accepting the delegated S3 / S4 GUI and technical
+evidence. **The owner did not personally perform an attended playtest, and none was requested.**
+Nothing in this repository should be read as claiming manual owner testing of the Media Library
+maintenance preview.
+
+What the approval rests on, all of it machine-measured rather than observed by a person:
+
+- the whole repository suite: **12 473 passed, 28 skipped, 0 failed** (exit 0), and a focused gate
+  over the touched area: **1 080 passed, 3 skipped** (exit 0);
+- the S4 large-library measurement: **15 000 records across 75 windows, 303 of 303 planted
+  candidates found, exactly 1.000 payload opens per record and none opened twice**;
+- a browser inspection of the **final committed build**, served from a launcher that refuses to
+  start unless `gui.py` resolves to the candidate tree and that tree is clean: **4 011 records
+  across 21 windows**, candidate observation **at least 86 records / 84 distinct source paths /
+  24 559 logical record bytes**;
+- **78** live progress frames recorded by a 10 ms DOM poller armed before the click, with **every
+  printed fraction equal to its own rounded percentage**;
+- an isolation proof taken from the read-outs rather than from the configuration: every path named
+  is inside the fixture or is the deliberately unreachable root, the owner's real 14 235-record
+  cache is **never named and never enumerated**, and the fixture's shared-cache folder is still
+  empty — verdict `ISOLATED`;
+- the four S4-final corrections (source-checking opt-in, progress population, joined-figure
+  consistency, session isolation), each **reproduced on the committed candidate before being
+  made**;
+- the evidence bundle and all **37** manifest entries, independently integrity-checked.
+
+**Residual limitations carried into this release by explicit owner authorisation**, recorded here
+rather than resolved:
+
+1. **multi-window candidate figures remain lower bounds**, not snapshot-level totals — see the S4
+   note below for why that is the honest answer rather than a shortfall;
+2. **same-cardinality listing changes are not comprehensively detected**: a name cursor over a
+   re-listed folder cannot see a change that keeps the entry count the same, and no filesystem
+   snapshot engine was introduced to detect one. Every multi-window join is already a floor, which
+   is what covers it;
+3. **stat identity is not a content hash** — a record replaced in place by one of identical length
+   is invisible to the `(size, inode, device)` check;
+4. the bounded session latch **can fail open after eviction**: above 64 tracked sessions the oldest
+   entries are dropped, and a dropped session's result publishes rather than being suppressed.
+   Deliberate — stranding a waiting operator is the worse failure;
+5. **active shared-cache record inspection remains outside this release**;
+6. the **last-completed-analysis cache-location fact remains undelivered**, by prior owner
+   decision;
+7. **the browser progress-frame count is 78, not 79.** The S4 final acceptance report says 79; the
+   recorded `browser-frames.json` contains 78 (20 + 20 + 19 + 19). **78 is correct** — 79 came from
+   an earlier capture run superseded when the captures were retaken with corrected isolation. The
+   claim that carries weight, that all printed fractions agree with their percentages, is
+   unaffected and holds for all 78;
+8. the partial browser screenshot depicts an **in-progress** inspection; **terminal**
+   incomplete-result behaviour is covered by regression tests rather than by a separate browser
+   capture;
+9. **no attended owner playtest** was performed.
+
+**What shipped is still display-only.** There is no delete, clean, quarantine, rename or migration
+control anywhere in this surface, and none was added. Both analysis caches, all user media, the
+output folder, the review journals, the portable runtime and the saved preferences were preserved
+unchanged through the install.
+
+The entries below are preserved **as written**, each describing its own round at the time it was
+authored. They are the record of what was built; this note is the record of what shipped.
+
+### R14-B S4 final acceptance — the opt-in gated the display, and three figures described four populations — 2026-11-30 (as written; see the release note above for what actually shipped)
 
 S4's own four findings were closed and its measurements stand: 15 000 records across 75 windows,
 303 of 303 planted candidates found, 1.000 payload opens per record, no record lost between
@@ -120,7 +198,7 @@ the configuration their assertions describe is the one with source checking on; 
 fixture had set `records_assessed` and `entries_examined` to the same value, which is exactly why
 the suite could not see that the line printed one and divided the other.
 
-### R14-B S4 — a library too large for one pass, inspected and summarised — 2026-11-30 (**source only, not released**)
+### R14-B S4 — a library too large for one pass, inspected and summarised — 2026-11-30 (as written; see the release note above for what actually shipped)
 
 S3 shipped a continuation primitive and said plainly that the panel did not drive it: past the
 100-record detail cap the preview was an explicitly labelled floor. S4 drives it. Driving it also
@@ -229,7 +307,7 @@ corrected rather than loosened — the `read_records` call the handler drives mo
 reader, so three mutation controls aimed at the old call site would have stopped proving anything,
 and two structural guards were re-pointed at the generator bodies that now hold the logic.
 
-### R14-B S3 — the maintenance preview measures, and says what it measured — 2026-11-30 (**source only, not released**)
+### R14-B S3 — the maintenance preview measures, and says what it measured — 2026-11-30 (as written; see the release note above for what actually shipped)
 
 S1 handed A5 finalised source verdicts. S2 printed a bounded sample of confirmed-missing source
 **paths**. Both notes ended on the same gap — *no byte total* — and S3 closes it without weakening

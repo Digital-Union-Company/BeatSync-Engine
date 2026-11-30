@@ -1699,6 +1699,55 @@ Three constraints decide whether that report is honest:
 > newest-wins token rather than a second coordinator. Still display-only: no delete, clean,
 > quarantine or rename control exists, and none was added.
 
+> **RELEASED 2026-11-30 — S3 + S4 + S4 final acceptance merged as `e506763f` and installed.** What
+> shipped is the **read-only preview and nothing that acts on it**. There is still no delete,
+> clean, quarantine, rename or migration control anywhere in this surface, so every bullet below
+> remains unbuilt and R14-B is **not** complete — only its measurement half is.
+>
+> The integration review of the committed S4 candidate found four more defects, each reproduced on
+> that exact tree before being corrected. They are worth recording because three of them were
+> *reporting* faults, which is the category this surface exists to avoid:
+>
+> * **the second default-off tick gated the DISPLAY, not the WORK.** The windowed inspection never
+>   received `inspect_sources`, so it probed source state and re-observed record identity on every
+>   window regardless. Measured with records ticked and sources **not** ticked: one source-verdict
+>   pass, one identity pass, one real directory listing of the operator's library folder, and a
+>   summary publishing `confirmed-missing candidate: 3 records (exact)` from evidence nobody asked
+>   for. Now zero of each; the candidate axis reports **NOT ASSESSED**, never a zero;
+> * **the progress line divided one population and printed another** — `records_assessed` as the
+>   numerator of a percentage computed from `entries_examined / entries_listed`, measured as
+>   `7 of 14 entries (93%)` where 7/14 is 50%. And `entries_examined` cannot be summed across a
+>   continuation, because the commit-on-completion cursor correctly re-examines the entry a ceiling
+>   interrupted: 17 for a 14-entry folder. A3 now reports `entries_consumed`, a strict prefix of
+>   the sorted listing — measured exact at three different ceilings on an 18-entry folder (18 each
+>   time, against 23, 18 and 29 examined);
+> * **enumeration completeness and figure exactness were one sentence and are now two.** A pass
+>   that walked the folder to its very end was labelled `INCOMPLETE` whenever a figure was merely a
+>   floor — and a multi-window join is a floor by construction;
+> * **the summary and the candidate block derived one total two ways**, so a withheld summary
+>   figure could sit directly above `candidate records: 2` presented as a whole-inspection total.
+>   Both now read the same A5 `Figure`, computed once. A withheld figure withholds the names, and a
+>   cache folder that lost its identity withdraws them;
+> * and the newest-inspection latch was **process-global**, so a press in one browser session left
+>   an unrelated session's page on a progress frame that never resolved — its result silently
+>   stranded rather than overwritten, which is worse than the overwrite the latch exists to
+>   prevent. It is keyed per session now.
+>
+> **Accepted limitations, by explicit owner authorisation, not to be reopened in this release:**
+> multi-window candidate figures remain **lower bounds**; **same-cardinality listing changes are
+> not comprehensively detected** (no snapshot engine was introduced — every multi-window join is
+> already a floor, which is what covers it); **stat identity is not a content hash**; the bounded
+> session latch **can fail open after eviction** above 64 tracked sessions, deliberately, because
+> stranding a waiting operator is the worse failure; **active shared-cache record inspection
+> remains outside this release**; the **last-completed-analysis cache-location fact remains
+> undelivered**; the browser progress-frame count is **78**, not the 79 the acceptance report
+> states — all 78 printed fractions agree with their rounded percentages; the partial screenshot
+> depicts an **in-progress** inspection, with terminal incomplete-result behaviour covered by
+> regression tests instead; and **no attended owner playtest was performed**.
+>
+> Owner approval was **evidence-based**. See `CHANGELOG-FORK.md` (2026-11-30, Released) for the
+> merge identities and the full accepted-evidence list.
+
 - **Dry-run preview first**, stating the exact file count and the bytes that would be reclaimed.
 - **Preserve unrelated Qwen model and cache variants.** A record keyed by a different backend or
   config token is not obsolete; it belongs to another configuration.
