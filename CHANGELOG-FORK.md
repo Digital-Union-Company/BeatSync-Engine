@@ -20,6 +20,64 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### R14-B S3 — the maintenance preview measures, and says what it measured — 2026-11-30 (**source only, not released**)
+
+S1 handed A5 finalised source verdicts. S2 printed a bounded sample of confirmed-missing source
+**paths**. Both notes ended on the same gap — *no byte total* — and S3 closes it without weakening
+the exactness model that withheld one.
+
+**A candidate is a RECORD, not a path**, and the preview reports how many and how many bytes, each
+as an A5 `Figure` carrying its own exactness, population, basis and limitations. Two records naming
+one missing source are two candidates and one sampled path; both counts are printed and each says
+which it counts.
+
+**The admission test is axis D's own.** `_source_state_figure` now hands out the very records it
+counted, captured at its single `_finalised_confirmed` site, so the preview cannot admit a record D
+did not — a second "which sources are missing?" rule is exactly what would drift from the figure
+printed above it. Requirements 1, 3 and 6 of the scope (a verified inspection root, a finalised
+confirmed-missing verdict, no unresolved or provisional verdict) are therefore met *before* the
+preview runs, and requirement 7 (no reparse-point escape) is structural upstream: A3 never
+classifies a proven escape as a record, and A1's `may_descend` refuses to enter one.
+
+**The new requirement is identity, and it cost one stat.** A record can be measured and then
+replaced, so a candidate must still be byte-for-byte the record that was measured. Rung 4 answers
+precisely that — and re-opens every file to do it, which is why this read-out does not request it.
+So A3 now carries out the `(size, inode, device)` tuple it **already computed** at the size gate
+(`CacheRecord.identity`, zero additional I/O), and the panel re-observes it with
+`observe_identity` — one `lstat` per record, never a second payload read. A record that changed, or
+that could not be re-observed, is **set aside with its reason** and makes both figures a floor;
+failing to look is never evidence that nothing changed. With no identities supplied at all, nothing
+is a candidate.
+
+**No scan ceiling was raised, and that was a decision.** `F3_CACHE_MAX_REPORTED_NAMES = 100` was
+measured to be the binding constraint on exactness — it is a memory cap, not a work cap, so raising
+it to 2 000 would have made axis D exact at no I/O cost. It was left alone for two reasons: the
+panel's bounds are pinned at or below A3's own default of 200, and widening the detail list would
+also widen what the source pass probes, turning a display constant into the thing that decides how
+much filesystem work happens. Large caches are served instead by a bounded **continuation** inside
+the existing reader: `read_records(resume_after=...)` skips to a position in the already-`sorted`
+listing and `RecordInventory.last_examined` says where to resume. A continuation pass re-lists the
+folder and **re-reads nothing** — asserted by counting opens across two passes — and the key is a
+name rather than an index, so an entry inserted before the resume point cannot cause a skip or a
+repeat.
+
+**Honestly incomplete:** the continuation primitive and its tests ship here; the panel does not yet
+drive it across passes. On a library past the detail cap the preview is therefore an explicitly
+labelled FLOOR, never a total. Related finding, recorded rather than fixed: because the detail list
+is capped at 100, S1's own `F3_SOURCE_MAX_RECORDS = 2 000` has never once been reachable from this
+panel.
+
+**Still read-only, and structurally so.** No delete, clean, quarantine or rename control exists and
+none was added; no directory is created, including by resolving a cache location; and a test
+snapshots every record and media byte across a full run. The preview appears only when both
+default-off ticks are on, like S1's evidence and S2's sample before it.
+
+S2's own behaviour is preserved. Its tests moved from scanning the whole panel to scanning the
+sample block, because S3 legitimately prints recorded paths under its own heading — the helper's
+contract was always "bounded at the next heading", and S3 added one.
+
+29 new tests; the R14 suites total 892 passing.
+
 ### Released — 2026-11-29 (Auto Repeat to Fit V1 + R2 + R3 + R4 merged as `0a8f832f` and installed)
 
 PR #119 (head `7e39dda5`) merged into `main` as the ordinary two-parent merge commit **`0a8f832f`**,

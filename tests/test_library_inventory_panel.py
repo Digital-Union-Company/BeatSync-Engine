@@ -98,6 +98,13 @@ SOURCES_FN = "_f3_source_verdicts"
 #: because every structural ban in this suite is only ever as wide as `F3_FUNCTIONS` -- see
 #: `test_i10`'s reverse pin, which exists because exactly this registration was once forgotten.
 SAMPLE_FN = "_f3_missing_sample"
+#: R14-B S3: the candidate preview's two helpers. Registered HERE, with every other F-3 function,
+#: because the structural bans below are only ever as wide as `F3_FUNCTIONS` — and S1 added the
+#: reverse pin (`test_s7`) precisely so a new `_f3_*` helper cannot be written without landing in
+#: them. `_f3_record_identities` is the one that matters: it is the only S3 code that touches a
+#: filesystem, and the bans are what hold it to a stat.
+IDENTITIES_FN = "_f3_record_identities"
+CANDIDATE_FN = "_f3_candidate_lines"
 
 BUTTON = "library_inventory_btn"
 FOLDER_BOX = "library_inventory_folder"
@@ -110,7 +117,7 @@ REPORT_BOX = "library_inventory_box"
 #: this tuple. `test_s7` pins the tuple itself against `gui.py`, so a new `_f3_*` function cannot
 #: be added to the panel without either entering these bans or failing that test.
 F3_FUNCTIONS = (HANDLER, LINES_FN, MEDIA_FN, RECORD_FN, IDENTITY_FN, SHARED_KEYS_FN, LOCATION_FN,
-                TRUTH_FN, CLOCK_FN, SOURCES_FN, SAMPLE_FN)
+                TRUTH_FN, CLOCK_FN, SOURCES_FN, SAMPLE_FN, IDENTITIES_FN, CANDIDATE_FN)
 
 #: The three PURE A6 helpers this panel is permitted to read, and the only three. All touch no
 #: disk. Sharing them is the "one parser, not two that can disagree" argument A4 and A6 make; a
@@ -1757,7 +1764,12 @@ def test_g7_no_a4_observation_is_bound_beside_a_local_record_inventory():
     # actual subject of this test and is unchanged: what must never be bound here is A4's SHARED
     # selection. `source_verdicts` and `library_roots` describe the operator's own media folder,
     # which is the same population the inventory already describes, not a second one.
-    assert set(kw) == {"inventory", "source_verdicts", "library_roots"}, kw
+    # R14-B S3 added the third LOCAL-evidence keyword. `record_identity_now` is a mapping of
+    # record name -> re-observed stat identity for the records THIS inventory already lists, so
+    # it describes the same population again rather than introducing a second one. The ban list
+    # below is still the subject of this test and is unchanged.
+    assert set(kw) == {"inventory", "source_verdicts", "library_roots",
+                       "record_identity_now"}, kw
     bodies = _f3_bodies()
     for forbidden in ("inspect_location", "fork_cache_location", "CacheLocationReport",
                       "flat_measurement", "categories="):

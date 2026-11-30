@@ -1614,6 +1614,33 @@ Three constraints decide whether that report is honest:
 > only partly satisfied — there is still **no byte total**, by A5's own exactness rule — and
 > everything that would *act* on the preview is still unbuilt.
 
+> **S3 delivered (2026-11-30): the byte total exists, and it is a measurement.** Both notes above
+> end on the same gap — *"still no byte total"* — and S3 closes it. A **candidate** is a RECORD
+> whose source A1 confirmed missing, and the preview reports how many and how many bytes, each as
+> an A5 `Figure` carrying its own exactness. Nothing was weakened to get there: the admission test
+> is axis D's own, handed out at its single `_finalised_confirmed` site, so the preview cannot
+> contain a record D did not count.
+>
+> One requirement was genuinely new. A record may be measured and then replaced, so a candidate
+> must still be **byte-for-byte the record that was measured** — and rung 4, which answers exactly
+> that, re-opens every file to do it. S3 therefore carries A3's already-computed
+> `(size, inode, device)` gate identity out on `CacheRecord`, and the panel re-observes it with
+> **one `lstat` per record and no second payload read**. A record that changed, or that could not
+> be re-observed, is set aside with its reason and makes both figures a floor.
+>
+> **No scan ceiling was raised.** `max_reported_names = 100` was measured to be the binding
+> constraint on exactness and was deliberately left alone: `test_d2` pins every panel bound at or
+> below A3's own default of 200, and widening the detail list would also silently widen what the
+> source pass probes. Large caches are served instead by a bounded **continuation** inside the
+> existing reader — `read_records(resume_after=...)` with `RecordInventory.last_examined`, which
+> re-lists but re-reads nothing. The continuation primitive and its tests ship here; **driving it
+> from the panel across passes does not**, so on a library past the detail cap the preview is an
+> explicitly labelled FLOOR rather than a total. That is the honest state, not an oversight.
+>
+> Also recorded: because the detail list is capped at 100, S1's own `F3_SOURCE_MAX_RECORDS = 2 000`
+> has never been reachable from this panel. Still display-only — no delete, clean, quarantine or
+> rename control exists, and none was added.
+
 - **Dry-run preview first**, stating the exact file count and the bytes that would be reclaimed.
 - **Preserve unrelated Qwen model and cache variants.** A record keyed by a different backend or
   config token is not obsolete; it belongs to another configuration.

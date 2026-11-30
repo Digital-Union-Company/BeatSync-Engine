@@ -78,8 +78,10 @@ from beatsync_fork.library_inventory import (
 from beatsync_fork.library_cache_records import (
     CONTRACT_OTHER,
     PARSE_OK,
+    SCOPE_IN,
     SCOPE_OUT,
     SCOPE_UNKNOWN,
+    UNOBSERVED_IDENTITY,
 )
 
 # ---------------------------------------------------------------------------------------------
@@ -458,6 +460,12 @@ class Observation:
     flat_observed_at: str = ""
     source_verdicts: tuple = ()
     library_roots: tuple = ()
+    #: [FORK] Digital-Union (R14-B S3): ``{record name: identity tuple}``, re-observed by the
+    #: CALLER with a single ``lstat`` per record. A5 performs no observation of its own, so this
+    #: is how a filesystem fact reaches a pure module -- the same way `source_verdicts` already
+    #: does. Absent or empty means no record's identity was re-observed, which withholds every
+    #: candidate rather than admitting one on an unchecked identity.
+    record_identity_now: dict = field(default_factory=dict)
     window: tuple = ("", "")
     refusals: tuple = ()
     caveats: tuple = ()
@@ -496,6 +504,16 @@ class Buckets:
     other_configuration: Figure = field(default_factory=Figure)
     #: G -- records whose source resolves outside every verified inspection root.
     out_of_scope: Figure = field(default_factory=Figure)
+    #: D' -- [R14-B S3] the records axis D confirmed, each still the record that was measured.
+    #: A tuple of :class:`Candidate`. Never a total, never an offer; see :data:`CANDIDATE_SENTENCE`.
+    candidates: tuple = ()
+    #: D' -- how many of them, with D's own exactness carried through.
+    candidate_count: Figure = field(default_factory=Figure)
+    #: D' -- their measured logical bytes. BYTES, not storage: see the figure's own notes.
+    candidate_bytes: Figure = field(default_factory=Figure)
+    #: D' -- ``(record name, reason)`` for every record axis D counted that the preview set
+    #: aside. Reported rather than dropped, because each one is why the figures above are a floor.
+    candidates_skipped: tuple = ()
     #: Where one record or one byte may legitimately appear in two figures.
     overlaps: tuple = ()
     caveats: tuple = ()
@@ -519,7 +537,8 @@ def _as_category_observation(item) -> CategoryObservation:
 
 
 def bind_observation(*, location=None, inventory=None, categories=(), flat_measurement=None,
-                     source_verdicts=(), library_roots=(), observed_at="") -> Observation:
+                     source_verdicts=(), library_roots=(), record_identity_now=None,
+                     observed_at="") -> Observation:
     """Establish the folder this evidence is about, recording disagreement instead of guessing.
 
     Pure. The only thing this function decides is **whether** the supplied observations may be read
@@ -662,9 +681,19 @@ def bind_observation(*, location=None, inventory=None, categories=(), flat_measu
     elif observed_at:
         window = (str(observed_at), str(observed_at))
 
+    # [R14-B S3] Normalised to a plain dict of name -> tuple so a caller cannot smuggle a live
+    # object whose lookups reach a filesystem. A5 must stay pure, and "pure" has to survive the
+    # input as well as the code.
+    identity_now = {}
+    for key, value in dict(record_identity_now or {}).items():
+        try:
+            identity_now[str(key)] = tuple(value)
+        except TypeError:
+            continue
     return Observation(identity=identity, location=location, inventory=inventory, categories=cats,
                        flat_measurement=flat_measurement, flat_observed_at=str(observed_at or ""),
-                       source_verdicts=verdicts, library_roots=roots, window=window,
+                       source_verdicts=verdicts, library_roots=roots,
+                       record_identity_now=identity_now, window=window,
                        refusals=tuple(refusals), caveats=tuple(caveats))
 
 
@@ -1103,7 +1132,7 @@ class _Rejections:
 
 
 def _source_state_figure(obs: Observation, inv, subject, window) -> tuple:
-    """``(Figure, rejected, holds)`` for axis D. Never generates a verdict of its own.
+    """``(Figure, rejected, holds, confirmed_records)`` for axis D. Generates no verdict of its own.
 
     ``holds`` is the source axis's contribution to bucket E, and populating it is not optional.
     A record whose source state was never established *is* an uncertainty, and reporting it nowhere
@@ -1125,6 +1154,12 @@ def _source_state_figure(obs: Observation, inv, subject, window) -> tuple:
     #: separate from the record-level refusals below, which are events and not objects.
     pre_match: list = []
     holds: list = []
+    #: [FORK] Digital-Union (R14-B S3): the very records this function counts into D, handed out
+    #: so the candidate preview can measure them. Emphatically NOT a second admission test -- it
+    #: is populated at the single ``_finalised_confirmed`` site below, so a record can appear here
+    #: only if D counted it. A separate "which records are confirmed missing?" rule is precisely
+    #: what would drift from D and let the preview disagree with the figure above it.
+    confirmed_records: list = []
 
     records = tuple(getattr(inv, "records", ()) or ()) if inv is not None else ()
     truncated = bool(getattr(inv, "records_truncated", False))
@@ -1185,7 +1220,7 @@ def _source_state_figure(obs: Observation, inv, subject, window) -> tuple:
         return (withheld(reason, unit=RECORDS, axis=AXIS_SOURCE, subject=subject, basis=basis,
                          window=window),
                 _Rejections(pre_match_objects=len(pre_match),
-                            notes=tuple(sorted(pre_match))), tuple(holds))
+                            notes=tuple(sorted(pre_match))), tuple(holds), ())
 
     if not verdicts:
         return axis_withheld("no finalised source verdict was supplied, so nothing is known about "
@@ -1258,6 +1293,8 @@ def _source_state_figure(obs: Observation, inv, subject, window) -> tuple:
             continue
         if _finalised_confirmed(item):
             confirmed += 1
+            # [R14-B S3] Captured at the one site that decides it. See `confirmed_records`.
+            confirmed_records.append(rec)
             continue
         published = str(getattr(item, "published", "") or "")
         if published == SOURCE_PRESENT:
@@ -1386,13 +1423,167 @@ def _source_state_figure(obs: Observation, inv, subject, window) -> tuple:
                                                "state could be established here, which is the "
                                                "population this figure answers for)",
                        basis=basis, window=window, limitations=tuple(limits)),
-                rejected, tuple(holds))
+                rejected, tuple(holds), tuple(confirmed_records))
     return (Figure(value=confirmed, unit=RECORDS, exactness=LOWER_BOUND, axis=AXIS_SOURCE,
                    subject=subject, population=population, basis=basis, window=window,
                    limitations=tuple(limits),
                    notes=("a floor: records whose source state was not established could also "
                           "qualify",)),
-            rejected, tuple(holds))
+            rejected, tuple(holds), tuple(confirmed_records))
+
+
+# ---------------------------------------------------------------------------------------------
+# D' -- the maintenance candidate preview (R14-B S3)
+# ---------------------------------------------------------------------------------------------
+
+#: Why a record that axis D counted is nonetheless not previewable as a candidate. Each is a
+#: *missing positive observation*, never a judgement about the record.
+CANDIDATE_NOT_PARSED = "the record was not parsed, so nothing was read out of it"
+CANDIDATE_NOT_IN_SCOPE = "the record's source was not established to be inside this library"
+CANDIDATE_NO_PROVENANCE = "the record carries no recorded source path"
+CANDIDATE_IDENTITY_UNOBSERVED = "the record's identity was not re-observed, so it is not known to be unchanged"
+CANDIDATE_IDENTITY_CHANGED = "the record changed on disk after it was measured"
+
+#: How many set-aside records the report names before it says how many it is not naming. Bounded
+#: for the same reason every other list here is: a report whose length tracks the folder's is one
+#: a large library cannot read.
+CANDIDATE_SKIPPED_SHOWN = 10
+
+#: The sentence the preview carries, always, on its own line. It is the mandated missing-source
+#: sentence's companion: D says a source is gone, D' says which records that is true OF and how
+#: large they are -- and neither is an instruction.
+CANDIDATE_SENTENCE = (
+    "A maintenance candidate is a record whose source file A1 confirmed missing. It is an "
+    "observation to inspect by hand, not an authorisation to remove anything, and this panel "
+    "offers no action that could.")
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One record axis D confirmed, with the measurement needed to inspect it. Never an offer.
+
+    [FORK] Digital-Union (R14-B S3). Carries no verdict of its own: :attr:`name`, :attr:`size`
+    and :attr:`source_path` are copied straight off the :class:`CacheRecord` A3 produced, and
+    membership here was decided by axis D at its single ``_finalised_confirmed`` site.
+    """
+
+    name: str = ""
+    size: int = 0
+    source_path: str = ""
+    scope_root: str = ""
+    #: [R14-B S3, found during GUI acceptance] The record's own contract verdict and the
+    #: generation it recorded. A record from ANOTHER cache generation whose source is confirmed
+    #: missing is still a candidate -- the source is gone whichever generation wrote the record,
+    #: and suppressing it would hide evidence. But it must not read as current-generation junk,
+    #: so the contract travels WITH the candidate and the renderer marks it.
+    contract: str = ""
+    recorded_contract: str = ""
+
+
+def _candidate_preview(obs: Observation, inv, confirmed, subject, window, source_figure) -> tuple:
+    """``(candidates, count_figure, bytes_figure, skipped)`` for the S3 preview.
+
+    Pure, like everything else here: the identity re-observation is performed by the **caller**
+    and arrives as :attr:`Observation.record_identity_now`, so A5 still reaches no filesystem.
+
+    ``confirmed`` is axis D's own output, so requirements 1 (a verified inspection root),
+    3 (a finalised confirmed-missing verdict) and 6 (no unresolved or provisional verdict) are
+    already met by construction -- they were met before this function was called, which is the
+    reason it takes the records rather than re-deriving them.
+
+    Three requirements are checked here because they are about the RECORD rather than its source:
+
+    * **readable and recognised** -- ``parse == PARSE_OK``. An unparsed record recorded no source
+      path, so it cannot have reached ``confirmed`` anyway; the test is kept because it is cheap
+      and because "sufficient provenance" must be asserted somewhere a reader can find it;
+    * **in scope** -- ``scope == SCOPE_IN``. A1 only probed in-scope sources, so again this should
+      hold already; asserting it here is what makes the preview independent of that upstream
+      choice rather than silently dependent on it;
+    * **a positively observed, unchanged identity** -- the record's gate identity, re-observed by
+      the caller with a single ``lstat``, must be present, must not be
+      :data:`library_cache_records.UNOBSERVED_IDENTITY`, and must still be equal.
+
+    Requirement 7 (no reparse-point escape) is **structural and upstream**: A3 never classifies a
+    proven escape as a record at all (``skipped_escapes``), and A1's ``may_descend`` refuses to
+    enter one, so a source reached through an escaping link is never inspected and can never
+    publish ``MISSING_CONFIRMED``. There is deliberately no lexical re-test here; inventing one
+    would imply A5 had resolved a path, which it never does.
+
+    **Exactness.** The byte total is EXACT only when axis D is itself exact AND no confirmed
+    record was set aside here. A record dropped for an unobserved identity might well be a
+    candidate, so dropping even one makes both figures a floor -- the same rule D applies to its
+    own population, reused rather than restated.
+    """
+    basis = ("records counted by axis D, filtered to parse_ok + scope_in + a re-observed "
+             "unchanged CacheRecord.identity")
+    now = obs.record_identity_now or {}
+    candidates: list = []
+    skipped: list = []
+
+    for rec in confirmed:
+        name = str(getattr(rec, "name", "") or "")
+        if str(getattr(rec, "parse", "")) != PARSE_OK:
+            skipped.append((name, CANDIDATE_NOT_PARSED))
+            continue
+        if str(getattr(rec, "scope", "")) != SCOPE_IN:
+            skipped.append((name, CANDIDATE_NOT_IN_SCOPE))
+            continue
+        source = str(getattr(rec, "source_path", "") or "").strip()
+        if not source:
+            skipped.append((name, CANDIDATE_NO_PROVENANCE))
+            continue
+        observed = tuple(getattr(rec, "identity", ()) or ())
+        current = now.get(name)
+        if not observed or current is None or tuple(current) == UNOBSERVED_IDENTITY:
+            skipped.append((name, CANDIDATE_IDENTITY_UNOBSERVED))
+            continue
+        if tuple(current) != observed:
+            skipped.append((name, CANDIDATE_IDENTITY_CHANGED))
+            continue
+        candidates.append(Candidate(name=name, size=int(getattr(rec, "size", 0) or 0),
+                                    source_path=source,
+                                    scope_root=str(getattr(rec, "scope_root", "") or ""),
+                                    contract=str(getattr(rec, "contract", "") or ""),
+                                    recorded_contract=str(
+                                        getattr(rec, "recorded_contract", "") or "")))
+
+    ordered = tuple(sorted(candidates, key=lambda c: c.name))
+    total_bytes = sum(c.size for c in ordered)
+    population = (f"records counted by axis D: {len(confirmed)}; previewable as candidates: "
+                  f"{len(ordered)}; set aside for a missing positive observation: {len(skipped)}")
+
+    if not obs.source_verdicts:
+        reason = ("no finalised source verdict was supplied, so no record is a maintenance "
+                  "candidate")
+        return ((),
+                withheld(reason, unit=RECORDS, axis=AXIS_SOURCE, subject=subject, basis=basis,
+                         window=window),
+                withheld(reason, unit=BYTES, axis=AXIS_SOURCE, subject=subject, basis=basis,
+                         window=window),
+                tuple(skipped))
+
+    limits = list(source_figure.limitations)
+    if skipped:
+        limits.append(f"{len(skipped)} records counted by axis D were set aside here because a "
+                      f"positive observation about the record itself was missing")
+    exact = (source_figure.exactness == EXACT and not skipped)
+    exactness = EXACT if exact else LOWER_BOUND
+    notes = () if exact else (
+        "a floor: records set aside here, and any record axis D could not cover, could also "
+        "qualify",)
+
+    count_figure = Figure(value=len(ordered), unit=RECORDS, exactness=exactness, axis=AXIS_SOURCE,
+                          subject=subject, population=population, basis=basis, window=window,
+                          limitations=tuple(limits), notes=notes)
+    bytes_figure = Figure(value=total_bytes, unit=BYTES, exactness=exactness, axis=AXIS_SOURCE,
+                          subject=subject, population=population,
+                          basis=basis + "; CacheRecord.size summed",
+                          window=window, limitations=tuple(limits),
+                          notes=notes + (
+                              "logical record bytes as observed at the size gate, which is not "
+                              "the storage any filesystem would return: allocation, cluster slack "
+                              "and metadata are not measured here",))
+    return (ordered, count_figure, bytes_figure, tuple(skipped))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1867,6 +2058,13 @@ def estimate_reclaimable(observation) -> Buckets:
                                      axis=AXIS_SOURCE, subject=subject)
         rejected = ()
         source_holds = ()
+        confirmed_records = ()
+        candidates = ()
+        candidates_skipped = ()
+        candidate_count = withheld("no record inventory was supplied", unit=RECORDS,
+                                   axis=AXIS_SOURCE, subject=subject)
+        candidate_bytes = withheld("no record inventory was supplied", unit=BYTES,
+                                   axis=AXIS_SOURCE, subject=subject)
     else:
         other_configuration = _record_axis_figure(
             inv, counts_attr="contract_counts", assessed_attr="contract_assessed",
@@ -1887,8 +2085,11 @@ def estimate_reclaimable(observation) -> Buckets:
                 "no verified inspection root was supplied, so nothing lies demonstrably outside "
                 "the library", unit=RECORDS, axis=AXIS_SCOPE, subject=record_subject,
                 basis=f"RecordInventory.scope_counts[{SCOPE_OUT}]", window=window)
-        confirmed_missing, rejected, source_holds = _source_state_figure(
+        confirmed_missing, rejected, source_holds, confirmed_records = _source_state_figure(
             obs, inv, record_subject, window)
+        # [R14-B S3] D', derived from D's own output. Never a second admission test.
+        candidates, candidate_count, candidate_bytes, candidates_skipped = _candidate_preview(
+            obs, inv, confirmed_records, record_subject, window, confirmed_missing)
 
     uncertain, uncertain_observations = _uncertainty(obs, inv, subject, window, rejected,
                                                      source_holds)
@@ -1900,6 +2101,13 @@ def estimate_reclaimable(observation) -> Buckets:
     if (confirmed_missing.value or 0) > 0 and (out_of_scope.value or 0) > 0:
         overlaps.append("a confirmed-missing source and an out-of-scope source are separate "
                         "questions about the same records; the two figures are never added")
+    # [R14-B S3] A candidate can ALSO be an F record. Disclosed rather than resolved: its source
+    # is confirmed missing whichever generation wrote it, so it belongs in D', and it belongs in
+    # F for an unrelated reason. Neither makes it obsolete and the two are never added.
+    if any(c.contract == CONTRACT_OTHER for c in candidates):
+        overlaps.append("a maintenance candidate may also record a different cache-contract "
+                        "generation: the source is confirmed missing either way, and belonging "
+                        "to another generation is not what made it a candidate")
 
     # ------------------------------------------------------------------ caveats
     if obs.location is not None:
@@ -1935,11 +2143,20 @@ def estimate_reclaimable(observation) -> Buckets:
         other_configuration = withheld(why, unit=RECORDS, axis=AXIS_CONTRACT, subject=subject)
         out_of_scope = withheld(why, unit=RECORDS, axis=AXIS_SCOPE, subject=subject)
         uncertain = withheld(why, unit=RECORDS, axis=AXIS_UNCERTAIN, subject=subject)
+        # [R14-B S3] D' withholds with D, and the LIST is dropped too. A candidate list that
+        # survived a subject refusal would be a set of named files presented as inspectable while
+        # the report above it says it could not establish which folder they are in.
+        candidates = ()
+        candidates_skipped = ()
+        candidate_count = withheld(why, unit=RECORDS, axis=AXIS_SOURCE, subject=subject)
+        candidate_bytes = withheld(why, unit=BYTES, axis=AXIS_SOURCE, subject=subject)
 
     return Buckets(
         identity=identity, measured=measured, measurements=tuple(measurements),
         cheap=tuple(cheap), expensive=tuple(expensive), cheap_subtotal=cheap_subtotal,
-        confirmed_missing=confirmed_missing, uncertain=uncertain,
+        confirmed_missing=confirmed_missing, candidates=candidates,
+        candidate_count=candidate_count, candidate_bytes=candidate_bytes,
+        candidates_skipped=candidates_skipped, uncertain=uncertain,
         uncertain_observations=uncertain_observations,
         other_configuration=other_configuration, out_of_scope=out_of_scope,
         overlaps=tuple(dict.fromkeys(overlaps)), caveats=tuple(dict.fromkeys(caveats)),
@@ -2015,6 +2232,22 @@ def report_lines(buckets) -> list[str]:
     if (buckets.confirmed_missing.value or 0) > 0:
         out.append(f"    {MISSING_SOURCE_SENTENCE}")
 
+    # [FORK] Digital-Union (R14-B S3): D', the maintenance candidate preview. Printed under its
+    # own heading and never on a line carrying D's number, for the same reason the mandated
+    # sentence is: a count and an inspection list must not read as one offer. The sentence below
+    # carries no reclaim verb, which the cross-cutting guard over D's line also requires.
+    out.append("  maintenance candidates (preview only)")
+    out.extend("  " + line for line in _figure_line("    D' candidates",
+                                                    buckets.candidate_count))
+    out.extend("  " + line for line in _figure_line("    D' candidate record bytes",
+                                                    buckets.candidate_bytes))
+    out.append(f"    {CANDIDATE_SENTENCE}")
+    for name, reason in buckets.candidates_skipped[:CANDIDATE_SKIPPED_SHOWN]:
+        out.append(f"    set aside: {name} - {reason}")
+    hidden = len(buckets.candidates_skipped) - CANDIDATE_SKIPPED_SHOWN
+    if hidden > 0:
+        out.append(f"    set aside: {hidden} further records are not listed here")
+
     out.append("  configuration")
     out.extend("  " + line for line in
                _figure_line("    F belongs to a different analysis configuration, not obsolete",
@@ -2054,6 +2287,9 @@ __all__ = [
     "SOURCE_PRESENT", "SOURCE_UNRESOLVED",
     "EXPENSIVE_SENTENCE", "MISSING_SOURCE_SENTENCE", "OUT_OF_SCOPE_SENTENCE",
     "SELECTION_SENTENCE", "SHARED_SENTENCE",
-    "Buckets", "CategoryObservation", "Figure", "FolderIdentity", "Observation",
+    "CANDIDATE_SENTENCE", "CANDIDATE_SKIPPED_SHOWN",
+    "CANDIDATE_IDENTITY_CHANGED", "CANDIDATE_IDENTITY_UNOBSERVED", "CANDIDATE_NOT_IN_SCOPE",
+    "CANDIDATE_NOT_PARSED", "CANDIDATE_NO_PROVENANCE",
+    "Buckets", "Candidate", "CategoryObservation", "Figure", "FolderIdentity", "Observation",
     "bind_observation", "estimate_reclaimable", "report_lines", "withheld",
 ]

@@ -13740,6 +13740,52 @@ F3_SAMPLE_FAILED = (
     'NOT SHOWN - the sample could not be rendered, so no path is listed. The figure below is '
     'unaffected, because it is not derived from this display: ')
 
+# --- R14-B S3: the maintenance candidate preview ----------------------------------------------
+# A candidate is a RECORD, where S2's sample lists distinct SOURCE PATHS. Two records can name one
+# missing source, so the two counts legitimately differ and each says which it is counting.
+
+#: How many candidate records the panel names. Bounded independently of every scan ceiling: the
+#: pass may examine two thousand records and this read-out still prints at most this many, which
+#: is what keeps a large library's report readable.
+F3_CANDIDATE_MAX_SHOWN = 25
+#: Characters of a recorded path printed per candidate line. Same bounding as S2's sample, and
+#: for the same reason: `video_file` comes out of a JSON file this application did not write.
+F3_CANDIDATE_PATH_MAX_CHARS = 300
+
+F3_CANDIDATE_HEADING = 'Maintenance candidates - a measured preview, nothing is modified'
+F3_CANDIDATE_OFF = (
+    'not inspected - tick BOTH "read the records" and "check whether the sources still exist" to '
+    'measure candidates.')
+F3_CANDIDATE_NONE = (
+    'no candidate: no record read in this pass has a source A1 confirmed missing AND is still '
+    'byte-for-byte the record that was measured.')
+F3_CANDIDATE_INTRO = (
+    'candidate records: {count}{exactness}; measured logical record bytes: {bytes}; showing '
+    '{shown}.')
+F3_CANDIDATE_LOWER_BOUND = ' (A FLOOR, not a total)'
+F3_CANDIDATE_EXACT = ' (exact for the records this pass read)'
+F3_CANDIDATE_BOUND = (
+    '{hidden} further candidate records are not listed. The COUNT above is not read off this '
+    'list - the list is bounded at {limit} and the count is not.')
+F3_CANDIDATE_BYTES_NOTE = (
+    'Those bytes are the records\' own logical sizes. They are NOT reclaimable storage: this '
+    'panel measures no allocation, no cluster slack and no metadata, and removes nothing.')
+F3_CANDIDATE_IDENTITY_NOTE = (
+    'Each candidate was re-checked with a single directory stat - never a second read of the '
+    'record - and a record that changed since it was measured is excluded rather than listed.')
+F3_CANDIDATE_REWRITTEN_MARK = '   <- rewritten for display'
+#: Marks a candidate written by ANOTHER cache generation. Found during the S3 GUI acceptance: a
+#: record from an older contract whose source is also confirmed missing is a candidate -- the
+#: source is gone whichever generation wrote the record -- but unmarked it reads as
+#: current-generation junk, which is exactly the "not obsolete" confusion R14-B forbids.
+F3_CANDIDATE_OTHER_CONTRACT = '   [another cache generation - not obsolete, see F below]'
+F3_CANDIDATE_NOT_AN_ACTION = (
+    'This is a preview. There is no delete, clean, quarantine or rename control in this panel, '
+    'and a missing source is an observation to check by hand - not an authorization.')
+F3_CANDIDATE_FAILED = (
+    'NOT SHOWN - the candidate preview could not be rendered. The figures below are unaffected, '
+    'because they are not derived from this display: ')
+
 # --- the three location facts, deliberately not one -------------------------------------------
 
 F3_LOCATION_HEADING = 'Where the analysis cache is - three different facts, not one'
@@ -13784,6 +13830,24 @@ F3_CACHE_MAX_ENTRIES = 4_000
 F3_CACHE_MAX_RECORDS = 2_000
 F3_CACHE_MAX_RECORD_BYTES = 1_000_000
 F3_CACHE_MAX_TOTAL_BYTES = 32_000_000
+#: [FORK] Digital-Union (R14-B S3) measured this and deliberately did NOT change it.
+#:
+#: It is a memory cap, not a work cap: `read_records` reads every record up to `max_records`
+#: whatever this is, and `max_reported_names` governs only how many `CacheRecord` objects the
+#: result carries. Raising it to 2 000 would therefore make axis D exact on a 2 000-record cache
+#: at no I/O cost, which is tempting and wrong twice over:
+#:
+#: * `test_d2` pins every panel bound at or below A3's OWN default, and A3's default is 200. A
+#:   panel that quietly ran ten times looser than the library it calls is the kind of drift that
+#:   rule exists to catch;
+#: * a 2 000-entry detail list would also widen what `_f3_source_verdicts` probes, turning a
+#:   display constant into the thing that decides how much filesystem work the source pass does.
+#:
+#: So the ceiling stays, exactness stays honest, and large caches are served by the bounded
+#: CONTINUATION instead — `read_records(resume_after=...)` with `RecordInventory.last_examined`,
+#: which reaches exactness by re-listing rather than by holding more in memory. Consequence worth
+#: stating: at 100, S1's own `F3_SOURCE_MAX_RECORDS = 2 000` has never been reachable from this
+#: panel, because the detail list it is fed is capped here first.
 F3_CACHE_MAX_REPORTED_NAMES = 100
 
 
@@ -14076,6 +14140,87 @@ def _f3_missing_sample(source_verdicts):
     return (lines, rewritten)
 
 
+def _f3_record_identities(local_cache, records):
+    """[FORK] Digital-Union (R14-B S3): re-observe each record's identity. ONE stat per record.
+
+    Returns ``{record name: (size, inode, device)}`` for A5's ``record_identity_now``. The rule is
+    A3's own :func:`library_cache_records.observe_identity`, imported rather than restated -- it
+    documents why the inode and not ``st_mtime`` is the field that moves under ``os.replace``
+    (40/40 against 5/40), and a second copy of that reasoning here would be a second rule.
+
+    **No record payload is read.** That is the whole design: rung 4 answers the same question but
+    re-opens every file to do it, which is why this panel does not request it. A stat per record
+    is what makes a candidate's "still the record we measured" claim affordable on a large cache.
+
+    A record whose stat fails answers :data:`library_cache_records.UNOBSERVED_IDENTITY`, which
+    cannot compare equal to any real identity -- so A5 sets that record aside instead of admitting
+    it. Failing to look is never evidence that nothing changed.
+    """
+    from beatsync_fork import library_cache_records as fork_cache_records
+
+    observed = {}
+    for record in records:
+        name = str(getattr(record, 'name', '') or '')
+        if not name:
+            continue
+        observed[name] = fork_cache_records.observe_identity(os.path.join(local_cache, name))
+    return observed
+
+
+def _f3_candidate_lines(buckets):
+    """[FORK] Digital-Union (R14-B S3): the candidate preview, as lines. **Pure display.**
+
+    Makes no filesystem call, re-reads no record and decides nothing: every admission was A5's,
+    and both numbers printed here are A5 ``Figure`` objects carrying their own exactness.
+
+    Four choices carry the honesty:
+
+    * **the count is printed from the Figure, never from the list.** The list is bounded at
+      :data:`F3_CANDIDATE_MAX_SHOWN` and the count is not, so reading one off the other is exactly
+      the "complete count inferred from a truncated display" mistake. When the list is shorter
+      than the count, the line says so in words;
+    * **an inexact figure is labelled a FLOOR on the same line as its number**, so a partial
+      inspection cannot be read as a total;
+    * **bytes are labelled logical record bytes**, never reclaimable storage, on their own note;
+    * **untrusted text is bounded before it is printed**, and a line that came back changed is
+      MARKED rather than silently rewritten -- S2's rule, applied to the same kind of text.
+    """
+    from beatsync_fork import ffmpeg_diagnostics as fork_diagnostics
+    from beatsync_fork import library_cache_records as fork_cache_records
+    from beatsync_fork import library_cache_report as fork_cache_report
+
+    count = buckets.candidate_count
+    size = buckets.candidate_bytes
+    if not count.available:
+        return ['  ' + F3_CANDIDATE_NONE, '  ' + str(count.withheld_reason)]
+    if not count.value:
+        return ['  ' + F3_CANDIDATE_NONE]
+
+    shown = buckets.candidates[:F3_CANDIDATE_MAX_SHOWN]
+    exactness = (F3_CANDIDATE_EXACT if count.exactness == fork_cache_report.EXACT
+                 else F3_CANDIDATE_LOWER_BOUND)
+    bytes_text = (f'{size.value:,}' if size.available else 'not assessed')
+    lines = ['  ' + F3_CANDIDATE_INTRO.format(count=count.value, exactness=exactness,
+                                              bytes=bytes_text, shown=len(shown)),
+             '  ' + F3_CANDIDATE_IDENTITY_NOTE,
+             '  ' + F3_CANDIDATE_BYTES_NOTE]
+    for candidate in shown:
+        text = str(candidate.source_path or '')
+        safe = fork_diagnostics.bound(text, F3_CANDIDATE_PATH_MAX_CHARS)
+        mark = '' if safe == text else F3_CANDIDATE_REWRITTEN_MARK
+        other = ('' if candidate.contract != fork_cache_records.CONTRACT_OTHER
+                 else F3_CANDIDATE_OTHER_CONTRACT)
+        lines.append(f'    {candidate.name}  [{candidate.size:,} bytes]  source confirmed '
+                     f'missing: {safe}{mark}{other}')
+    if count.value > len(shown):
+        lines.append('  ' + F3_CANDIDATE_BOUND.format(hidden=count.value - len(shown),
+                                                      limit=F3_CANDIDATE_MAX_SHOWN))
+    for name, reason in buckets.candidates_skipped[:F3_CANDIDATE_MAX_SHOWN]:
+        lines.append(f'    set aside: {name} - {reason}')
+    lines.append('  ' + F3_CANDIDATE_NOT_AN_ACTION)
+    return lines
+
+
 def _f3_record_truth_line(inventory):
     """A3's truthfulness questions, as words: its four separate ones, plus the conservative
     publication verdict they feed.
@@ -14209,12 +14354,42 @@ def _f3_record_lines(local_cache, verified_roots, inspect_sources=False):
     # Both are EMPTY on every path that did not gather evidence, and an empty pair is measured
     # byte-identical to the pre-R14-B single-argument call -- so the default read-out is
     # unchanged, and this stays ONE `bind_observation` call site rather than two.
-    lines.extend(fork_cache_report.report_lines(
-        fork_cache_report.estimate_reclaimable(
-            fork_cache_report.bind_observation(
-                inventory=inventory,
-                source_verdicts=source_verdicts,
-                library_roots=verified_roots if source_verdicts else ()))))
+    #
+    # [FORK] Digital-Union (R14-B S3): `record_identity_now` is the third hand-off, and it is
+    # gathered ONLY when source evidence was gathered -- with no confirmed-missing verdict there
+    # is no candidate for an identity to be about, so the stats would be pure cost. Empty on
+    # every other path, which keeps the default read-out byte-identical again.
+    identity_now = {}
+    if source_verdicts:
+        try:
+            identity_now = _f3_record_identities(local_cache, inventory.records)
+        except Exception:
+            # Fail closed and SILENTLY empty: with no re-observation A5 admits no candidate, which
+            # is the safe direction. A message here would imply the figures below were affected,
+            # and they are not -- D is unchanged, only D' withholds.
+            identity_now = {}
+
+    buckets = fork_cache_report.estimate_reclaimable(
+        fork_cache_report.bind_observation(
+            inventory=inventory,
+            source_verdicts=source_verdicts,
+            library_roots=verified_roots if source_verdicts else (),
+            record_identity_now=identity_now))
+
+    # [FORK] Digital-Union (R14-B S3): the preview sits ABOVE A5's full read-out and is rendered
+    # from the same `buckets`, so the two cannot disagree. Inside the `inspect_sources` branch
+    # only -- like S2's sample, a candidate cannot appear while either box is unticked.
+    lines.append(F3_CANDIDATE_HEADING)
+    if inspect_sources is not True:
+        lines.append('  ' + F3_CANDIDATE_OFF)
+    else:
+        try:
+            lines.extend(_f3_candidate_lines(buckets))
+        except Exception as exc:
+            lines.append('  ' + F3_CANDIDATE_FAILED + str(exc))
+    lines.append('')
+
+    lines.extend(fork_cache_report.report_lines(buckets))
     return lines
 
 
