@@ -32,6 +32,7 @@ import pytest
 from test_library_inventory_panel import (  # noqa: E402  (harness reuse is the point)
     F3_FUNCTIONS,
     HANDLER,
+    RECORD_FN,
     SAMPLE_FN,
     SOURCES_FN,
     _code,
@@ -91,12 +92,20 @@ def build(lib, *, records=True, sources=True, ns=None):
 
 
 def _sample_block(text, ns):
-    """The sample section only, bounded at the next blank-line-separated heading."""
+    """The sample section only, bounded at the next heading.
+
+    R14-B S3 inserted the maintenance-candidate preview BETWEEN this section and A5's report, so
+    "up to `Analysis cache report`" stopped meaning "the sample". The boundary is now whichever
+    following heading comes first — which is what this helper always meant, and keeps every T
+    assertion about S2's own lines rather than about whatever is printed after them.
+    """
     start = text.find(ns["F3_SAMPLE_HEADING"])
     if start < 0:
         return ""
-    end = text.find("Analysis cache report", start)
-    return text[start:end if end > 0 else len(text)]
+    ends = [text.find(marker, start)
+            for marker in (ns["F3_CANDIDATE_HEADING"], "Analysis cache report")]
+    ends = [e for e in ends if e > 0]
+    return text[start:min(ends) if ends else len(text)]
 
 
 def _a5_block(text):
@@ -362,7 +371,7 @@ def _drop_the_sample(name, node):
     ``else`` branch inside a ``try``, so a loose walk removes the wrong statement and the control
     then proves something other than what it claims.
     """
-    if name != "_f3_record_lines":
+    if name != RECORD_FN:
         return node
     clone = ast.parse(ast.unparse(node)).body[0]
     markers = (SAMPLE_FN, "F3_SAMPLE_HEADING", "F3_SAMPLE_FAILED", "sample_lines")
@@ -420,8 +429,12 @@ def test_t16_a5s_report_block_is_byte_identical_with_and_without_the_sample(lib,
 def test_t17_removing_the_sample_makes_the_path_assertions_fail(lib, contract_module):
     """Negative control for GROUP T1/T2: without the renderer there are no paths to find."""
     stripped, ns = build(lib, ns=ns_for(lib, mutations=(_drop_the_sample,)))
+    # Scoped to the sample block since R14-B S3: the candidate preview prints recorded source
+    # paths too, legitimately and under its own heading, so a whole-text search would now pass
+    # or fail for a reason that has nothing to do with the sample this control is about.
+    block = _sample_block(stripped, ns)
     for path in lib["missing"]:
-        assert path not in stripped, (
+        assert path not in block, (
             "a path survived the removal of the sample, so test_t1 proves nothing")
 
 

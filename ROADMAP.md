@@ -1614,6 +1614,91 @@ Three constraints decide whether that report is honest:
 > only partly satisfied — there is still **no byte total**, by A5's own exactness rule — and
 > everything that would *act* on the preview is still unbuilt.
 
+> **S3 delivered (2026-11-30): the byte total exists, and it is a measurement.** Both notes above
+> end on the same gap — *"still no byte total"* — and S3 closes it. A **candidate** is a RECORD
+> whose source A1 confirmed missing, and the preview reports how many and how many bytes, each as
+> an A5 `Figure` carrying its own exactness. Nothing was weakened to get there: the admission test
+> is axis D's own, handed out at its single `_finalised_confirmed` site, so the preview cannot
+> contain a record D did not count.
+>
+> One requirement was genuinely new. A record may be measured and then replaced, so a candidate
+> must still be **byte-for-byte the record that was measured** — and rung 4, which answers exactly
+> that, re-opens every file to do it. S3 therefore carries A3's already-computed
+> `(size, inode, device)` gate identity out on `CacheRecord`, and the panel re-observes it with
+> **one `lstat` per record and no second payload read**. A record that changed, or that could not
+> be re-observed, is set aside with its reason and makes both figures a floor.
+>
+> **No scan ceiling was raised.** `max_reported_names = 100` was measured to be the binding
+> constraint on exactness and was deliberately left alone: `test_d2` pins every panel bound at or
+> below A3's own default of 200, and widening the detail list would also silently widen what the
+> source pass probes. Large caches are served instead by a bounded **continuation** inside the
+> existing reader — `read_records(resume_after=...)` with `RecordInventory.last_examined`, which
+> re-lists but re-reads nothing. The continuation primitive and its tests ship here; **driving it
+> from the panel across passes does not**, so on a library past the detail cap the preview is an
+> explicitly labelled FLOOR rather than a total. That is the honest state, not an oversight.
+>
+> Also recorded: because the detail list is capped at 100, S1's own `F3_SOURCE_MAX_RECORDS = 2 000`
+> has never been reachable from this panel. Still display-only — no delete, clean, quarantine or
+> rename control exists, and none was added.
+
+> **S4 delivered (2026-11-30): it works on a library too large for one pass, and the result has a
+> summary.** S3 ended on two admissions — the panel did not drive its own continuation, so past
+> the detail cap the preview was a labelled floor; and a pass read up to 2 000 records while
+> keeping 100 details, so 1 900 records were read and then discarded before their source state
+> could be assessed. S4 closes both, and found that the continuation it was going to drive was
+> **broken**.
+>
+> **The cursor lost records.** `last_examined` was assigned when an entry was *seen*, before the
+> `max_records` and `max_total_bytes` breaks, so a window that stopped on either advanced its
+> cursor past an entry it had never consumed — and the next window began after it, so the record
+> appeared in no window at all. Measured before any edit, by joining windows and comparing their
+> union against the folder: 6 records at `max_records=2` lost records 3 and 6. The cursor now
+> commits **on completion, never on sight**, and an entry too large for a whole fresh budget is
+> classified and passed so the continuation cannot stall on it either.
+>
+> **The window IS the detail list**, which is what makes coverage honest rather than wider: every
+> record a window reads is retained exactly long enough to be assessed, then released. Memory is
+> bounded by the window, coverage by the window ceiling, and neither by the display cap — which
+> was **again not raised**. `F3_CACHE_MAX_REPORTED_NAMES` is still 100.
+>
+> Measured on a synthetic **15 000-record** cache with candidates planted on the window
+> boundaries: **75 windows, 15 000 records assessed, 303 of 303 candidates found, 15 000 payload
+> opens — exactly 1.000 per record and none opened twice — in 12.6 s**, inside its own 180 s
+> ceiling. A real 12.6 s inspection must not look frozen, so progress now reaches the box
+> **window by window** (75 frames), with elapsed time, through generator frames. A worker thread
+> was tried first and `test_i4` refused it — `threading` is banned from this call graph because
+> the guard's whole claim is that this read-out is not a render. The ban was right.
+>
+> **A name cursor is not a filesystem snapshot**, and three things follow. The listing size is
+> compared between the first and last window; the cache folder's own `(size, inode, device)` is
+> re-observed between windows, so a repointed junction stops the inspection rather than resuming a
+> name into a different directory; and a joined figure is `EXACT` only when every window was
+> exact, the last exhausted its listing, the listing was stable and the folder identity held.
+>
+> **A correction to the S3 note above.** S3 said a candidate must still be *"byte-for-byte the
+> record that was measured"*. It never was: the comparison is `(size, inode, device)` against one
+> fresh `lstat` — **stat identity, not a content hash**. It catches a replaced record, because
+> `os.replace` moves the inode, but an in-place rewrite of identical length is invisible to it.
+> The panel's own wording said the same thing and has been corrected; the S3 paragraph is left as
+> written, because it is the record of what S3 claimed.
+>
+> **And a measured conservatism, kept deliberately.** All 15 000 records are assessed exactly
+> once, so the candidate count is in fact complete — yet the published figure is still a labelled
+> **floor**, because a window that stops on its record ceiling *recognises* the entry it could not
+> consume and A5 demotes any figure whose population contains a recognised-but-unparsed record.
+> Per window that is correct; across the join it is pessimistic. Undoing it would mean inferring
+> *which* record was reconciled between two windows from counts alone, so it stays: a floor with
+> its reason printed, never a total derived from a guess. For the same reason the summed
+> `records_recognised` is never published — it reads 15 074 on a 15 000-record folder, which is an
+> impossible count — and `records_assessed` is the stated population.
+>
+> The compact summary sits above the detailed report and is rendered by A5, which owns every
+> number here; the panel supplies labels and computes nothing. A percentage appears **only** while
+> its denominator describes the same population it is counting, and disappears the moment the
+> listing changes size. An overlapping inspection publishes nothing, through the existing
+> newest-wins token rather than a second coordinator. Still display-only: no delete, clean,
+> quarantine or rename control exists, and none was added.
+
 - **Dry-run preview first**, stating the exact file count and the bytes that would be reclaimed.
 - **Preserve unrelated Qwen model and cache variants.** A record keyed by a different backend or
   config token is not obsolete; it belongs to another configuration.

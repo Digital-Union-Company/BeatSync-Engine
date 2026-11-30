@@ -34,6 +34,7 @@ first (or its rule Read explicitly), so the contract is in context before the mu
 | `render-worker.md` | `src/beatsync_fork/render_worker.py`, `tests/test_render_{worker,cancellation}.py`, `tests/test_stage5_cancellation.py` |
 | `raw-cutter-storage.md` | `src/beatsync_fork/disk_guard.py`, `src/raw_cutter_export.py`, `src/beatsync_fork/raw_cutter_batch.py`, `tests/test_raw_cutter_disk_full.py` — what a full output volume means (R4-D): the classification, the one floor, the stop, the outcome and terminal vocabulary, and the bounded manifest checkpoint |
 | `shared-analysis-cache.md` | `src/beatsync_fork/analysis_cache.py`, `tests/test_analysis_cache_sharing.py` |
+| `library-maintenance-preview.md` | `src/beatsync_fork/library_{inventory,cache_records,cache_report}.py`, `tests/test_library_{maintenance_preview,missing_sample,source_preview}.py` |
 | `audio-mixdown.md` | `src/audio_mixdown.py`, `src/beatsync_fork/{audio_mix,smart_mix}.py` + their tests |
 | `music-repeat.md` | `src/music_repeater.py`, `src/beatsync_fork/music_repeat.py`, `tests/test_music_repeat.py` |
 | `music-playlist.md` | `src/music_playlist_builder.py`, `src/beatsync_fork/music_playlist.py`, `tests/test_music_playlist.py` |

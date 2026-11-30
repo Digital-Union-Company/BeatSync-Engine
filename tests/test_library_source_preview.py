@@ -32,6 +32,7 @@ import pytest
 from test_library_inventory_panel import (  # noqa: E402  (harness reuse is the point)
     F3_FUNCTIONS,
     HANDLER,
+    RECORD_FN,
     LINES_FN,
     SOURCES_FN,
     _code,
@@ -338,7 +339,7 @@ def test_s18_forcing_the_gate_on_changes_the_read_out(lib):
     """Mutation control for `test_s3`/`test_s4`: with the gate forced, the OFF text disappears
     and the source note arrives. A gate that was never load-bearing would show no difference."""
     def mutate(name, node):
-        if name != "_f3_record_lines":
+        if name != RECORD_FN:
             return node
         clone = ast.parse(ast.unparse(node)).body[0]
         for stmt in ast.walk(clone):
@@ -362,12 +363,16 @@ def test_s18_forcing_the_gate_on_changes_the_read_out(lib):
 def test_s19_both_gates_are_identity_tests_never_truthy_ones():
     """A truthy test is what lets a stray `1` or `'false'` start a filesystem pass.
 
-    The two gates spell it in opposite directions and both are correct: `_f3_record_lines`
-    refuses with `is not True`, while `_f3_inventory_lines` reports the subordinate case with
-    `is True`. What must never appear is a bare `if inspect_sources:`.
+    The two gates spell it in opposite directions and both are correct: the record half refuses
+    with `is not True`, while the whole read-out reports the subordinate case with `is True`.
+    What must never appear is a bare `if inspect_sources:`.
+
+    R14-B S4 checks the GENERATOR bodies, which is where both gates live. The list-returning
+    drains beside them pass the flag straight through and hold no gate of their own -- asserting
+    against a drain would demand a second copy of a safety test, which is how two copies drift.
     """
     seen = 0
-    for fn in (LINES_FN, "_f3_record_lines"):
+    for fn in (LINES_FN, RECORD_FN):
         body = _code(_func(fn))
         if "inspect_sources" not in body:
             continue

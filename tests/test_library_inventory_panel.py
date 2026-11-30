@@ -83,9 +83,12 @@ from beatsync_fork import library_cache_report as a5                # noqa: E402
 from beatsync_fork import library_inventory as a1                   # noqa: E402
 
 HANDLER = "_on_library_inventory_click"
-LINES_FN = "_f3_inventory_lines"
+# R14-B S4 / F4: these three names point at the GENERATOR bodies, because those hold the real
+# logic now -- an AST mutation aimed at a thin drain would rewrite a function with nothing in
+# it to break, and would quietly stop proving anything.
+LINES_FN = "_f3_inventory_lines_iter"
 MEDIA_FN = "_f3_media_inventory"
-RECORD_FN = "_f3_record_lines"
+RECORD_FN = "_f3_record_lines_iter"
 IDENTITY_FN = "_f3_local_cache_identity"
 SHARED_KEYS_FN = "_f3_shared_folder_keys"
 LOCATION_FN = "_f3_location_lines"
@@ -98,6 +101,35 @@ SOURCES_FN = "_f3_source_verdicts"
 #: because every structural ban in this suite is only ever as wide as `F3_FUNCTIONS` -- see
 #: `test_i10`'s reverse pin, which exists because exactly this registration was once forgotten.
 SAMPLE_FN = "_f3_missing_sample"
+#: R14-B S3: the candidate preview's two helpers. Registered HERE, with every other F-3 function,
+#: because the structural bans below are only ever as wide as `F3_FUNCTIONS` — and S1 added the
+#: reverse pin (`test_s7`) precisely so a new `_f3_*` helper cannot be written without landing in
+#: them. `_f3_record_identities` is the one that matters: it is the only S3 code that touches a
+#: filesystem, and the bans are what hold it to a stat.
+IDENTITIES_FN = "_f3_record_identities"
+CANDIDATE_FN = "_f3_candidate_lines"
+#: R14-B S4: the windowed inspection, its summary, the joined candidate renderer and the
+#: staleness latch. Registered for the same reason S3's two were -- the structural bans below
+#: are only ever as wide as `F3_FUNCTIONS`, and `_f3_windowed_inspection` is the one that
+#: decides how much filesystem work an inspection does.
+WINDOW_FN = "_f3_windowed_inspection_iter"
+STREAM_FN = "_f3_inventory_stream"
+SUMMARY_FN = "_f3_summary_lines"
+JOINED_FN = "_f3_candidate_lines_joined"
+FOLDER_ID_FN = "_f3_folder_identity"
+BEGIN_FN = "_f3_begin_inspection"
+CURRENT_FN = "_f3_is_current"
+#: R14-B S4 final acceptance. `_f3_joined_figures` is the single producer of the joined candidate
+#: figures (F7) and `_f3_session_key` scopes the newest-inspection latch to one browser session
+#: (F8). Registered for the reason every other `_f3_*` function is: the structural bans below are
+#: only ever as wide as `F3_FUNCTIONS`, and `test_s7` pins that tuple against `gui.py`.
+JOINED_FIGURES_FN = "_f3_joined_figures"
+SESSION_KEY_FN = "_f3_session_key"
+PROGRESS_FN = "_f3_progress_line"
+DRAIN_FN = "_f3_drain"
+LINES_DRAIN_FN = "_f3_inventory_lines"
+RECORD_DRAIN_FN = "_f3_record_lines"
+WINDOW_DRAIN_FN = "_f3_windowed_inspection"
 
 BUTTON = "library_inventory_btn"
 FOLDER_BOX = "library_inventory_folder"
@@ -110,7 +142,10 @@ REPORT_BOX = "library_inventory_box"
 #: this tuple. `test_s7` pins the tuple itself against `gui.py`, so a new `_f3_*` function cannot
 #: be added to the panel without either entering these bans or failing that test.
 F3_FUNCTIONS = (HANDLER, LINES_FN, MEDIA_FN, RECORD_FN, IDENTITY_FN, SHARED_KEYS_FN, LOCATION_FN,
-                TRUTH_FN, CLOCK_FN, SOURCES_FN, SAMPLE_FN)
+                TRUTH_FN, CLOCK_FN, SOURCES_FN, SAMPLE_FN, IDENTITIES_FN, CANDIDATE_FN,
+                WINDOW_FN, STREAM_FN, SUMMARY_FN, JOINED_FN, FOLDER_ID_FN, BEGIN_FN, CURRENT_FN,
+                PROGRESS_FN, DRAIN_FN, LINES_DRAIN_FN, RECORD_DRAIN_FN, WINDOW_DRAIN_FN,
+                JOINED_FIGURES_FN, SESSION_KEY_FN)
 
 #: The three PURE A6 helpers this panel is permitted to read, and the only three. All touch no
 #: disk. Sharing them is the "one parser, not two that can disagree" argument A4 and A6 make; a
@@ -408,6 +443,21 @@ def load_f3(*, shared_config=None, local_default="", fs=None, mutations=()) -> d
         "scan_library_folder": im.scan_folder,
         "InputScanError": im.InputScanError,
         "__builtins__": builtins,
+        # [R14-B S4] `time` for the elapsed/ceiling arithmetic and `threading` for the
+        # newest-inspection latch. Both are real modules: the latch must actually serialise,
+        # or `test_s4_a_superseded_inspection_publishes_nothing` would prove nothing.
+        "time": __import__("time"),
+        "threading": __import__("threading"),
+        # The inspection reports window boundaries out through a queue the stream drains, so the
+        # real module is supplied: a stand-in that did not block would let a progress test pass
+        # against a producer/consumer that cannot actually hand anything over.
+        "queue": __import__("queue"),
+        "_f3_inspection_lock": __import__("threading").Lock(),
+        "_f3_inspection_seq": 0,
+        # [R14-B S4 / F8] The latch is keyed per browser session now, so the harness supplies the
+        # map rather than one integer. A FRESH dict per `load_f3`, so one test's sessions cannot
+        # leak into another's and the eviction ceiling is exercised on its own terms.
+        "_f3_latest_by_session": {},
     }
 
     tree = _tree()
@@ -427,6 +477,26 @@ def load_f3(*, shared_config=None, local_default="", fs=None, mutations=()) -> d
     exec(compile(ast.Module(body=body, type_ignores=[]), "<gui-f3>", "exec"),
          namespace)  # noqa: S102
     namespace["_fs"] = fs
+    # [R14-B S4 / F4] The handler became a GENERATOR so a long inspection can show progress
+    # through the same successive-yield mechanism the Audio Cutter batch uses. Every assertion
+    # in these suites is about its final answer, so the generator is drained here, once, rather
+    # than at ~84 call sites -- and draining it means the tests still drive the real generator
+    # end to end instead of a non-streaming stand-in.
+    #
+    # The undrained form stays reachable as `<HANDLER>_stream` for the tests that are about the
+    # progress behaviour itself.
+    import inspect as _inspect
+    _raw = namespace.get(HANDLER)
+    if _raw is not None and _inspect.isgeneratorfunction(_raw):
+        namespace[HANDLER + "_stream"] = _raw
+
+        def _drained(*args, _fn=_raw, **kwargs):
+            final = ""
+            for chunk in _fn(*args, **kwargs):
+                final = chunk
+            return final
+
+        namespace[HANDLER] = _drained
     return namespace
 
 
@@ -515,8 +585,12 @@ def mutate_root_gate_open(name, node):
 
 
 def mutate_transport_enabled(name, node):
-    """DEFECT: the delegated transport check is requested, so every record is read twice."""
-    if name != RECORD_FN:
+    """DEFECT: the delegated transport check is requested, so every record is read twice.
+
+    R14-B S4: aimed at the WINDOWED reader too -- that is the `read_records` the handler now
+    drives, and a control pointed only at the un-windowed one would silently stop firing.
+    """
+    if name not in (RECORD_FN, WINDOW_FN):
         return node
     clone = ast.parse(ast.unparse(node)).body[0]
     for call in ast.walk(clone):
@@ -531,8 +605,14 @@ def mutate_transport_enabled(name, node):
 
 
 def mutate_bounds_widened(name, node):
-    """DEFECT: the reduced bounds are replaced by A3's own much larger defaults."""
-    if name != RECORD_FN:
+    """DEFECT: the reduced bounds are replaced by A3's own much larger defaults.
+
+    R14-B S4: the `read_records` call the handler actually drives moved into
+    `_f3_windowed_inspection`, so a control aimed only at `_f3_record_lines` would mutate a call
+    site the handler no longer reaches -- and would quietly stop proving anything. Both are
+    targeted; whichever one holds a call is mutated.
+    """
+    if name not in (RECORD_FN, WINDOW_FN):
         return node
     clone = ast.parse(ast.unparse(node)).body[0]
     swap = {"max_entries": "fork_cache_records.MAX_CACHE_ENTRIES",
@@ -953,8 +1033,12 @@ def test_d1_the_opt_in_calls_the_record_reader_exactly_once_on_the_local_folder(
 def test_d2_the_five_bounds_that_reach_a3_are_exactly_the_chosen_ones(tree, contract_module):
     """Measured at the call, not asserted about the constants: a constant nobody passes is not a
     bound."""
-    expected = {"max_entries": 4_000, "max_records": 2_000, "max_record_bytes": 1_000_000,
-                "max_total_bytes": 32_000_000, "max_reported_names": 100}
+    # R14-B S4: the handler drives the WINDOWED reader, so these are the window's ceilings.
+    # The equality that matters is `max_records == max_reported_names`: a window keeps the
+    # details of everything it reads, which is the whole point of separating the working window
+    # from the display sample.
+    expected = {"max_entries": 1_000, "max_records": 200, "max_record_bytes": 1_000_000,
+                "max_total_bytes": 8_000_000, "max_reported_names": 200}
     with _RecordReaderSpy() as spy:
         ns = ns_for(tree)
         ns[HANDLER](tree["media"], True)
@@ -974,7 +1058,12 @@ def test_d3_the_bound_keywords_are_module_constants_not_inline_literals():
     kw = _kwargs(_call_sites("read_records")[0])
     for name in ("max_entries", "max_records", "max_record_bytes", "max_total_bytes",
                  "max_reported_names"):
-        assert kw[name].startswith("F3_CACHE_"), f"{name}={kw[name]!r} is not an F-3 constant"
+        # R14-B S4 added the WINDOW family beside the CACHE family: `F3_WINDOW_*` bounds one
+        # window of the continuation, `F3_CACHE_*` bounds a single un-windowed pass. Both are
+        # module constants, which is what this test is about -- a ceiling must never be
+        # reachable from a widget.
+        assert kw[name].startswith(("F3_CACHE_", "F3_WINDOW_")), (
+            f"{name}={kw[name]!r} is not an F-3 constant")
     panel = ast.unparse(_panel_with())
     for forbidden in ("gr.Number", "gr.Slider", "maximum", "minimum", "precision"):
         assert forbidden not in panel, f"{forbidden} appears in the panel"
@@ -991,7 +1080,8 @@ def test_d5_a_reached_bound_is_named_and_withholds_the_totals(tree, contract_mod
     """Planted: a ceiling of one entry. The pass must name the bound and must not publish its
     partial counts as folder totals."""
     def tiny(name, node):
-        if name != RECORD_FN:
+        # R14-B S4: the windowed reader is the one the handler drives.
+        if name not in (RECORD_FN, WINDOW_FN):
             return node
         clone = ast.parse(ast.unparse(node)).body[0]
         for call in ast.walk(clone):
@@ -1651,9 +1741,18 @@ def test_f5_a3_s_four_truthfulness_questions_are_all_published(tree, contract_mo
 #: The lines A5 renders are excluded from the figure scan: they are the approved renderer, every
 #: one of its numbers carries unit, exactness and population, and A5 is QUALIFIED as it stands.
 def _panel_authored(text: str) -> list:
+    """Lines this PANEL wrote, excluding the blocks A5 renders.
+
+    R14-B S4 added a second A5-rendered block: the joined inspection summary, which A5 produces
+    through `library_cache_report.summary_lines` and the panel merely places above the detail so
+    the operator does not have to read the technical output to find the result. Its figures are
+    A5 `Figure` objects printed by A5's own `_figure_line`, so excluding it keeps this scan
+    aimed at what it is about -- numbers the panel invented.
+    """
     out, inside = [], False
     for line in text.splitlines():
-        if line.startswith("Analysis cache report"):
+        if (line.startswith("Analysis cache report")
+                or line.startswith(a5.JOINED_SUMMARY_HEADING)):
             inside = True
             continue
         if inside:
@@ -1751,13 +1850,24 @@ def test_g7_no_a4_observation_is_bound_beside_a_local_record_inventory():
     """Binding A4's SHARED selection next to a LOCAL record inventory would put two populations
     in one report — which A5 would either refuse or render as one subject. Neither is wanted."""
     sites = _call_sites("bind_observation")
-    assert len(sites) == 1, f"{len(sites)} bind_observation call sites"
+    # R14-B S4: two sites now -- the un-windowed pass and the windowed one. The subject of this
+    # test is not how many there are but what each binds, so EVERY site is checked rather than
+    # the count being pinned at one.
+    assert sites, "no bind_observation call site"
+    for site in sites:
+        assert set(_kwargs(site)) == {"inventory", "source_verdicts", "library_roots",
+                                      "record_identity_now"}, _kwargs(site)
     kw = _kwargs(sites[0])
     # R14-B S1 added the two LOCAL-evidence keywords and nothing else. The ban list below is the
     # actual subject of this test and is unchanged: what must never be bound here is A4's SHARED
     # selection. `source_verdicts` and `library_roots` describe the operator's own media folder,
     # which is the same population the inventory already describes, not a second one.
-    assert set(kw) == {"inventory", "source_verdicts", "library_roots"}, kw
+    # R14-B S3 added the third LOCAL-evidence keyword. `record_identity_now` is a mapping of
+    # record name -> re-observed stat identity for the records THIS inventory already lists, so
+    # it describes the same population again rather than introducing a second one. The ban list
+    # below is still the subject of this test and is unchanged.
+    assert set(kw) == {"inventory", "source_verdicts", "library_roots",
+                       "record_identity_now"}, kw
     bodies = _f3_bodies()
     for forbidden in ("inspect_location", "fork_cache_location", "CacheLocationReport",
                       "flat_measurement", "categories="):
@@ -1856,12 +1966,26 @@ def test_i1_the_registration_is_three_inputs_and_exactly_one_output():
 
 
 def test_i2_the_inputs_list_matches_the_handler_parameter_order():
-    """Gradio passes handler arguments positionally, so a silent reordering is a real defect."""
+    """Gradio passes handler arguments positionally, so a silent reordering is a real defect.
+
+    [R14-B S4 / F8] `request` is the injected `gr.Request` and is deliberately NOT in `inputs` --
+    Gradio fills it by annotation, not by position. So the claim is stated as the two halves it
+    actually is: the WIDGET parameters, in order, match `inputs` exactly; and `request` is last,
+    so appending it cannot shift any widget's index. Asserting the whole parameter list against
+    `inputs` would have forbidden the injection outright.
+    """
     params = [a.arg for a in _func(HANDLER).args.args]
     inputs = [ast.unparse(e) for e in
               {k.arg: k.value for k in _click(BUTTON).keywords}["inputs"].elts]
-    assert params == ["root_text", "inspect_records", "inspect_sources"], params
+    assert params[:3] == ["root_text", "inspect_records", "inspect_sources"], params
+    assert params == ["root_text", "inspect_records", "inspect_sources", "request"], params
     assert inputs == [FOLDER_BOX, RECORDS_BOX, SOURCES_BOX], inputs
+    assert len(inputs) == 3 and len(params) == 4, (
+        "every widget parameter must be named in `inputs`, and the only parameter that is not "
+        "must be the injected request")
+    annotated = {a.arg: ast.unparse(a.annotation) for a in _func(HANDLER).args.args
+                 if a.annotation is not None}
+    assert "gr.Request" in annotated.get("request", ""), annotated
 
 
 def test_i3_the_panel_writes_no_existing_widget_and_joins_no_gate_collection():
@@ -2130,8 +2254,8 @@ def test_k3_the_bounds_control_fires(tree, contract_module):
         ns = ns_for(tree, mutations=(mutate_bounds_widened,))
         ns[HANDLER](tree["media"], True)
     _directory, kw = spy.calls[0]
-    assert kw["max_records"] == a3.MAX_CACHE_RECORDS != 2_000, kw["max_records"]
-    assert kw["max_total_bytes"] == a3.MAX_TOTAL_RECORD_BYTES != 32_000_000
+    assert kw["max_records"] == a3.MAX_CACHE_RECORDS != 200, kw["max_records"]
+    assert kw["max_total_bytes"] == a3.MAX_TOTAL_RECORD_BYTES != 8_000_000
 
 
 def test_k4a_the_gradio_6_keyword_regression_cannot_come_back():

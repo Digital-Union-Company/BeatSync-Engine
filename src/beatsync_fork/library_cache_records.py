@@ -321,6 +321,21 @@ class CacheRecord:
     source_path: str = ""
     scope_root: str = ""
     detail: str = ""
+    #: [FORK] Digital-Union (R14-B S3): the ``(size, inode, device)`` tuple :func:`_identity`
+    #: already computed at the size gate, **carried out** rather than recomputed. It costs no
+    #: additional filesystem call: the value exists either way, and before S3 it was simply
+    #: discarded unless rung 4 was requested.
+    #:
+    #: Why it is exposed. A consumer deciding that a record is a maintenance candidate needs to
+    #: know the record it measured is still the record on disk, and rung 4 is not available to it:
+    #: rung 4 **re-reads the payload** through ``looks_reusable``, which the read-only panel
+    #: deliberately does not request. With this field a caller can re-observe the identity with a
+    #: single ``lstat`` and compare — a stat, never a second payload read.
+    #:
+    #: ``()`` means *not observed*, which is not the same as "unchanged" and must never be
+    #: compared equal to a real observation. :data:`_UNOBSERVED_IDENTITY` is what a failed
+    #: re-observation answers, and it cannot equal any real entry's identity either.
+    identity: tuple = ()
 
     @property
     def parsed(self) -> bool:
@@ -354,6 +369,25 @@ class RecordInventory:
     # what the listing contained
     entries_listed: int = 0
     entries_examined: int = 0
+    #: [FORK] Digital-Union (R14-B S3): the last entry name this pass examined, or ``""``. Hand
+    #: it back as ``read_records(resume_after=...)`` to continue after it. It is a NAME and not
+    #: an index, because the listing is re-sorted on every pass and an index into a folder that
+    #: gained or lost an entry would silently skip or repeat one.
+    last_examined: str = ""
+    #: [FORK] Digital-Union (R14-B S4 / F6): how many entries this pass **consumed** -- advanced
+    #: :attr:`last_examined` over -- as opposed to merely examined.
+    #:
+    #: The two differ by exactly the entry in flight when a ceiling broke the loop, and that
+    #: difference is why :attr:`entries_examined` cannot be summed across a continuation: F1 made
+    #: the cursor commit on completion, so the entry a window examined but did not consume is
+    #: correctly re-examined by the next window and counted twice. Measured on a 14-entry folder
+    #: split into five windows: 17 examined, 14 consumed.
+    #:
+    #: Consumed entries are a strict PREFIX of the sorted listing -- ``resume_after`` skips every
+    #: name ``<= cursor`` -- so summing this across windows is an exact, monotone count of distinct
+    #: entries with no de-duplication and no retained listing. It is reported here rather than
+    #: re-derived by a caller from ``bound`` kinds, so there is one authority for it.
+    entries_consumed: int = 0
     other_files: int = 0
     other_bytes: int = 0
 
@@ -655,18 +689,39 @@ def _identity(info, size: int) -> tuple:
             int(getattr(info, "st_dev", -1)))
 
 
+#: What a failed identity observation answers. Unreachable for a real entry -- a real ``st_size``
+#: is never negative -- which is what makes "we could not look" fail closed instead of comparing
+#: equal to something. Named so a caller can test for it rather than restating the tuple.
+UNOBSERVED_IDENTITY = (-1, -1, -1)
+
+
 def _observe_identity(path, lstat) -> tuple:
     """Re-observe :func:`_identity` now. A failure answers a tuple that cannot compare equal.
 
     An identity that cannot be established is not evidence that nothing changed, so it must not be
-    allowed to pass a comparison. ``(-1, -1, -1)`` is unreachable for a real entry, which is what
-    makes "we could not look" fail closed into :data:`TRANSPORT_UNAVAILABLE`.
+    allowed to pass a comparison. :data:`UNOBSERVED_IDENTITY` is unreachable for a real entry,
+    which is what makes "we could not look" fail closed into :data:`TRANSPORT_UNAVAILABLE`.
     """
     try:
         info = lstat(path)
     except OSError:
-        return (-1, -1, -1)
+        return UNOBSERVED_IDENTITY
     return _identity(info, int(getattr(info, "st_size", -1)))
+
+
+def observe_identity(path, *, lstat=os.lstat) -> tuple:
+    """The public form of :func:`_observe_identity`: one ``lstat``, never a payload read.
+
+    [FORK] Digital-Union (R14-B S3). A caller re-checking that a measured record is still the
+    record on disk needs **this exact rule**, not an approximation of it. Exposing it is what stops
+    a consumer writing its own ``st_mtime`` comparison -- which :func:`_identity` documents as
+    measuring 5/40 against ``os.replace`` where the inode measures 40/40.
+
+    Cheap by construction, and that is the point: rung 4 answers the same question but re-reads the
+    payload to do it, so it is unavailable to a read-out that must not pay for a second read of
+    every file.
+    """
+    return _observe_identity(path, lstat)
 
 
 def _root_is_verified(item) -> bool:
@@ -760,6 +815,7 @@ def _classify_scope(payload, root_keys, realpath) -> tuple:
 def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, require_ai=None,
                  looks_reusable=None, inspection_roots=(), listdir=os.listdir, lstat=os.lstat,
                  realpath=os.path.realpath, read_text=None, should_stop=None, clock=None,
+                 resume_after="",
                  max_entries=MAX_CACHE_ENTRIES, max_records=MAX_CACHE_RECORDS,
                  max_record_bytes=MAX_RECORD_BYTES, max_total_bytes=MAX_TOTAL_RECORD_BYTES,
                  max_reported_names=MAX_REPORTED_RECORD_NAMES) -> RecordInventory:
@@ -785,6 +841,15 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
         `analysis_cache.looks_reusable`. Optional, and off by default because it **re-reads the
         file from the path** -- that second read is charged to the same byte budget, so enabling it
         roughly halves the number of records a given budget covers.
+    ``resume_after``
+        [R14-B S3] Skip every entry whose name sorts at or before this one. ``""`` (the default)
+        starts at the beginning and is byte-for-byte the pre-S3 behaviour. The listing is
+        ``sorted``, so this is a stable position rather than an offset -- see
+        :attr:`RecordInventory.last_examined`, which is what to hand back. A resumed pass still
+        lists the whole folder (``listdir`` cannot do otherwise) but **re-reads nothing**, which
+        is what makes exact enumeration of a large cache affordable without raising a work
+        ceiling. Each pass reports its own counters for the window it covered; joining them up is
+        the caller's job, and no pass claims folder completeness for a window.
     ``inspection_roots``
         A1 ``RootState`` objects. Only a root A1 **positively observed** — it listed
         (:data:`library_inventory.PRESENT`), or it is there and merely refused us
@@ -821,6 +886,9 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
     max_reported_names = _positive_int(max_reported_names, "max_reported_names")
     if not callable(is_record_name):
         raise TypeError("is_record_name must be callable -- A3 defines no local record-shape rule")
+    # [R14-B S3] Validated with the ceilings, before any filesystem call, for the same reason
+    # they are: a bad continuation key must surface here and not half way through a folder.
+    resume_after = _clean(resume_after)
 
     def _now() -> str:
         if clock is None:
@@ -892,7 +960,8 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
         # Reachable and empty: a complete observation of a folder with nothing in it. This is the
         # one empty answer that IS a total.
         return finish(resolved=resolved, state=CACHE_EMPTY, complete=True, bound=BOUND_NONE,
-                      entries_listed=0, entries_examined=0,
+                      entries_listed=0, entries_examined=0, entries_consumed=0,
+                      last_examined="",
                       entries_complete=True, assessments_complete=True)
 
     parse_counts: dict = {}
@@ -911,6 +980,12 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
     details: list = []
 
     entries_examined = 0
+    entries_consumed = 0
+    last_examined = ""
+    #: [R14-B S4 / F1] The entry currently in flight. It becomes `last_examined` only once the
+    #: body has demonstrably been left without breaking -- see the commit-on-completion note in
+    #: the loop. Never read by a caller; it exists so a break cannot publish a cursor.
+    pending = ""
     records_recognised = 0
     records_attempted = 0
     other_files = other_bytes = 0
@@ -956,6 +1031,46 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
             return handle.read(max_record_bytes + 1)
 
     for name in names:
+        # [FORK] Digital-Union (R14-B S3): bounded continuation. `names` is `sorted(...)`, so the
+        # traversal order is total and stable, and "everything at or before this name" is a
+        # resumable position rather than an offset into a listing that could reshuffle.
+        #
+        # Skipping costs one string comparison and NO filesystem call, which is the whole point:
+        # a continuation pass re-lists the folder (unavoidable -- `listdir` materialises it) but
+        # re-reads none of the records an earlier pass already read. That is what makes exact
+        # enumeration of a large cache affordable without raising a work ceiling.
+        #
+        # A resumed pass is deliberately NOT counted as having enumerated the folder: `entries_
+        # listed` is the whole listing either way, and it is the CALLER that knows the passes
+        # join up. A pass that silently claimed completeness for a window would be the one bug
+        # this mechanism must not have.
+        #
+        # [FORK] Digital-Union (R14-B S4 / F1) -- COMMIT-ON-COMPLETION, and why it is structured
+        # this way rather than by assigning the cursor somewhere else.
+        #
+        # S3 wrote `last_examined = name` as soon as the entry was examined, which is before the
+        # `max_records` and `max_total_bytes` breaks further down. A pass stopping on either of
+        # those advanced its cursor PAST an entry it never consumed, and the continuation then
+        # started after it: measured on the S3 tree, a six-record folder read with
+        # `max_records=2` yielded four records across three windows -- two were in no window at
+        # all. Silent loss, which is the one outcome a windowed read must never have.
+        #
+        # The entry in flight is held in `pending` and only becomes the cursor at the TOP of the
+        # next iteration -- i.e. once control has demonstrably left the body without breaking --
+        # or in the `else` clause when the listing is exhausted naturally. `continue` therefore
+        # commits (the entry WAS classified, even as an alias, an escape or an oversize record)
+        # and `break` cannot, because `break` skips the `else`. One mechanism covers every exit
+        # instead of an assignment beside each of the nine, which is what makes it checkable.
+        if pending:
+            last_examined = pending
+            pending = ""
+            # [R14-B S4 / F6] Counted at the commit, never at the claim. Incrementing beside
+            # `entries_examined` instead would reproduce the double count this field exists to
+            # avoid: the entry in flight when a ceiling breaks the loop is examined by this
+            # window and examined again by the next one, and only one of those is a consumption.
+            entries_consumed += 1
+        if resume_after and name <= resume_after:
+            continue
         if should_stop is not None and should_stop():
             bound = bound or BOUND_STOPPED
             enumerated_every_entry = False
@@ -967,6 +1082,8 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
         entries_examined += 1
 
         full = os.path.join(target, name)
+        # The entry is now claimed, not committed. See the commit-on-completion note above.
+        pending = name
 
         # Containment, before anything is opened. Two independent halves, and both are necessary:
         # link-level evidence that the entry is an ordinary file (A2's F-3 gate -- containment alone
@@ -1068,11 +1185,42 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
             if len(details) < max_reported_names:
                 details.append(CacheRecord(
                     name=name, size=size, parse=PARSE_TOO_LARGE,
-                    detail=f"larger than the {max_record_bytes}-byte ceiling"))
+                    detail=f"larger than the {max_record_bytes}-byte ceiling",
+                    identity=gate_identity))
             else:
                 records_truncated = True
             continue
         if bytes_charged + size > max_total_bytes:
+            # [R14-B S4 / F1] Two different situations, and only one of them is a bound.
+            #
+            # If this entry would fit in a FRESH pass, the budget was spent by earlier work and
+            # stopping here is correct: the cursor stays put (see commit-on-completion) and a
+            # continuation re-reaches this very entry with a full budget.
+            #
+            # If it would NOT fit even alone, no pass will ever consume it, and leaving the
+            # cursor put would stall the continuation on it forever -- a loop that re-lists the
+            # folder and makes no progress. That is not a bound, it is a property of the entry,
+            # so it is classified like any other unreadable one and the cursor moves past it.
+            # Measured on the S3 tree: this case terminated only because the cursor advanced on
+            # the buggy path, so fixing the cursor without this branch would have converted
+            # silent loss into a livelock.
+            # Classified exactly as the `max_record_bytes` ceiling above classifies its own
+            # oversize entries -- same counter, same problem-name list, same per-record detail,
+            # and like that branch it does not touch the pass-level `detail` (which is per-record
+            # and is reset further down) or `assessments_complete` (the entry WAS classified;
+            # "too large to read" is an answer, not an absent one).
+            if size > max_total_bytes:
+                records_attempted += 1
+                _bump(parse_counts, PARSE_TOO_LARGE)
+                note(oversize, name)
+                if len(details) < max_reported_names:
+                    details.append(CacheRecord(
+                        name=name, size=size, parse=PARSE_TOO_LARGE,
+                        detail=f"exceeds the {max_total_bytes}-byte whole-pass budget alone",
+                        identity=gate_identity))
+                else:
+                    records_truncated = True
+                continue
             bound = bound or BOUND_TOTAL_BYTES
             enumerated_every_entry = False
             break
@@ -1236,9 +1384,19 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
                 name=name, size=size, parse=status, contract=record_contract,
                 transport=record_transport, complete=record_complete, scope=record_scope,
                 recorded_contract=recorded_contract, source_path=source_path,
-                scope_root=scope_root, detail=detail))
+                scope_root=scope_root, detail=detail,
+                # [R14-B S3] The gate observation, carried out. Already computed above.
+                identity=gate_identity))
         else:
             records_truncated = True
+    else:
+        # [R14-B S4 / F1] The listing was exhausted without a break, so the entry in flight did
+        # complete and the cursor may finally include it. `break` skips this clause, which is
+        # exactly what stops an unconsumed entry from ever becoming the cursor.
+        if pending:
+            last_examined = pending
+            pending = ""
+            entries_consumed += 1
 
     # Truncating the reported names means the pass can no longer show its work in full, so the
     # result is not a complete observation even if every entry was classified. A2's mutant C6
@@ -1260,6 +1418,8 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
     return finish(
         resolved=resolved, state=CACHE_PRESENT, complete=complete_pass, bound=bound,
         entries_listed=len(names), entries_examined=entries_examined,
+        entries_consumed=entries_consumed,
+        last_examined=last_examined,
         other_files=other_files, other_bytes=other_bytes,
         records_recognised=records_recognised, records_attempted=records_attempted,
         parse_counts=parse_counts, bytes_charged=bytes_charged,
@@ -1291,5 +1451,7 @@ __all__ = [
     "PARSE_TOO_LARGE", "PARSE_UNREADABLE", "PARSE_VANISHED",
     "SCOPE_IN", "SCOPE_OUT", "SCOPE_UNKNOWN",
     "TRANSPORT_OK", "TRANSPORT_REFUSED", "TRANSPORT_UNAVAILABLE",
+    "UNOBSERVED_IDENTITY",
+    "observe_identity",
     "read_records",
 ]
