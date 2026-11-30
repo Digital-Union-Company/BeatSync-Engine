@@ -78,6 +78,7 @@ if _SRC not in sys.path:
 from beatsync_fork import analysis_cache as ac                      # noqa: E402
 from beatsync_fork import clips_review as fork_clips                # noqa: E402
 from beatsync_fork import input_manager as im                       # noqa: E402
+from beatsync_fork import library_cache_location as a4              # noqa: E402
 from beatsync_fork import library_cache_records as a3               # noqa: E402
 from beatsync_fork import library_cache_report as a5                # noqa: E402
 from beatsync_fork import library_inventory as a1                   # noqa: E402
@@ -89,7 +90,14 @@ HANDLER = "_on_library_inventory_click"
 LINES_FN = "_f3_inventory_lines_iter"
 MEDIA_FN = "_f3_media_inventory"
 RECORD_FN = "_f3_record_lines_iter"
-IDENTITY_FN = "_f3_local_cache_identity"
+#: [R14 shared-cache V1] Re-pointed at `_f3_cache_identity`, which now HOLDS the comparison --
+#: `_f3_local_cache_identity` became a one-line call into it. Every GROUP E mutator rewrites this
+#: function, and a mutator aimed at the thin wrapper would rewrite a body with nothing in it to
+#: break, which is precisely how a control stops proving anything. S4 made the same correction
+#: when the logic moved into the generator bodies.
+IDENTITY_FN = "_f3_cache_identity"
+#: The local-direction entry point, still named because tests and call sites refer to it.
+LOCAL_IDENTITY_FN = "_f3_local_cache_identity"
 SHARED_KEYS_FN = "_f3_shared_folder_keys"
 LOCATION_FN = "_f3_location_lines"
 TRUTH_FN = "_f3_record_truth_line"
@@ -125,6 +133,17 @@ CURRENT_FN = "_f3_is_current"
 #: only ever as wide as `F3_FUNCTIONS`, and `test_s7` pins that tuple against `gui.py`.
 JOINED_FIGURES_FN = "_f3_joined_figures"
 SESSION_KEY_FN = "_f3_session_key"
+#: R14 shared-cache inspection V1. Four more, registered for the reason every `_f3_*` function is:
+#: the structural bans below are only ever as wide as `F3_FUNCTIONS`, `test_s7` pins the tuple
+#: against `gui.py`, and `_f3_scope_target` is the one that decides WHICH folder gets read.
+SCOPE_FN = "_f3_cache_scope"
+SCOPE_TARGET_FN = "_f3_scope_target"
+SCOPE_LINES_FN = "_f3_scope_lines"
+#: The two A4/A6 resolver helpers the scope resolution reaches. NOT `_f3_*` -- they predate this
+#: panel and belong to the shared-analysis-cache feature -- so they are loaded alongside
+#: `A6_SHARED_HELPERS` rather than folded into `F3_FUNCTIONS`, which would make `test_s7` demand
+#: an `_f3_` prefix they must not have.
+A4_RESOLVER_HELPERS = ("_analysis_cache_location", "_analysis_cache_location_readonly")
 PROGRESS_FN = "_f3_progress_line"
 DRAIN_FN = "_f3_drain"
 LINES_DRAIN_FN = "_f3_inventory_lines"
@@ -136,6 +155,8 @@ FOLDER_BOX = "library_inventory_folder"
 RECORDS_BOX = "library_inventory_records"
 #: R14-B S1: the second default-off tick, appended last everywhere it appears.
 SOURCES_BOX = "library_inventory_sources"
+#: R14 shared-cache V1: the cache-scope radio.
+SCOPE_BOX = "library_inventory_scope"
 REPORT_BOX = "library_inventory_box"
 
 #: The whole F-3 call graph, in one place, because every structural ban below is only as wide as
@@ -145,7 +166,8 @@ F3_FUNCTIONS = (HANDLER, LINES_FN, MEDIA_FN, RECORD_FN, IDENTITY_FN, SHARED_KEYS
                 TRUTH_FN, CLOCK_FN, SOURCES_FN, SAMPLE_FN, IDENTITIES_FN, CANDIDATE_FN,
                 WINDOW_FN, STREAM_FN, SUMMARY_FN, JOINED_FN, FOLDER_ID_FN, BEGIN_FN, CURRENT_FN,
                 PROGRESS_FN, DRAIN_FN, LINES_DRAIN_FN, RECORD_DRAIN_FN, WINDOW_DRAIN_FN,
-                JOINED_FIGURES_FN, SESSION_KEY_FN)
+                JOINED_FIGURES_FN, SESSION_KEY_FN,
+                SCOPE_FN, SCOPE_TARGET_FN, SCOPE_LINES_FN, LOCAL_IDENTITY_FN)
 
 #: The three PURE A6 helpers this panel is permitted to read, and the only three. All touch no
 #: disk. Sharing them is the "one parser, not two that can disagree" argument A4 and A6 make; a
@@ -439,6 +461,10 @@ def load_f3(*, shared_config=None, local_default="", fs=None, mutations=()) -> d
         "_SHARED_CACHE_CONFIG": {} if shared_config is None else dict(shared_config),
         "fork_analysis_cache": ac,
         "fork_cache_report": a5,
+        # R14 shared-cache V1: `_analysis_cache_location_readonly` passes A4's refusal object,
+        # and that refusal is the whole reason describing a configured folder cannot create it.
+        # The REAL class, so the test exercises the real mechanism.
+        "fork_cache_location": a4,
         "fork_clips": fork_clips,
         "scan_library_folder": im.scan_folder,
         "InputScanError": im.InputScanError,
@@ -468,7 +494,7 @@ def load_f3(*, shared_config=None, local_default="", fs=None, mutations=()) -> d
     missing = wanted - {n.targets[0].id for n in body}
     assert not missing, f"constants absent from gui.py: {sorted(missing)}"
 
-    for name in A6_SHARED_HELPERS + (A6_MARK_FN,) + F3_FUNCTIONS:
+    for name in A6_SHARED_HELPERS + (A6_MARK_FN,) + A4_RESOLVER_HELPERS + F3_FUNCTIONS:
         node = _func(name)
         for mutate in mutations:
             node = mutate(name, node)
@@ -799,6 +825,23 @@ def contract_module():
     assert isinstance(value, str) and value, "CACHE_CONTRACT_VERSION was not found as a literal"
     module = types.ModuleType("video_analysis")
     module.CACHE_CONTRACT_VERSION = value
+
+    # [R14 shared-cache V1] The stand-in also carries the REAL `resolve_cache_location`, extracted
+    # from the shipped source and executed against the real `analysis_cache`. That matters: the
+    # whole shared-scope refusal set is decided by this function's `requested` / `available` /
+    # `source` fields, so a hand-written stub would be testing the stub's idea of a fallback
+    # rather than the one the product actually performs. It is a thin wrapper over
+    # `analysis_cache.load_config` + `analysis_cache.resolve_location`, both of which are
+    # stdlib-only fork modules and are used here unchanged.
+    resolver = next((n for n in va.body
+                     if isinstance(n, ast.FunctionDef) and n.name == "resolve_cache_location"),
+                    None)
+    assert resolver is not None, "resolve_cache_location is not defined in video_analysis.py"
+    shell = {"fork_analysis_cache": ac, "VIDEO_ANALYSIS_CACHE_DIR": "",
+             "__builtins__": builtins}
+    exec(compile(ast.Module(body=[resolver], type_ignores=[]),  # noqa: S102
+                 "<video-analysis-resolver>", "exec"), shell)
+    module.resolve_cache_location = shell["resolve_cache_location"]
     saved = sys.modules.get("video_analysis")
     sys.modules["video_analysis"] = module
     try:
@@ -1573,13 +1616,73 @@ def test_e10_a_benign_local_junction_is_allowed_and_disclosed(tmp_path, contract
     assert ns["F3_LOCAL_RESOLVED_ELSEWHERE"] in out, out
 
 
+#: Everything in the F-3 call graph EXCEPT the one function that is allowed to resolve a shared
+#: location. See `test_e11` for why the exemption is exactly one function wide.
+_E11_EXEMPT = (SCOPE_TARGET_FN,)
+
+
 def test_e11_no_shared_configuration_file_is_read_and_no_creating_resolver_is_reached():
-    bodies = _f3_bodies()
-    for forbidden in ("load_config", "save_config", "config_path", "resolve_location",
-                      "resolve_cache_location", "_analysis_cache_location", "import_records",
-                      "measure", "makedirs", "mkdir", "remove", "rmdir", "unlink", "rename",
-                      "replace", "shutil", "walk", "scandir", "open("):
+    """The mutating and configuration-reading bans, over the whole F-3 graph bar one function.
+
+    [R14 shared-cache V1] `_f3_scope_target` is exempt from the three CONFIGURATION-reading
+    tokens and from nothing else. The reason it needs the exemption is the feature: an operator
+    who explicitly selects the shared cache is asking this panel to find out where that is, and
+    the only honest way to answer is the shipped resolver. The reason the exemption is one
+    function wide is that everything else here still has no business opening the machine's
+    shared-cache settings -- and `test_e11b` below pins that the local scope never reaches it at
+    all, so the exemption buys a shared-scope capability and not a local-scope leak.
+
+    **The mutation bans are NOT relaxed for anything.** `makedirs`, `remove`, `rename`, `shutil`
+    and the rest stay banned from every function including the exempt one, which is the whole
+    point of resolving through `RefuseDirectoryCreation` rather than through a creating resolver.
+    """
+    graph = [n for n in F3_FUNCTIONS if n not in _E11_EXEMPT]
+    bodies = _f3_bodies(graph)
+    config_tokens = ("load_config", "save_config", "config_path", "resolve_location",
+                     "resolve_cache_location", "_analysis_cache_location")
+    mutation_tokens = ("import_records", "measure", "makedirs", "mkdir", "remove", "rmdir",
+                       "unlink", "rename", "replace", "shutil", "walk", "scandir", "open(")
+    for forbidden in config_tokens + mutation_tokens:
         assert forbidden not in bodies, f"{forbidden} is reachable from the F-3 call graph"
+    # The exempt function is held to the MUTATION bans without exception.
+    exempt_body = _f3_bodies(_E11_EXEMPT)
+    for forbidden in mutation_tokens:
+        assert forbidden not in exempt_body, (
+            f"{forbidden} appears in {_E11_EXEMPT}; the configuration exemption is for READING a "
+            "location, never for touching one")
+    # And it reaches the resolver only through the READ-ONLY entry point, never the creating one.
+    assert "_analysis_cache_location_readonly()" in exempt_body
+    assert "_analysis_cache_location(" not in exempt_body.replace(
+        "_analysis_cache_location_readonly(", "")
+
+
+def test_e11b_the_local_scope_never_reaches_the_resolver_at_all():
+    """The exemption above must not leak into the local path, and this is checked structurally.
+
+    A behavioural test can only catch it on a fixture that happens to have a shared config; the
+    shape is what guarantees it. `_f3_scope_target` returns for the local scope BEFORE the
+    resolver call, so the local read-out cannot open a settings file whatever the machine holds.
+    """
+    node = _func(SCOPE_TARGET_FN)
+    body = list(node.body)
+    # Drop the docstring. It NAMES the resolver -- it explains why the local scope returns before
+    # reaching it -- so scanning raw statements found the mention at index 0 and concluded the
+    # call came first. The prose must not be able to fail a test about the code.
+    if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        body = body[1:]
+    call_line = next((i for i, stmt in enumerate(body)
+                      if "_analysis_cache_location_readonly" in ast.unparse(stmt)), None)
+    assert call_line is not None, "the resolver call vanished; this test proves nothing"
+    local_return = next(
+        (i for i, stmt in enumerate(body)
+         if isinstance(stmt, ast.If) and "F3_SCOPE_LOCAL" in ast.unparse(stmt.test)
+         and any(isinstance(s, ast.Return) for s in ast.walk(stmt))),
+        None)
+    assert local_return is not None, "no local-scope early return in _f3_scope_target"
+    assert local_return < call_line, (
+        "the local scope must return BEFORE the resolver is consulted; as written it would read "
+        "the shared configuration on a local-only read-out")
 
 
 def test_e12_the_shared_reach_instrument_can_actually_fail(tree):
@@ -1856,7 +1959,7 @@ def test_g7_no_a4_observation_is_bound_beside_a_local_record_inventory():
     assert sites, "no bind_observation call site"
     for site in sites:
         assert set(_kwargs(site)) == {"inventory", "source_verdicts", "library_roots",
-                                      "record_identity_now"}, _kwargs(site)
+                                      "record_identity_now", "sources_requested"}, _kwargs(site)
     kw = _kwargs(sites[0])
     # R14-B S1 added the two LOCAL-evidence keywords and nothing else. The ban list below is the
     # actual subject of this test and is unchanged: what must never be bound here is A4's SHARED
@@ -1866,8 +1969,15 @@ def test_g7_no_a4_observation_is_bound_beside_a_local_record_inventory():
     # record name -> re-observed stat identity for the records THIS inventory already lists, so
     # it describes the same population again rather than introducing a second one. The ban list
     # below is still the subject of this test and is unchanged.
+    # R14 shared-cache FINAL added `sources_requested`, and it is admitted on the same grounds as
+    # the three before it: it introduces NO second population, because it is not an observation
+    # at all -- it is the boolean the operator's source-state tick resolved to, carrying the
+    # REQUEST rather than any folder, path, measurement or verdict. It cannot name a shared
+    # selection, so the hazard this test exists for is untouched. (It is also why the figure can
+    # no longer claim a measured zero for a question nobody asked; see group V.) The ban list
+    # below remains the subject of this test and remains unchanged.
     assert set(kw) == {"inventory", "source_verdicts", "library_roots",
-                       "record_identity_now"}, kw
+                       "record_identity_now", "sources_requested"}, kw
     bodies = _f3_bodies()
     for forbidden in ("inspect_location", "fork_cache_location", "CacheLocationReport",
                       "flat_measurement", "categories="):
@@ -1951,12 +2061,19 @@ def _panel_with() -> ast.With:
     raise AssertionError("the F-3 accordion was not found in gui.py")
 
 
-def test_i1_the_registration_is_three_inputs_and_exactly_one_output():
-    """R14-B S1 appended one input. The OUTPUT count is the load-bearing half and is unchanged:
-    this handler still writes exactly its own read-out box and nothing else."""
+def test_i1_the_registration_is_four_inputs_and_exactly_one_output():
+    """R14-B S1 appended one input; R14 shared-cache V1 appended a fourth. The OUTPUT count is the
+    load-bearing half and is unchanged: this handler still writes exactly its own read-out box and
+    nothing else.
+
+    The input ORDER is pinned as a list rather than a set, because Gradio passes these
+    positionally -- inserting the scope anywhere but last would feed a radio value into the folder
+    textbox parameter and nothing would complain until a user noticed.
+    """
     call = _click(BUTTON)
     kw = {k.arg: k.value for k in call.keywords}
-    assert [ast.unparse(e) for e in kw["inputs"].elts] == [FOLDER_BOX, RECORDS_BOX, SOURCES_BOX]
+    assert [ast.unparse(e) for e in kw["inputs"].elts] == [FOLDER_BOX, RECORDS_BOX, SOURCES_BOX,
+                                                           SCOPE_BOX]
     assert [ast.unparse(e) for e in kw["outputs"].elts] == [REPORT_BOX]
     assert ast.unparse(kw["fn"]) == HANDLER
     assert ast.unparse(kw["concurrency_limit"]) == "None"
@@ -1978,11 +2095,16 @@ def test_i2_the_inputs_list_matches_the_handler_parameter_order():
     inputs = [ast.unparse(e) for e in
               {k.arg: k.value for k in _click(BUTTON).keywords}["inputs"].elts]
     assert params[:3] == ["root_text", "inspect_records", "inspect_sources"], params
-    assert params == ["root_text", "inspect_records", "inspect_sources", "request"], params
-    assert inputs == [FOLDER_BOX, RECORDS_BOX, SOURCES_BOX], inputs
-    assert len(inputs) == 3 and len(params) == 4, (
+    assert params == ["root_text", "inspect_records", "inspect_sources", "cache_scope",
+                      "request"], params
+    assert inputs == [FOLDER_BOX, RECORDS_BOX, SOURCES_BOX, SCOPE_BOX], inputs
+    assert len(inputs) == 4 and len(params) == 5, (
         "every widget parameter must be named in `inputs`, and the only parameter that is not "
         "must be the injected request")
+    # [R14 shared-cache V1] The request stays LAST. Gradio fills it by annotation, so a widget
+    # parameter appended after it would be filled positionally from `inputs` and the request
+    # would be shifted onto a widget value.
+    assert params[-1] == "request", params
     annotated = {a.arg: ast.unparse(a.annotation) for a in _func(HANDLER).args.args
                  if a.annotation is not None}
     assert "gr.Request" in annotated.get("request", ""), annotated
@@ -2044,21 +2166,37 @@ def test_i6_the_five_widgets_are_the_whole_panel():
 
     The pin is kept EXACT rather than relaxed to ">= 1": its job is to catch widget creep, and a
     lower bound would catch none. The second checkbox is the R14-B source-state opt-in; see
-    `test_s*` for the behaviour that justifies it. Every other count, and every banned widget
-    type, is unchanged from F-3.
+    `test_s*` for the behaviour that justifies it.
+
+    [R14 shared-cache V1] ONE radio was added -- the cache-scope selector -- and the ban on
+    `gr.Radio` is therefore replaced by an exact count of ONE. The count matters more than the
+    ban did: a second radio in this panel would be a second mode selector, which is exactly the
+    creep this census exists to catch. `gr.Dropdown` stays banned, because a dropdown hides the
+    alternative and this choice must be visible without being opened. Everything else is
+    unchanged from F-3.
     """
     panel = _panel_with()
     calls = [ast.unparse(n.func) for n in ast.walk(panel) if isinstance(n, ast.Call)]
     assert calls.count("gr.Accordion") == 1, calls
     assert calls.count("gr.Checkbox") == 2, calls
+    assert calls.count("gr.Radio") == 1, calls
     assert calls.count("gr.Button") == 1, calls
     assert calls.count("gr.Textbox") == 2, calls
-    for forbidden in ("gr.Radio", "gr.Slider", "gr.Number", "gr.DownloadButton", "gr.File",
+    for forbidden in ("gr.Slider", "gr.Number", "gr.DownloadButton", "gr.File",
                       "gr.UploadButton", "gr.Gallery", "gr.Dropdown", "gr.State"):
         assert forbidden not in calls, f"{forbidden} appeared inside the F-3 panel"
     assigned = {t.id for n in ast.walk(panel) if isinstance(n, ast.Assign)
                 for t in n.targets if isinstance(t, ast.Name)}
-    assert assigned == {FOLDER_BOX, RECORDS_BOX, SOURCES_BOX, BUTTON, REPORT_BOX}, assigned
+    assert assigned == {FOLDER_BOX, RECORDS_BOX, SOURCES_BOX, SCOPE_BOX, BUTTON,
+                        REPORT_BOX}, assigned
+    # The scope radio DEFAULTS to local, read off the parsed keyword rather than the source text,
+    # and offers exactly the two scopes. A third choice here would be a feature nobody approved.
+    radio = next(n for n in ast.walk(panel)
+                 if isinstance(n, ast.Call) and ast.unparse(n.func) == "gr.Radio")
+    kw = {k.arg: ast.unparse(k.value) for k in radio.keywords}
+    assert kw["value"] == "F3_SCOPE_LOCAL", kw
+    assert kw["choices"].count("F3_SCOPE_") == 4, kw["choices"]
+    assert "F3_SCOPE_LOCAL" in kw["choices"] and "F3_SCOPE_SHARED" in kw["choices"]
     rendered = ast.unparse(panel)
     for word in ("delete", "clean", "migrate", "rename", "repair", "clear", "sweep"):
         assert word not in rendered.lower(), f"the F-3 panel names a mutating action: {word}"
@@ -2146,7 +2284,14 @@ def test_i10_no_f3_helper_carries_the_a6_prefix():
 #: every `.index("...")` in `tests/` turned up near these two insertion points.
 _SPAN_POISON = (
     "LABEL_PREP_SECTION", "prep_status = gr.Markdown", "clips_check_btn.click(",
-    "LABEL_SECTION_VIDEO_REVIEW", "gr.Radio", "maximum=", "gr.Slider", "status_output",
+    # [R14 shared-cache V1] `gr.Radio` was here and is deliberately NOT any more. It was listed
+    # because a future re-order could slide this accordion into the `LABEL_PREP_SECTION` span,
+    # where `test_library_preparation` bans the token -- so "do not spell it" was a cheap proxy
+    # for "do not move into that span". The scope selector IS a radio, which makes the proxy and
+    # the feature incompatible, so `test_j1b` below asserts the real property directly: the F-3
+    # markup lies wholly outside that span, measured on character offsets in the shipped source.
+    # A direct assertion of the thing we care about, instead of a ban on a word.
+    "LABEL_SECTION_VIDEO_REVIEW", "maximum=", "gr.Slider", "status_output",
     "source_outputs", "prep_outputs", "session_state", "cut_run_btn", "cut_report",
     "render_invocation_state", "variation_seed", "creative_preset", "_RENDER_LOCK",
     "RENDER_CONCURRENCY_ID", "video_output", "process_btn", "source_state",
@@ -2183,6 +2328,30 @@ def test_j1_the_f3_comments_name_no_region_boundary_or_banned_token():
             assert token not in region, (
                 f"the F-3 region names {token!r}, which another suite slices raw source on or "
                 "bans inside such a slice. Describe it; do not spell it.")
+
+
+def test_j1b_the_f3_markup_lies_outside_every_span_another_suite_slices():
+    """The property `gr.Radio` used to stand in for, asserted directly.
+
+    [R14 shared-cache V1] `test_library_preparation` slices
+    ``LABEL_PREP_SECTION .. prep_status = gr.Markdown`` and bans `gr.Radio` inside it ("no
+    source-mode choice in preparation"), and a second test slices
+    ``LABEL_PREP_SECTION .. LABEL_PREP_SCAN``. The F-3 panel must be wholly outside both -- which
+    is the actual requirement, and is checkable without forbidding a widget this panel now needs.
+    """
+    source = _source()
+    panel = _f3_regions(source)[0]
+    start = source.index(panel)
+    end = start + len(panel)
+    spans = [("LABEL_PREP_SECTION", "prep_status = gr.Markdown"),
+             ("LABEL_PREP_SECTION", "LABEL_PREP_SCAN")]
+    for first, last in spans:
+        lo, hi = source.index(first), source.index(last)
+        assert not (start < hi and lo < end), (
+            f"the F-3 panel overlaps the {first}..{last} span, where another suite bans widgets "
+            "this panel legitimately uses")
+    # And the scope selector really is inside the F-3 panel, so the check above is about it.
+    assert "library_inventory_scope" in panel
 
 
 def test_j2_the_regions_are_the_regions_this_change_introduced():

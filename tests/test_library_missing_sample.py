@@ -473,15 +473,26 @@ def test_t19_the_renderer_is_inside_the_structural_ban_tuple():
 
 
 def test_t20_no_widget_and_no_new_event_was_added():
+    """S2 added no widget, and the panel's shape is pinned here as well as in the F-3 suite.
+
+    [R14 shared-cache V1] `gr.Radio` moved from the ban list to an exact count of ONE -- the
+    cache-scope selector. The count is the stronger statement anyway: a second radio in this
+    panel would be a second mode selector, which is exactly the creep this census exists to
+    catch, and a ban would have been satisfied by a dropdown instead. `gr.Dropdown` stays banned
+    because it hides the alternative, and this choice must be visible without being opened.
+    """
     from test_library_inventory_panel import _panel_with
 
     panel = ast.unparse(_panel_with())
-    for banned in ("gr.Number", "gr.Slider", "gr.Dataframe", "gr.Dropdown", "gr.Radio",
+    for banned in ("gr.Number", "gr.Slider", "gr.Dataframe", "gr.Dropdown",
                    "gr.File", "gr.Dataset"):
         assert banned not in panel, banned
     boxes = [n for n in ast.walk(_panel_with()) if isinstance(n, ast.Call)
              and ast.unparse(n.func) == "gr.Checkbox"]
     assert len(boxes) == 2, [ast.unparse(b) for b in boxes]
+    radios = [n for n in ast.walk(_panel_with()) if isinstance(n, ast.Call)
+              and ast.unparse(n.func) == "gr.Radio"]
+    assert len(radios) == 1, [ast.unparse(r) for r in radios]
     buttons = [n for n in ast.walk(_panel_with()) if isinstance(n, ast.Call)
                and ast.unparse(n.func) == "gr.Button"]
     assert len(buttons) == 1, [ast.unparse(b) for b in buttons]

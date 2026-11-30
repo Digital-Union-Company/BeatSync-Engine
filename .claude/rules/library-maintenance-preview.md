@@ -7,12 +7,13 @@ paths:
   - tests/test_library_missing_sample.py
   - tests/test_library_source_preview.py
   - tests/test_library_large_library.py
+  - tests/test_library_shared_cache_scope.py
 ---
 
 > Scoped rule. The always-loaded constitution is the root `CLAUDE.md`; operating policies are in
 > `.claude/rules/operating-policies.md`.
 
-# The Media Library maintenance preview (R14-A/B, through S4 final acceptance)
+# The Media Library maintenance preview (R14-A/B, through the R14 shared-cache scope)
 
 Read-only, in the strong sense: this surface **has no action**. There is no delete, clean,
 quarantine, migrate or rename control anywhere in it, and a missing source is an observation to
@@ -43,6 +44,10 @@ authority that can disagree with the one printed beside it.
   source opt-in gated only the display (F5), the progress line divided one population and printed
   another (F6), the summary and the candidate block derived one total two ways (F7), and the
   newest-inspection latch was process-global and stranded other sessions (F8).
+* **R14 shared-cache inspection V1** added an explicitly selected second scope: the record half
+  can inspect the configured SHARED analysis cache instead of this installation's own. Read-only,
+  default local, fail-closed, and a shared selection that cannot be honoured is refused with its
+  reason rather than quietly served from the local fallback.
 
 ## A candidate is a record, and seven things must hold
 
@@ -334,6 +339,267 @@ session the map has forgotten has no newer answer on record to protect.
 
 No `gr.State`, no thread, no coordinator, and no new widget: a session **identity** is read, no
 session **state** is stored.
+
+## R14 shared-cache inspection V1 — an explicitly selected second scope
+
+Through S4 this panel inspected exactly one folder: `input/video_analysis_cache`, this
+installation's own. The owner actively uses shared analysis storage, so that read-out described a
+folder their normal workflow barely writes to. This increment adds a **choice** of which cache the
+record half reads — and adds nothing else. No second inventory engine, no sweep of unrelated
+shared libraries, no action that modifies anything. Every figure still comes from A1/A3/A5 and the
+S4 windowed inspection, bound to a different directory.
+
+### Selection is not enumeration
+
+The scope is a third control and **not a third gate**. Choosing it resolves a path and reads a
+configuration; it lists no directory and opens no record. The two S4 opt-ins remain the only
+things that authorise work, remain independent, and remain default-off — so selecting the shared
+cache with both boxes unticked reads nothing at all, which `test_q2` measures at the filesystem.
+
+`_f3_cache_scope` normalises **fail-closed**: only the exact `F3_SCOPE_SHARED` string selects the
+shared folder, and everything else — a stray `1`, a `None`, a relabelled radio, a scripted call —
+resolves to LOCAL. The dangerous mistake is reading a folder several installations share while the
+operator believes they are looking at their own, so the default must be the narrow one and must be
+reached by everything except an explicit choice.
+
+### The shared scope never degrades into the local one
+
+`video_analysis.resolve_cache_location` is deliberately **total**: it always returns a usable
+`path`, falling back to the local folder on every failure. That is correct for an analysis —
+refusing to analyse would be worse than analysing locally — and **catastrophic for a report**,
+because the fallback is a real directory full of real records that are simply not the shared cache.
+
+So the shared folder is admitted only when three separate facts all hold, and each failure is its
+own refusal carrying its own reason:
+
+| the resolver says | the panel does |
+|---|---|
+| `requested` is false | `F3_SHARED_NOT_REQUESTED` — not configured, or sharing is off |
+| `available` is false | `F3_SHARED_UNAVAILABLE`, quoting the resolver's own notice |
+| `source != shared` | `F3_SHARED_FELL_BACK` — a fallback is never relabelled |
+| a path that is this installation's own cache | `F3_SHARED_IS_LOCAL` |
+| a path that is not the configured shared one | `F3_SHARED_NOT_THE_CONFIGURED_ONE` |
+| the resolver raised | `F3_SHARED_RESOLVER_FAILED` |
+
+Every one of them reads **nothing**, and every one still prints the scope block, so an operator who
+asked for the shared cache and got a refusal sees which folder was meant before they see why.
+A refusal must never read as an empty cache — `test_r10` sweeps all of them for exactly that.
+
+### Resolving is not creating, and presence is not read off the resolver
+
+The shared location is resolved through `_analysis_cache_location_readonly()`, which passes A4's
+`RefuseDirectoryCreation` — the mechanism R14-R1 introduced after *building the interface* created
+a configured shared folder. A refused creation still returns `available=True` for a folder that
+does not exist, which answers *"where would the next analysis write?"* and not *"is it there?"*.
+Presence is therefore never read off the resolver: A3's own pass answers that and reports
+`cache_missing` honestly.
+
+### The local scope reads no settings file, and that is structural
+
+`test_e11` bans `load_config` / `config_path` / `resolve_location` from the F-3 call graph.
+`_f3_scope_target` is the **one** exemption, because an operator who explicitly selects the shared
+cache is asking this panel to find out where that is. The exemption is one function wide and
+covers configuration **reading** only — every mutation token stays banned everywhere, including
+inside the exempt function.
+
+And the exemption cannot leak: `_f3_scope_target` returns for the local scope **before** the
+resolver call, which `test_e11b` asserts on statement order rather than on behaviour, because a
+behavioural test only catches it on a machine that happens to have a shared config.
+
+### The name gate runs in both directions over one rule
+
+S4 had one direction: prove the folder about to be read is **not** the configured shared one. The
+shared scope needs the opposite claim — that it **is** — and both are the same comparison against
+the same `_f3_shared_folder_keys`, so they are one function (`_f3_cache_identity`) rather than two
+rules that could disagree about what "the shared folder" means. `_f3_local_cache_identity` is now
+a one-line call into it, and the GROUP E mutators were **re-pointed** at the function that holds
+the logic — a mutator aimed at a thin wrapper rewrites a body with nothing in it to break.
+
+The shared side **is** resolved here, and only here. The R-3 boundary that forbids touching it
+applies to the local scope, where the shared folder is a third party that must not be contacted to
+answer a question about someone else's directory. On the shared scope, resolving the path the
+operator chose *is* the request.
+
+### A shared cache is several libraries, and the read-out says so
+
+A shared folder holds records this library knows nothing about. Nothing new was written to handle
+that — A3 already classifies scope against the roots A1 positively observed, and
+`_f3_source_verdicts` already probes `SCOPE_IN` records only, so a record outside the inspected
+library is excluded **upstream** rather than filtered out of a result. What the increment adds is
+labelling:
+
+* `F3_SHARED_CANDIDATE_SCOPE_NOTE` on every shared candidate path, including the refusals and the
+  "no candidate" one — the caveat is about what a shared folder *is*, not about what this pass
+  happened to find;
+* `F3_SHARED_SUMMARY_LIMITATION` in the summary's own limitation list;
+* and A5's cache caption became a **parameter**. Through S4 it asserted *"LOCAL only; the active
+  shared cache is NOT assessed here"* unconditionally — true of every read-out that could exist
+  then, and a **false label printed directly above shared figures** the moment a shared scope is
+  selectable. The local wording is preserved verbatim, so a local summary is unchanged to the
+  character.
+
+**Local and shared figures are never added together.** One inspection reads one folder, so a
+combined total is unreachable by construction — the ban is stated anyway, because "unique media"
+across both caches is exactly the figure a later increment would be tempted to invent.
+
+### R2 — the aggregation correction, and why it was an A5 bug rather than a panel one
+
+V1 shipped the scope selection and it worked. What it could not do was report a shared cache
+*usefully*, and the reason was a conflation in A5 that a local-only panel could never expose.
+
+**"No verdict was supplied" has several causes, and they are not equivalent.** The source pass
+was not requested; no verified root anchored the comparison; a record's scope could not be worked
+out; or **every record positively resolved OUT of scope**. The last one needed no verdict because
+there was nothing in jurisdiction to ask about — it is evidence of an absence, not an absence of
+evidence. A5 already treats its mirror image correctly: a window whose every source A1 saw reports
+D = 0 EXACT, because PRESENT "is a positive observation, not a doubt". A record proven to lie
+outside every verified root is equally positive, and axis G counts it as such.
+
+Measured on the 1 860-record acceptance fixture: windows 1 and 10 found 37 and 2 candidates,
+windows 2–9 held only records belonging to another library, and the published whole-folder figure
+was `not assessed` — hiding **39 candidates and 8 152 bytes** that a single unbounded pass over the
+same folder reports without difficulty. Those figures are re-derived in the R2 evidence from A3's
+own `scope_counts` and A1's own finalised verdicts, never from the panel.
+
+`_positively_empty_eligible_population` is the one gate that may turn "no verdict" into a measured
+zero, and it is deliberately hard to satisfy. **Every condition reads a structured observation —
+not one inspects a note, a message or an explanatory string**, because a figure that depended on
+prose could be changed by an editorial pass (`test_u3` pins that). It requires a verified
+inspection root, `scope_assessed`, zero `SCOPE_IN`, *no* mass outside `SCOPE_IN`/`SCOPE_OUT`, no
+unjoinable record, a stable folder, and agreement from the detail list. Anything else returns
+`None`, which means withhold. `test_u2` removes each condition in turn and requires the figure to
+go back to withheld.
+
+**D' now follows axis D instead of re-deriving it.** `_candidate_preview`'s own contract says
+`confirmed` "is axis D's own output" and that the root/verdict requirements "are already met by
+construction" — and it then asked the verdict question a second time. The two agreed until D
+learned to establish an empty population, at which point D said 0 EXACT and D' still withheld.
+Deferring is also the conservative direction: D withholds in strictly *more* situations than an
+empty-verdict test does, and every one of them still withholds, now with D's own stated reason.
+
+What this does **not** do is replace withheld figures with zero anywhere else. Multi-window joins
+are still floors; genuine uncertainty still withholds; `test_p10` was re-fixtured to withhold for
+a real reason rather than deleted.
+
+### R2 — the whole-inspection scope population
+
+The detailed block has always described the **last window**, and on a shared cache its
+out-of-scope count is a small fraction of the folder's. A5's own per-window axis-G `Figure` is now
+collected and joined by the same `join_window_figures` the candidate axes use, and rendered by
+`summary_lines` above the candidate figures — because it is the denominator a reader needs to make
+sense of them. Records are assessed exactly once across a continuation, so the join cannot
+double-count a boundary entry. The in-scope count is deliberately **not** computed by subtraction:
+`assessed - out_of_scope` would silently absorb any record whose scope was never established.
+
+### R2 — identity and wording
+
+**A configured shared folder that is a junction onto the local cache is refused.** V1 compared the
+shared folder's *typed* path against the local folder's typed and resolved paths, but never
+resolved the shared side — so an alias with a different name passed, and local records would have
+been published under a SHARED heading. Reproduced with a real `mklink /J` before the change
+(`test_u8`); `test_u9` is the control that a junction onto a genuinely *separate* folder still
+works, because reaching one shared folder through a link is the feature, not the hazard. A shared
+path that cannot be resolved at all is refused too — fail-closed, because the cost of the other
+direction is local records labelled shared.
+
+**The read-out no longer contradicts itself.** On the shared scope the resolver *has* been
+consulted and its answer printed, and `_f3_location_lines` then said that same fact was NOT
+INSPECTED two screens later. It now refers to the established observation instead, and keeps S4's
+sentence verbatim wherever the resolver genuinely was not consulted — which is still every local
+read-out. The panel title stopped claiming "(local only)" for the same reason.
+
+**The folder is bound once.** A Settings change during a continuation does not redirect the
+inspection; `test_u12` watches every `read_records` call and requires them all to name one folder.
+
+### Final — an established zero needs BOTH a request and an accounted population
+
+Two conditions were added to `_positively_empty_eligible_population`, making eight. Both close a
+hole that R2's six could not see, and both were **reproduced on the committed R2 tree first**.
+
+**Condition 0 — the operator asked.** `Observation.sources_requested` carries the source opt-in,
+defaults to `False`, and is tested `is True`. It is **carried, never deduced**: A3 receives
+`inspection_roots` in order to classify *scope*, which an operator may see without authorising a
+single source probe, so verified roots and a complete `scope_counts` are present either way and
+say nothing whatever about permission. With record reading on and source checking off over an
+entirely foreign cache, R2 published `0 records (exact)` and `0 bytes (exact)` in a read-out that
+also said "not inspected — tick BOTH boxes". The probe itself never ran — zero library listings and
+zero status reads, counted through a wrapped `os` — so the breach was in the *figure*, not the
+filesystem. Supplied at **both** `bind_observation` call sites (`_f3_windowed_inspection_iter` for
+the summary, `_f3_record_lines_iter` for the detailed block): fixing one leaves a screen whose
+halves disagree about whether a zero was measured. `test_v1` is the control for `test_u1` — the
+same observation with the tick withheld — and `test_v2` pins `"yes"`, `1` and `"true"` as **not**
+consent, because the figure must not be laxer than the probe gate.
+
+**Condition 7 — the population accounts for itself.** A3 bumps `scope_counts` *inside* the
+parsed-payload branch, so a malformed, non-object, unreadable, vanished, oversized or not-read
+record never reaches `_classify_scope` and is invisible to conditions 3, 4 and 5 alike. 40 foreign
+records beside 4 malformed and 2 non-object ones gave `scope_counts == {scope_out: 40}`, no stray
+key, no in-scope record — and an EXACT zero over six records of unknown scope (`test_v3`). The
+check reads A3's **parse ledger**: `sum(parse_counts.values()) == parse_counts[PARSE_OK]` and
+`sum(scope_counts.values()) == parse_counts[PARSE_OK]`. Same shape as A3's own
+`completion_accounted == records_parsed`, for the same reason.
+
+> **`records_recognised` is not an accounting denominator, and `test_v4` exists because trying it
+> rebuilt the defect R2 was raised to correct.** A window recognises the record **past** its
+> ceiling in order to detect the ceiling, then commits its cursor before it and leaves that record
+> to the next window — so every full window reports `records_recognised == max_records + 1` against
+> `records_attempted == max_records`. Comparing against recognition failed on every window and sent
+> windows 2–9 of the 1 860-record fixture back to `not assessed` with the join `unresolved`. The
+> parse ledger counts only what the window consumed, so the look-ahead is excluded by construction.
+> `test_v5` pins the denominator structurally, from A5's own AST, for a fixture nobody has written
+> yet.
+
+Condition 7 compares a window's own two ledgers against each other — **never** a whole-folder
+total. That distinction is the whole reason it is not `counts_exact` by another name: requiring a
+folder total per continuation window would withhold every window of a large folder, which is
+precisely the R2 defect.
+
+**Withholding axis D never suppresses axis G.** Which records belong to the inspected library is a
+scope fact, and it is reported in both cases — asserted in `test_v3` and `test_v8`. On a foreign
+cache that is the useful half of the read-out.
+
+**The panel copy is scope-neutral.** The record checkbox promised the pass "never targets the
+shared analysis-cache folder" directly above the selector offering it, and the info block said the
+record half is "bound to this installation"; both predate V1's selector. The NAME-comparison limit
+is kept **word for word** — still exactly true, and now guarding both directions. `test_v7` pins
+the accordion's widgets, their order and both default-off values as an exact list taken from
+`create_ui`'s own AST, so "wording only" is checked rather than promised.
+
+### The limitation an operator of a shared cache meets first
+
+> **SUPERSEDED BY R2.** This section is the V1 record and is kept as written, because it is what
+> V1 shipped and why. R2 corrected the underlying A5 distinction, so a foreign-only window no
+> longer withholds anything, and the explanatory note described below has been **removed with its
+> cause**. Read the R2 sections above for the behaviour in force.
+
+**A joined candidate figure is withheld whenever any window held no in-scope record** — and on a
+shared cache that is the *normal* shape, because most windows hold records belonging to other
+libraries. Measured on the acceptance fixture (1 860 records, 10 windows): windows 1 and 10 found
+37 and 2 candidates, windows 2–9 held only foreign records, and the published whole-folder figure
+was `not assessed`.
+
+The chain is A5's own and is released S4 behaviour: a window with no in-scope record has no
+finalised verdict, so axis D is withheld for it, and `join_window_figures` withholds the whole
+join because a withheld contributor withholds it. Passing `library_roots` on the empty-verdict
+path was tried and changes nothing — the gate is axis D's requirement for a *verdict*, not for a
+root. Correcting the figure means changing either that rule or the join's withholding rule, and
+both affect every existing local read-out, so it is **not** done here: this increment is not
+authorised to redesign S4, and the error is in the conservative direction.
+
+What **is** fixed is the legibility. The count of windows that held nothing in scope is
+accumulated during the inspection, and when the join is unresolved for that reason the candidate
+block says so in terms the operator can act on: candidates were found, what cannot be published is
+one number for the whole folder, and this is the ordinary shape of a shared cache rather than a
+failed probe. `test_s14` is the control that keeps it from becoming boilerplate on every withheld
+figure.
+
+### What is still not claimed
+
+The location the **last completed or currently running** analysis actually used remains **NOT
+AVAILABLE**, unchanged. The scope block answers a neighbouring question — *the folder a NEW
+analysis would select right now* — and states it as a conditional about the future, on the shared
+scope only. On the local scope that fact stays `NOT INSPECTED`, exactly as S4 left it, because the
+local scope does not consult the resolver at all.
 
 ## Never create a directory by looking
 

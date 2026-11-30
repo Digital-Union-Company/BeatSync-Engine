@@ -13454,13 +13454,25 @@ def _on_library_cache_report_click(probe_shared_folder=False):
 # would quietly falsify.
 # =============================================================================================
 
-LABEL_LIBRARY_INVENTORY = 'Media Library inventory (local only)'
+#: [R14 shared-cache R2 / F3] No longer '(local only)'. That was true of every read-out
+#: this panel could produce until V1 made the SHARED cache selectable, and it then sat at
+#: the top of a report about the shared folder -- the panel contradicting its own content.
+#: '(read-only)' keeps the property that actually still holds for both scopes, which is
+#: the one worth putting in a title.
+LABEL_LIBRARY_INVENTORY = 'Media Library inventory (read-only)'
 LABEL_LIBRARY_INVENTORY_FOLDER = 'Media Library folder to inspect'
+#: [R14 shared-cache final / C] Scope-neutral. Until V1 the record pass could only ever read this
+#: installation's own local folder, and saying so was the honest description; V1 made the cache a
+#: selection, which turned "never targets the shared analysis-cache folder" into a promise the
+#: panel no longer keeps -- printed directly above a selector offering that very folder. The
+#: NAME-comparison limit is kept word for word, because it is still exactly true and still the
+#: thing worth reading twice: it now guards both directions, refusing a local folder that matches
+#: the configured shared one and a shared folder that resolves onto the local cache.
 LABEL_LIBRARY_INVENTORY_RECORDS = (
-    "Also read this installation's OWN LOCAL analysis-cache records (off by default; the record "
-    'pass never targets the shared analysis-cache folder, but it compares folder NAMES and so '
-    'cannot prove two names are not one folder - read the limit note in the read-out before '
-    'ticking this)')
+    'Also read analysis-cache records (off by default; reads the ONE cache you select below - '
+    "this installation's own local cache unless you choose the shared one. The checks compare "
+    'folder NAMES and so cannot prove two names are not one folder - read the limit note in the '
+    'read-out before ticking this)')
 #: [FORK] Digital-Union (R14-B S1). The SECOND default-off tick, and deliberately a second one
 #: rather than more work hidden behind the first: reading this installation's own records and
 #: going out to look for the operator's media are different questions about different folders,
@@ -13474,9 +13486,16 @@ LABEL_LIBRARY_INVENTORY_SOURCES = (
     'listing per folder and one status read per file. It opens no media, changes nothing, and a '
     'record whose source is gone is still never a record this read-out says you may remove.')
 LABEL_LIBRARY_INVENTORY_BUILD = 'Build inventory'
+#: [R14 shared-cache final / C] The two obsolete claims are replaced, and nothing else: the record
+#: half is bound to a SELECTED cache rather than to this installation, so "optionally of this
+#: installation's own local analysis-cache records", "Only the record half is bound to this
+#: installation" and "it targets this installation's own local cache folder" each described a
+#: panel that no longer exists. Everything that is still true is left as it stands -- the
+#: nothing-is-modified paragraph, the absolute-path refusal, the Media-Library-half paragraph, the
+#: NAME-comparison limit and the Discarded-folder exclusion.
 INFO_LIBRARY_INVENTORY = (
-    'A read-only read-out of one Media Library folder you name, and optionally of this '
-    "installation's own local analysis-cache records. Nothing here deletes, moves, creates or "
+    'A read-only read-out of one Media Library folder you name, and optionally of one '
+    'analysis-cache folder you select. Nothing here deletes, moves, creates or '
     'changes any file or folder, nothing here is a recommendation to remove anything, and no '
     'figure here is offered as reclaimable space.\n\n'
     'Name the folder as a plain absolute path. A blank, relative, quoted or environment-'
@@ -13485,12 +13504,13 @@ INFO_LIBRARY_INVENTORY = (
     '**The Media Library half inspects the folder you supply, whichever folder that is.** It '
     'does not recognise the shared analysis-cache folder and does not refuse it: if you type '
     'that folder here, that folder is what gets listed and counted. Only the record half is '
-    'bound to this installation.\n\n'
-    "**Record reading is off by default.** Ticked, it targets this installation's own local "
-    'cache folder, accepted only after its typed and resolved paths are both compared against '
-    'the shared folder configured at startup. Those checks compare NAMES: they do not prove the '
-    'two folders are different storage. If your local and shared analysis-cache folders may be '
-    'two names for the same folder, do not tick the box.\n\n'
+    'bound to the cache you select below.\n\n'
+    '**Record reading is off by default.** Ticked, it reads the one cache selected below - this '
+    "installation's own local folder, or the shared folder configured at startup - and that "
+    'folder is accepted only after its typed and resolved paths are compared against the other '
+    "scope's. Those checks compare NAMES: they do not prove the two folders are different "
+    'storage. If your local and shared analysis-cache folders may be two names for the same '
+    'folder, do not tick the box.\n\n'
     'The Discarded folder is not part of this read-out. Record reading is off until you tick '
     'its own box **and** press the button below.')
 
@@ -13542,9 +13562,132 @@ F3_MEDIA_NAMED_FOLDER_NOTE = (
     'shared folder is what was listed and counted here. Only the record half below is bound to '
     "this installation's own cache.")
 
-# --- the local record half --------------------------------------------------------------------
+# --- R14 shared-cache inspection V1: WHICH cache this read-out is about ------------------------
+#
+# S4 inspected exactly one folder: this installation's own `input/video_analysis_cache`. The owner
+# actively uses shared analysis storage, so a local-only inspection describes a folder their normal
+# workflow barely writes to. This increment adds an EXPLICIT choice of inspection scope and
+# nothing else -- no second inventory engine, no sweep of unrelated shared libraries, and no
+# action that modifies anything.
+#
+# Three properties carry the safety, and each is a separate mechanism rather than one flag:
+#
+# * **selection is not enumeration.** Choosing a scope resolves a path and reads a configuration.
+#   It opens no record, lists no directory and probes no source. The two S4 opt-ins still gate
+#   every byte of work, independently and still default-off.
+# * **the shared scope never degrades into the local one.** `resolve_cache_location` is TOTAL --
+#   it always returns a usable `path`, falling back to the local folder on every failure, which is
+#   right for an analysis and catastrophic for a report. So the shared path is admitted only when
+#   the resolver itself says `source == SOURCE_SHARED`, and the name gate below then requires the
+#   folder to match the configured shared one. A fallback is REFUSED with its reason, never
+#   relabelled.
+# * **resolving is not creating.** `_analysis_cache_location_readonly()` passes A4's
+#   `RefuseDirectoryCreation`, so describing a configured folder cannot materialise it -- the
+#   exact defect R14-R1 closed, and the reason presence is never read off the resolver.
+F3_SCOPE_LOCAL = 'local'
+F3_SCOPE_SHARED = 'shared'
+#: The radio's own two labels. Long, because the choice has consequences the operator should not
+#: have to infer: one folder belongs to this installation, the other is read by several.
+F3_SCOPE_LABEL_LOCAL = "This installation's own local analysis cache"
+F3_SCOPE_LABEL_SHARED = 'The configured SHARED analysis cache (read by several installations)'
+F3_SCOPE_CHOICE_LABEL = 'Which analysis cache should the record half inspect?'
+F3_SCOPE_CHOICE_INFO = (
+    'Local is the default and is this installation\'s own folder. Shared inspects the folder '
+    'configured in Settings, which other installations also read and write - so what you see '
+    'there is a bounded observation of that folder as it was during this pass, never a '
+    'continuing guarantee and never a list of files that are safe to remove. Choosing a scope '
+    'reads nothing on its own: the two boxes below still decide what work happens.')
 
-F3_RECORDS_HEADING = 'Local analysis-cache records'
+#: Role lines. The scope is stated as a ROLE, not as a path, because the path alone does not say
+#: whose folder it is -- and the whole point of this increment is that the two are different
+#: questions with different consequences.
+F3_SCOPE_ROLE_LOCAL = (
+    "scope: LOCAL - this installation's own analysis cache. Nothing here describes the shared "
+    'folder, even if one is configured.')
+F3_SCOPE_ROLE_SHARED = (
+    'scope: SHARED - the analysis cache configured for this machine, which other installations '
+    'also use. Everything below is an observation of THAT folder through THIS inspection, and a '
+    'record it holds may belong to a library this pass never looked at.')
+#: The three location facts, now answered for the scope actually selected rather than only
+#: described. `F3_LOCATION_*` below keeps the separate startup-snapshot block it always had.
+F3_SCOPE_CONFIGURED = 'configured shared folder: {folder}'
+F3_SCOPE_CONFIGURED_NONE = 'configured shared folder: none is configured'
+#: There is deliberately NO `F3_SCOPE_RESOLVED`. The folder this pass actually read is already
+#: named by S4's own `folder:` line, and S4 itself deleted eleven constants that duplicated a
+#: line A5 was already rendering. One fact, one line, one owner.
+F3_SCOPE_RESOLVED_ELSEWHERE = (
+    'that folder resolves to a different location, disclosed rather than hidden because the '
+    'records below came off the resolved storage: {folder}')
+F3_SCOPE_WOULD_SELECT = (
+    'the folder a NEW analysis would select right now: {folder} ({source}). This is the resolver '
+    "Stage 5 itself uses, asked read-only - it created nothing. It is NOT a claim about where any "
+    'completed or running analysis actually wrote.')
+F3_SCOPE_WOULD_SELECT_UNAVAILABLE = (
+    'the folder a NEW analysis would select right now: NOT ESTABLISHED - the resolver could not '
+    'be consulted: {reason}')
+
+#: Shared-scope refusals. Each is a positive statement that nothing was read, and each names the
+#: specific reason rather than collapsing into "unavailable".
+F3_SHARED_NOT_REQUESTED = (
+    'the SHARED analysis cache was selected, but no shared folder is configured for this machine, '
+    'or sharing is switched off. Nothing was read, and this read-out did NOT quietly inspect the '
+    'local cache instead - that would be a different folder reported under the wrong name.')
+F3_SHARED_UNAVAILABLE = (
+    'the SHARED analysis cache was selected, but it is not available, so the resolver fell back '
+    'to this installation\'s local folder. Nothing was read, because reading the fallback and '
+    'labelling it SHARED is exactly the misreport this scope exists to prevent. The resolver\'s '
+    'own reason: {reason}')
+F3_SHARED_FELL_BACK = (
+    'the SHARED analysis cache was selected, but the resolver returned this installation\'s LOCAL '
+    'folder rather than a shared one. Nothing was read. A fallback is never relabelled as the '
+    'shared cache.{reason}')
+F3_SHARED_RESOLVER_FAILED = (
+    'the SHARED analysis cache was selected, but its location could not be resolved at all, so '
+    'there is no folder to inspect and nothing was read: {reason}')
+F3_SHARED_IS_LOCAL = (
+    'the SHARED analysis cache was selected, and the configured shared folder carries the same '
+    'name as this installation\'s OWN local cache folder. Reading it would report local records '
+    'under a shared heading. Nothing was read; inspect the local scope instead, or configure a '
+    'genuinely separate shared folder.')
+F3_SHARED_NOT_THE_CONFIGURED_ONE = (
+    'the SHARED analysis cache was selected, but the folder the resolver produced does not carry '
+    'the name of the shared folder configured at startup, so this read-out cannot show that it is '
+    'the shared cache. Nothing was read.')
+#: Said on the shared path in place of the local half's alias limit, because the direction of the
+#: residual is reversed: here the configured shared name is what was MATCHED, not excluded.
+F3_SHARED_NAME_LIMIT = (
+    'Identity here is established BY NAME: the folder read carries the configured shared path, '
+    'typed or resolved. Two names can denote one folder and one name can be repointed, so this '
+    'is not proof that the storage read is the same storage another installation writes.')
+#: The candidate caveat that is specific to a shared folder, printed in addition to the standing
+#: "this is not an authorization" sentence.
+#: There is deliberately NO `F3_SHARED_SCOPE_WITHHELD_NOTE` any more. V1 added one because a
+#: shared cache whose windows mostly held foreign records published "not assessed" for the whole
+#: folder, and the operator deserved to know why. R2/F1 removed the cause: such a window is a
+#: positively established EMPTY eligible population and now contributes an exact zero, so the
+#: join is available and there is nothing to excuse. Keeping the note would have been worse than
+#: useless -- it would still fire when some OTHER window genuinely withheld, blaming the scope
+#: split for a withholding that had a different cause entirely.
+F3_SHARED_SUMMARY_LIMITATION = (
+    'this is the SHARED cache: another installation may have written, replaced or removed a '
+    'record during or after this pass, and a record here may describe a library this inspection '
+    'never looked at. The figures describe the folder as this pass saw it, nothing wider.')
+F3_SHARED_CANDIDATE_SCOPE_NOTE = (
+    'These are observations from THIS inspection scope only. A shared cache serves several '
+    'installations and several libraries; a record whose source is missing from the library '
+    'inspected above may still be in active use by another installation, or describe a library '
+    'this pass never looked at. Nothing here is a globally safe removal candidate.')
+
+# --- the record half --------------------------------------------------------------------------
+
+#: Scope-aware, because the heading used to be the only place the read-out said whose folder it
+#: was describing -- and with two possible scopes a fixed "Local" heading would be a false label.
+F3_RECORDS_HEADING_LOCAL = 'Local analysis-cache records'
+F3_RECORDS_HEADING_SHARED = 'SHARED analysis-cache records'
+#: There is deliberately no `F3_RECORDS_HEADING` alias. One was written, pointed at the local
+#: heading "so nothing that referenced the old name breaks", and then referenced by nothing at
+#: all -- which is precisely the dead constant S4 deleted eleven of. A name kept for a caller
+#: that does not exist is a second authority waiting to drift from the one that does.
 F3_RECORDS_OFF = (
     'NOT INSPECTED - the box above was not ticked, so no record file was opened, no directory '
     'was listed and no record figure is offered. Ticking the box alone changes nothing: the '
@@ -13972,6 +14115,15 @@ F3_LOCATION_CONFIGURED_SUPERSEDED = (
 F3_LOCATION_SHARING_ON = 'sharing was switched on in that startup snapshot'
 F3_LOCATION_SHARING_OFF = (
     'sharing was switched off in that startup snapshot, so the folder above is the stored setting')
+#: [R14 shared-cache R2 / F3] Said INSTEAD of the sentence below when the resolver was actually
+#: consulted -- which happens on the shared scope, where the operator asked about that folder.
+#: Deliberately a cross-reference rather than a second copy of the figure: two places printing
+#: the same resolved path are two places that can disagree after an edit.
+F3_LOCATION_SELECTED_ESTABLISHED = (
+    'the location a NEW analysis would select: ESTABLISHED for this read-out - {folder} '
+    '({source}). It was resolved read-only, creating nothing, and it is reported with its full '
+    'qualifications in the scope block above. It remains NOT a claim about where any completed '
+    'or running analysis actually wrote.')
 F3_LOCATION_SELECTED_NOT_INSPECTED = (
     'the location a NEW analysis would select: NOT INSPECTED - establishing it takes a directory-'
     'state observation of the shared folder, which this local-only read-out does not make. The '
@@ -14104,6 +14256,184 @@ def _f3_shared_folder_keys():
     return (frozenset({os.path.normcase(configured)}), '')
 
 
+def _f3_cache_scope(value):
+    """Normalise the scope selector, FAIL-CLOSED onto the local scope.
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1). Only the exact string
+    :data:`F3_SCOPE_SHARED` selects the shared folder. Every other value -- a stray ``1``, a
+    ``None`` from a handler called without the argument, a label the radio was relabelled with,
+    anything arriving from a scripted API call -- resolves to LOCAL, which is the scope that
+    reads this installation's own folder and can mislead nobody about whose records they are.
+
+    The direction matters: the dangerous mistake is inspecting a folder several installations
+    share while the operator believes they are looking at their own, so the default must be the
+    narrow one and it must be reached by *everything* except an explicit choice.
+    """
+    return F3_SCOPE_SHARED if value == F3_SCOPE_SHARED else F3_SCOPE_LOCAL
+
+
+def _f3_scope_target(scope, local_cache):
+    """Which folder this scope inspects, and why -- or a refusal. **Resolves; creates nothing.**
+
+    ``local_cache`` is the folder the HANDLER composed, threaded in rather than recomputed here.
+    That is not tidiness: `mutate_point_at_shared` proves the identity gate by rewriting exactly
+    that assignment in the handler, so a version of this function that derived the local folder
+    itself would ignore the mutation and leave `test_e4` passing against a defect it no longer
+    detects. Measured -- the first version did exactly that.
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1). Returns a dict:
+
+    ``scope``        the normalised scope
+    ``folder``       the directory to inspect, or ``''`` when refused
+    ``configured``   the shared folder the startup snapshot names, or ``''``
+    ``would_select`` ``(path, source)`` a NEW analysis would use, or ``None`` if unestablished
+    ``notice``       the resolver's own words about a shared folder it could not give us
+    ``refusal``      non-empty means nothing may be read
+
+    **The local scope is byte-identical to S4.** It returns the same folder S4 computed, with no
+    resolver consulted at all, so a local inspection cannot be changed by a shared configuration
+    it never reads.
+
+    **The shared scope is admitted only on the resolver's own verdict.**
+    `video_analysis.resolve_cache_location` is deliberately TOTAL -- it always hands back a usable
+    `path`, falling back to the local folder whenever the shared one cannot be used. That is the
+    right behaviour for an analysis (refusing to analyse would be worse than analysing locally)
+    and the wrong answer for a report, because the fallback path is a real directory full of real
+    records that are simply not the shared cache. So three separate things must hold before a
+    folder is accepted here: the operator must have *requested* sharing, the resolver must report
+    it *available*, and the resolved `source` must be `SOURCE_SHARED`. Any of them failing is a
+    refusal carrying its own reason, and the local folder is never silently substituted.
+
+    **Presence is deliberately NOT read off the resolver.** `_analysis_cache_location_readonly`
+    passes A4's `RefuseDirectoryCreation`, so a configured folder that does not exist still
+    resolves ``available=True`` -- that answers *"where would the next analysis write?"*, not
+    *"is it there?"*. A3's own pass answers the second question and reports `cache_missing`
+    honestly, which is why nothing here probes the directory to pre-empt it.
+    """
+    scope = _f3_cache_scope(scope)
+    local = local_cache
+    out = {'scope': scope, 'folder': '', 'configured': '', 'would_select': None,
+           'notice': '', 'refusal': ''}
+
+    configured, _enabled = _a6_shared_cache_startup_snapshot()
+    out['configured'] = configured or ''
+
+    # ---- THE LOCAL SCOPE IS UNTOUCHED, and the early return is what keeps it that way. --------
+    #
+    # S4's local read-out never read the shared configuration FILE. It learned the configured
+    # folder from `_a6_shared_cache_startup_snapshot`, an in-memory dict loaded at import, and
+    # `test_e11` bans `load_config` / `config_path` / `resolve_location` from this whole call
+    # graph to keep it that way. That ban protects a real property: a read-out about this
+    # installation's own folder has no business opening the machine's shared-cache settings.
+    #
+    # A first version of this function consulted the read-only resolver for BOTH scopes, to
+    # report "the folder a new analysis would select". It was wrong and the guard caught it --
+    # that fact is worth having, but not at the price of making the local path read a settings
+    # file it has never needed. So the resolver is reached ONLY when the operator explicitly
+    # asked about the shared cache, where reading the configuration that names it IS the request.
+    # On the local scope the third location fact stays exactly what S4 said it was: NOT INSPECTED.
+    if scope == F3_SCOPE_LOCAL:
+        out['folder'] = local
+        return out
+
+    location = None
+    try:
+        location = _analysis_cache_location_readonly()
+        out['would_select'] = (str(getattr(location, 'path', '') or ''),
+                               str(getattr(location, 'source', '') or ''))
+        out['notice'] = str(getattr(location, 'notice', '') or '')
+    except Exception as exc:
+        out['refusal'] = F3_SHARED_RESOLVER_FAILED.format(reason=exc)
+        return out
+
+    if not bool(getattr(location, 'requested', False)):
+        out['refusal'] = F3_SHARED_NOT_REQUESTED
+        return out
+    if not bool(getattr(location, 'available', False)):
+        out['refusal'] = F3_SHARED_UNAVAILABLE.format(
+            reason=out['notice'] or 'no reason was recorded')
+        return out
+    if str(getattr(location, 'source', '')) != fork_analysis_cache.SOURCE_SHARED:
+        out['refusal'] = F3_SHARED_FELL_BACK.format(
+            reason=(' The resolver said: ' + out['notice']) if out['notice'] else '')
+        return out
+
+    shared_path = str(getattr(location, 'path', '') or '')
+    if not shared_path:
+        out['refusal'] = F3_SHARED_RESOLVER_FAILED.format(
+            reason='the resolver returned no path')
+        return out
+    # A configured shared folder that IS this installation's own cache would publish local
+    # records under a shared heading.
+    #
+    # [R14 shared-cache R2 / F3] BOTH SIDES ARE RESOLVED. V1 compared the shared folder's typed
+    # path against the local folder's typed AND resolved paths, but never resolved the shared
+    # side -- so a configured shared folder that is an NTFS junction onto the local cache has a
+    # different name, passed, and the local records were read and labelled SHARED. Reproduced
+    # with a real `mklink /J` before this was changed; `test_u8` is that reproduction, and
+    # `test_u9` is the control that a junction onto a genuinely separate folder still works,
+    # because reaching one shared folder through a link is the feature and not the hazard.
+    #
+    # Resolving the shared side is allowed HERE and only here, for the reason the identity gate
+    # gives: on the shared scope the operator has explicitly asked about that folder, so
+    # resolving the path they chose is the request rather than a side effect of someone else's.
+    try:
+        shared_names = {os.path.normcase(os.path.abspath(shared_path)),
+                        os.path.normcase(os.path.realpath(shared_path))}
+        local_names = {os.path.normcase(os.path.abspath(local)),
+                       os.path.normcase(os.path.realpath(local))}
+        if shared_names & local_names:
+            out['refusal'] = F3_SHARED_IS_LOCAL
+            return out
+    except (OSError, ValueError):
+        # A path that cannot be resolved cannot be shown to differ from the local one either.
+        # Refusing is the fail-closed direction: the cost is a read-out, and the cost of the
+        # other direction is local records published as shared.
+        out['refusal'] = F3_SHARED_IS_LOCAL
+        return out
+    out['folder'] = shared_path
+    return out
+
+
+def _f3_cache_identity(folder, scope=F3_SCOPE_LOCAL):
+    """The name gate, in BOTH directions, over one comparison rule.
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1). S4 had one direction: prove the folder
+    about to be read is **not** the configured shared one. With an explicit shared scope the
+    opposite claim has to be made too -- that the folder about to be read **is** the configured
+    shared one -- and both are the same name comparison against the same
+    :func:`_f3_shared_folder_keys`, so they are one function rather than two rules that could
+    disagree about what "the shared folder" means.
+
+    The local direction is unchanged in behaviour and in wording; see
+    :func:`_f3_local_cache_identity`, which is now a thin call into this.
+    """
+    shared_keys, refusal = _f3_shared_folder_keys()
+    if refusal:
+        return ('', refusal)
+    try:
+        typed = os.path.abspath(folder)
+        resolved = os.path.realpath(folder)
+    except (OSError, ValueError) as exc:
+        return ('', F3_LOCAL_UNRESOLVED.format(reason=exc))
+    if not resolved or not os.path.isabs(resolved):
+        return ('', F3_LOCAL_UNRESOLVED.format(
+            reason='the path did not resolve to one absolute location'))
+    names = {os.path.normcase(typed), os.path.normcase(resolved)}
+    if scope == F3_SCOPE_SHARED:
+        # The shared side IS resolved here, and only here. The R-3 boundary that forbids touching
+        # it applies to the LOCAL scope, where the shared folder is a third party that must not be
+        # contacted to answer a question about someone else's directory. On the shared scope the
+        # operator has explicitly asked to inspect that folder, so resolving the path they chose
+        # is the request, not a side effect of it.
+        if not (names & shared_keys):
+            return ('', F3_SHARED_NOT_THE_CONFIGURED_ONE)
+        return (resolved, '')
+    if names & shared_keys:
+        return ('', F3_LOCAL_IS_SHARED)
+    return (resolved, '')
+
+
 def _f3_local_cache_identity(local_cache):
     """Establish BY NAME that the folder about to be read is not the configured shared one, or
     refuse.
@@ -14133,21 +14463,13 @@ def _f3_local_cache_identity(local_cache):
     reproduced and are known not to be refused. The read-out states that residual itself
     (``F3_RECORDS_ALIAS_LIMIT``) rather than letting the absence of a refusal read as a physical
     guarantee.
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1): the body moved into
+    :func:`_f3_cache_identity`, which applies the SAME comparison in both directions. This is now
+    the local direction of that one rule, kept as a named entry point because the behaviour it
+    describes is unchanged and several tests and call sites name it.
     """
-    shared_keys, refusal = _f3_shared_folder_keys()
-    if refusal:
-        return ('', refusal)
-    try:
-        typed = os.path.abspath(local_cache)
-        resolved = os.path.realpath(local_cache)
-    except (OSError, ValueError) as exc:
-        return ('', F3_LOCAL_UNRESOLVED.format(reason=exc))
-    if not resolved or not os.path.isabs(resolved):
-        return ('', F3_LOCAL_UNRESOLVED.format(
-            reason='the path did not resolve to one absolute location'))
-    if {os.path.normcase(typed), os.path.normcase(resolved)} & shared_keys:
-        return ('', F3_LOCAL_IS_SHARED)
-    return (resolved, '')
+    return _f3_cache_identity(local_cache, F3_SCOPE_LOCAL)
 
 
 def _f3_media_inventory(root_text):
@@ -14550,6 +14872,10 @@ def _f3_joined_figures(acc, cache):
                   extra_limitations=tuple(acc.get('limitations') or ()))
     count = fork_cache_report.join_window_figures(acc.get('count_figures') or (), **common)
     byte_figure = fork_cache_report.join_window_figures(acc.get('bytes_figures') or (), **common)
+    # [R14 shared-cache R2 / F2] The scope population, joined by the SAME rule and cached beside
+    # the other two, so the summary can report the whole inspection instead of the last window.
+    acc['joined_scope'] = fork_cache_report.join_window_figures(
+        acc.get('scope_figures') or (), **common)
     if count.available:
         state = F3_AXIS_AVAILABLE
     elif not acc.get('sources_assessed'):
@@ -14573,7 +14899,8 @@ def _f3_joined_figures(acc, cache):
     return held
 
 
-def _f3_summary_lines(acc, library, cache, media_files, media_bytes):
+def _f3_summary_lines(acc, library, cache, media_files, media_bytes,
+                      cache_scope=F3_SCOPE_LOCAL):
     """[FORK] Digital-Union (R14-B S4 / F4): the whole result, before the technical report.
 
     This function supplies **labels, states and scope strings**. It computes no figure: the two
@@ -14629,13 +14956,31 @@ def _f3_summary_lines(acc, library, cache, media_files, media_bytes):
         distinct = F3_SUMMARY_PATHS_NOT_ASSESSED
     else:
         distinct = F3_SUMMARY_PATHS_UNRESOLVED
+    # [R14 shared-cache V1] The cache line's CAPTION follows the scope. Through S4 it asserted
+    # "LOCAL only; the active shared cache is NOT assessed here" unconditionally, which was true
+    # of every read-out that could exist then and would be a false label printed directly above
+    # shared figures now. A5 owns the rendering; the panel names the role.
+    limitations = list(acc.get('limitations') or ())
+    if _f3_cache_scope(cache_scope) == F3_SCOPE_SHARED:
+        limitations.append(F3_SHARED_SUMMARY_LIMITATION)
+    # [R14 shared-cache R2 / F2] The whole-inspection scope population, rendered by A5 from A5's
+    # own joined Figure. The panel supplies the LABEL and nothing else -- `records_assessed` is
+    # the honest denominator (every record is assessed exactly once across the continuation), and
+    # the in-scope count is NOT computed here: a panel-authored subtraction would be a second
+    # authority, and `assessed - out_of_scope` would silently absorb any record whose scope was
+    # never established. A5 prints what it established; what it did not, it withholds.
+    scope_figure = acc.get('joined_scope')
     return fork_cache_report.summary_lines(
         scope=library, cache=cache, status=status, media=media,
+        out_of_scope=scope_figure,
         windows=acc.get('windows', 0), assessed=acc.get('records_assessed', 0),
         distinct_paths=distinct,
         elapsed=f"{acc.get('seconds', 0.0):.1f}s",
         candidates=joined_count, candidate_bytes=joined_bytes,
-        limitations=tuple(acc.get('limitations') or ()))
+        limitations=tuple(limitations),
+        cache_role=(fork_cache_report.CACHE_ROLE_SHARED
+                    if _f3_cache_scope(cache_scope) == F3_SCOPE_SHARED
+                    else fork_cache_report.CACHE_ROLE_LOCAL))
 
 
 def _f3_drain(pending):
@@ -14764,7 +15109,17 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract, inspect_
         # "no candidate was found" from "nobody looked", which are different findings and only
         # one of them is a zero.
         'sources_assessed': assess_sources,
+        # [R14 shared-cache V1] How many windows held records but none naming a source
+        # inside the inspected library. On a shared cache this is the normal shape, and
+        # it is why a joined candidate figure is withheld -- see the block below.
+        'windows_with_no_in_scope_record': 0,
         'candidates': [], 'count_figures': [], 'bytes_figures': [],
+        # [R14 shared-cache R2 / F2] A5's per-window axis-G figure, joined at the end by
+        # the same `join_window_figures` the candidate axes use. Records are assessed
+        # exactly once across a continuation -- that is what `records_assessed` means and
+        # what F1's commit-on-completion cursor guarantees -- so summing per-window scope
+        # figures cannot double-count a boundary entry.
+        'scope_figures': [],
         'candidate_count': 0, 'candidate_bytes': 0,
         'distinct_sources': set(), 'distinct_bounded': False,
         'skipped': [], 'skipped_count': 0,
@@ -14841,11 +15196,35 @@ def _f3_windowed_inspection_iter(local_cache, verified_roots, contract, inspect_
                         identities = _f3_record_identities(local_cache, window_records)
                     except Exception:
                         identities = {}
+            # [R14 shared-cache R2 / F1] `library_roots` is passed whenever the source pass
+            # actually ran. V1 passed `()` on the empty-verdict path, which told A5 that no root
+            # had been inspected -- and A5 cannot then establish that a record lies demonstrably
+            # OUTSIDE the library, which is the very fact that makes an empty eligible population
+            # provable. The correction in A5 needs the roots to see it.
+            #
+            # Which of the two empty-verdict cases this is -- no verified root, or roots fine and
+            # nothing in scope -- is NOT decided here and NOT read off a note. A5 decides it from
+            # A3's own `scope_counts` and `inspection_roots`; see
+            # `_positively_empty_eligible_population`.
+            #
+            # [R14 shared-cache final / A] `sources_requested` carries the OPT-IN itself, which is
+            # a fact about what the operator asked for and is not recoverable from the evidence:
+            # `inspection_roots` go to A3 for scope classification either way -- the operator may
+            # see which records belong to the library they named without authorising a single
+            # source probe -- so without this argument A5 could, and did, publish a measured zero
+            # on a pass that never looked. It is `assess_sources`, the same resolved boolean that
+            # gates the probe above, so the figure and the probe cannot disagree about consent.
             buckets = fork_cache_report.estimate_reclaimable(
                 fork_cache_report.bind_observation(
                     inventory=inventory, source_verdicts=verdicts,
-                    library_roots=verified_roots if verdicts else (),
+                    library_roots=verified_roots if (verdicts or assess_sources) else (),
+                    sources_requested=assess_sources,
                     record_identity_now=identities))
+            # [R14 shared-cache R2 / F2] A5's OWN scope figure for this window, kept so the whole
+            # inspection can report a joined scope population instead of the last window's.
+            acc['scope_figures'].append(buckets.out_of_scope)
+            if assess_sources and not verdicts and F3_SOURCES_NONE_IN_SCOPE in notes:
+                acc['windows_with_no_in_scope_record'] += 1
             acc['records_assessed'] += len(window_records)
             acc['last_verdicts'] = verdicts
             acc['last_identities'] = identities
@@ -14982,9 +15361,14 @@ def _f3_candidate_lines_joined(acc, cache=''):
         # turns an unasked question into "no candidate".
         return ['  ' + F3_CANDIDATE_OFF]
     if axis == F3_AXIS_UNRESOLVED:
-        return ['  ' + F3_CANDIDATE_JOIN_WITHHELD + str(joined.withheld_reason or ''),
-                '  ' + F3_CANDIDATE_JOIN_WITHHELD_NAMES,
-                '  ' + F3_CANDIDATE_NOT_AN_ACTION]
+        lines = ['  ' + F3_CANDIDATE_JOIN_WITHHELD + str(joined.withheld_reason or ''),
+                 '  ' + F3_CANDIDATE_JOIN_WITHHELD_NAMES]
+        # [R14 shared-cache R2 / F1] V1 appended a scope-split explanation here. It is gone,
+        # with its cause: a window of only out-of-scope records no longer withholds anything, so
+        # reaching this branch now means something genuinely was not established -- and saying
+        # "some windows held foreign records" about THAT would misattribute it.
+        lines.append('  ' + F3_CANDIDATE_NOT_AN_ACTION)
+        return lines
     count = 0 if axis == F3_AXIS_NONE_OBSERVED else int(joined.value or 0)
     if not count:
         return ['  ' + F3_CANDIDATE_NONE]
@@ -15020,7 +15404,8 @@ def _f3_candidate_lines_joined(acc, cache=''):
     return lines
 
 
-def _f3_inventory_stream(root_text, inspect_records, local_cache, inspect_sources, still_mine):
+def _f3_inventory_stream(root_text, inspect_records, local_cache, inspect_sources, still_mine,
+                         cache_scope=F3_SCOPE_LOCAL):
     """[FORK] Digital-Union (R14-B S4 / F4): yield a working message, then the whole read-out.
 
     The windowed inspection deliberately does NOT run here. It runs inside `_f3_record_lines`,
@@ -15050,7 +15435,8 @@ def _f3_inventory_stream(root_text, inspect_records, local_cache, inspect_source
     """
     yield F3_PROGRESS_START
     text = root_text if isinstance(root_text, str) else ''
-    pending = _f3_inventory_lines_iter(text, inspect_records, local_cache, inspect_sources)
+    pending = _f3_inventory_lines_iter(text, inspect_records, local_cache, inspect_sources,
+                                       True, cache_scope)
     lines: tuple = ()
     while True:
         try:
@@ -15086,8 +15472,48 @@ def _f3_record_truth_line(inventory):
             + '; may be published as folder totals: ' + says(inventory.authoritative))
 
 
-def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, windowed=False):
-    """The record half: ONE bounded pass over the proven-local cache folder, rendered by A5.
+def _f3_scope_lines(target):
+    """The scope block: role, configured folder, folder actually read, folder a NEW analysis would
+    select. **Four facts, four lines, never collapsed into one.**
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1). S4 already refused to collapse the
+    three *location* facts (`F3_LOCATION_*`), and the same discipline applies harder once there is
+    a choice of scope: the folder the operator selected, the folder the configuration names, the
+    folder this pass actually opened and the folder the next analysis would write to can all be
+    different, and only the third is what the figures below describe.
+
+    The fourth is stated as a conditional about the FUTURE ("would select right now"), never as a
+    claim about the past. Where the last completed or currently running analysis actually wrote is
+    still **not available** -- see `F3_LOCATION_LAST_RUN_UNAVAILABLE`, unchanged by this increment.
+    """
+    scope = target.get('scope', F3_SCOPE_LOCAL)
+    lines = ['  ' + (F3_SCOPE_ROLE_SHARED if scope == F3_SCOPE_SHARED else F3_SCOPE_ROLE_LOCAL)]
+    configured = target.get('configured') or ''
+    lines.append('  ' + (F3_SCOPE_CONFIGURED.format(folder=configured) if configured
+                         else F3_SCOPE_CONFIGURED_NONE))
+    would = target.get('would_select')
+    if scope != F3_SCOPE_SHARED:
+        # S4's own sentence, unchanged. The local scope does not consult the resolver at all --
+        # see `_f3_scope_target` -- so this fact is NOT INSPECTED here exactly as it always was,
+        # rather than quietly becoming available because a neighbouring scope can answer it.
+        lines.append('  ' + F3_LOCATION_SELECTED_NOT_INSPECTED)
+    elif would and would[0]:
+        lines.append('  ' + F3_SCOPE_WOULD_SELECT.format(folder=would[0], source=would[1] or '?'))
+    else:
+        lines.append('  ' + F3_SCOPE_WOULD_SELECT_UNAVAILABLE.format(
+            reason=target.get('notice') or 'the resolver returned no location'))
+    return lines
+
+
+def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, windowed=False,
+                          target=None):
+    """The record half: ONE bounded pass over the selected cache folder, rendered by A5.
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1): ``target`` is the resolved scope from
+    :func:`_f3_scope_target`. It is optional and defaults to the LOCAL scope, so every existing
+    caller -- and every test that calls this with four arguments -- behaves exactly as it did.
+    ``local_cache`` keeps its name and its position: it is the folder to read, and on the local
+    scope it is still literally this installation's own cache.
 
     Four of A3's optional observations are deliberately NOT requested, and each absence is stated
     in the read-out rather than left to be inferred from a missing line:
@@ -15103,9 +15529,19 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
     """
     from beatsync_fork import library_cache_records as fork_cache_records
     lines: list = []
-    resolved, refusal = _f3_local_cache_identity(local_cache)
+    target = target or {'scope': F3_SCOPE_LOCAL, 'folder': local_cache, 'configured': '',
+                        'would_select': None, 'notice': '', 'refusal': ''}
+    scope = _f3_cache_scope(target.get('scope'))
+    # The scope block is printed on EVERY path, including a refusal -- an operator who asked for
+    # the shared cache and got nothing needs to see which folder was meant before they see why it
+    # was not read. S4's refusals were a single line because there was only one possible folder.
+    scope_lines = _f3_scope_lines(target)
+    if target.get('refusal'):
+        refused = scope_lines + ['  ' + F3_RECORDS_REFUSED_PREFIX + target['refusal']]
+        return {'lines': refused, 'acc': None} if windowed else refused
+    resolved, refusal = _f3_cache_identity(local_cache, scope)
     if refusal:
-        refused = [F3_RECORDS_REFUSED_PREFIX + refusal]
+        refused = scope_lines + ['  ' + F3_RECORDS_REFUSED_PREFIX + refusal]
         return {'lines': refused, 'acc': None} if windowed else refused
 
     contract = None
@@ -15162,9 +15598,17 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
         failed = [F3_RECORDS_FAILED + str(exc)]
         return {'lines': failed, 'acc': None} if windowed else failed
 
+    lines.extend(scope_lines)
+    # The `folder:` line is S4's, kept verbatim: it already names the folder this pass read, which
+    # is the "resolved inspection location" the scope block would otherwise have to repeat. One
+    # line for one fact.
     lines.append('  folder: ' + local_cache)
     if os.path.normcase(resolved) != os.path.normcase(os.path.abspath(local_cache)):
-        lines.append('  ' + F3_LOCAL_RESOLVED_ELSEWHERE + resolved)
+        lines.append('  ' + (F3_SCOPE_RESOLVED_ELSEWHERE.format(folder=resolved)
+                             if scope == F3_SCOPE_SHARED
+                             else F3_LOCAL_RESOLVED_ELSEWHERE + resolved))
+    if scope == F3_SCOPE_SHARED:
+        lines.append('  ' + F3_SHARED_NAME_LIMIT)
     # [R14-B S4 / F7] Say WHOSE observation this block is. S4 rendered the last window's report
     # with no label at all, directly under a summary describing the whole inspection, so on any
     # folder large enough to need a second window two differently-scoped sets of figures sat on
@@ -15255,6 +15699,10 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
         fork_cache_report.bind_observation(
             inventory=inventory,
             source_verdicts=source_verdicts,
+            # [R14 shared-cache final / A] The same opt-in the heading above branches on, handed
+            # to A5 so its candidate axis cannot claim a measured zero for a question this
+            # read-out has just told the operator it did not ask. `is True` to match the gate.
+            sources_requested=(inspect_sources is True),
             library_roots=verified_roots if source_verdicts else (),
             record_identity_now=identity_now))
 
@@ -15270,6 +15718,11 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
                          else _f3_candidate_lines_joined(acc, local_cache))
         except Exception as exc:
             lines.append('  ' + F3_CANDIDATE_FAILED + str(exc))
+        if scope == F3_SCOPE_SHARED:
+            # [R14 shared-cache V1] Said on EVERY shared candidate path, including the ones that
+            # printed a refusal or "no candidate" -- the caveat is about what a shared folder IS,
+            # not about what this pass happened to find in it.
+            lines.append('  ' + F3_SHARED_CANDIDATE_SCOPE_NOTE)
     lines.append('')
 
     lines.extend(fork_cache_report.report_lines(buckets))
@@ -15280,12 +15733,18 @@ def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, wi
     return lines
 
 
-def _f3_location_lines():
-    """The three location facts, each labelled separately and two of them explicitly unestablished.
+def _f3_location_lines(target=None):
+    """The three location facts, each labelled separately and two of them usually unestablished.
 
     Collapsing them is the misreading worth preventing: the folder a setting NAMES, the folder a
     new analysis would SELECT and the folder the last analysis actually USED are three different
-    questions, and only the first is answerable from a snapshot this read-out may read.
+    questions, and the third is never answerable here.
+
+    [FORK] Digital-Union (R14 shared-cache R2 / F3): the SECOND fact is no longer unconditionally
+    "NOT INSPECTED". On the shared scope the resolver HAS been consulted and its answer is
+    printed in the scope block above -- and this function then said the same fact had not been
+    established, which is a read-out contradicting itself two screens apart. When an observation
+    exists it is referred to; when it does not, S4's sentence is unchanged.
     """
     lines = [F3_LOCATION_HEADING]
     if _a6_startup_snapshot_superseded():
@@ -15298,14 +15757,19 @@ def _f3_location_lines():
                                    else F3_LOCATION_SHARING_OFF))
         else:
             lines.append('  ' + F3_LOCATION_CONFIGURED_NONE)
-    lines.append('  ' + F3_LOCATION_SELECTED_NOT_INSPECTED)
+    would = (target or {}).get('would_select')
+    if would and would[0]:
+        lines.append('  ' + F3_LOCATION_SELECTED_ESTABLISHED.format(
+            folder=would[0], source=would[1] or '?'))
+    else:
+        lines.append('  ' + F3_LOCATION_SELECTED_NOT_INSPECTED)
     lines.append('  ' + F3_LOCATION_LAST_RUN_UNAVAILABLE)
     lines.append('  ' + F3_LOCATION_SCOPE_NOTE)
     return lines
 
 
 def _f3_inventory_lines_iter(root_text, inspect_records, local_cache, inspect_sources=False,
-                             windowed=True):
+                             windowed=True, cache_scope=F3_SCOPE_LOCAL):
     """The whole read-out, as lines.
 
     ``inspect_records is not True`` rather than a truthy test, and the direction is fail-closed
@@ -15316,6 +15780,16 @@ def _f3_inventory_lines_iter(root_text, inspect_records, local_cache, inspect_so
     same identity test, and it is **subordinate** -- with records unread there is nothing for a
     source state to be a fact about, so it reports that rather than going looking anyway. Ticking
     it alone therefore cannot reach the filesystem at all.
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1): ``cache_scope`` is a THIRD control and
+    it is **not a third gate** -- it decides *which* folder the record half would read, never
+    *whether* it reads one. Selecting the shared cache with both boxes unticked resolves a path,
+    reads the startup configuration snapshot and stops; no directory is listed and no record is
+    opened. The two opt-ins above remain the only things that authorise work, and both remain
+    default-off and independent.
+
+    It defaults to LOCAL, so every existing caller -- and the handler called without the argument
+    -- inspects exactly the folder S4 inspected.
     """
     observed = _f3_observed_at()
     lines = [LABEL_LIBRARY_INVENTORY, '']
@@ -15340,8 +15814,23 @@ def _f3_inventory_lines_iter(root_text, inspect_records, local_cache, inspect_so
         lines.extend('  ' + line for line in media_lines)
     lines.append('')
 
-    lines.append(F3_RECORDS_HEADING)
+    # [R14 shared-cache V1] Resolved BEFORE the heading, because the heading names the scope.
+    # Resolution reads a configuration and a path; it lists nothing and opens nothing, which is
+    # what lets it run even on the both-boxes-unticked path without that becoming a filesystem
+    # pass the operator did not ask for.
+    scope = _f3_cache_scope(cache_scope)
+    target = _f3_scope_target(scope, local_cache)
+    inspect_folder = target.get('folder') or local_cache
+
+    lines.append(F3_RECORDS_HEADING_SHARED if scope == F3_SCOPE_SHARED
+                 else F3_RECORDS_HEADING_LOCAL)
     if inspect_records is not True:
+        # The scope block is printed even here, so an operator who selected the shared cache and
+        # ticked nothing still learns which folder they selected and which one a new analysis
+        # would use -- without a single directory being listed.
+        lines.extend(_f3_scope_lines(target))
+        if target.get('refusal'):
+            lines.append('  ' + F3_RECORDS_REFUSED_PREFIX + target['refusal'])
         lines.append('  ' + F3_RECORDS_OFF)
         # [FORK] Digital-Union (R14-B S1): said HERE, because `_f3_record_lines` is the only
         # place that renders the source heading and it never runs on this path. Without this the
@@ -15352,8 +15841,8 @@ def _f3_inventory_lines_iter(root_text, inspect_records, local_cache, inspect_so
         lines.append('  ' + (F3_SOURCES_NEEDS_RECORDS if inspect_sources is True
                              else F3_SOURCES_OFF))
     else:
-        produced = yield from _f3_record_lines_iter(local_cache, roots, inspect_sources,
-                                                   windowed)
+        produced = yield from _f3_record_lines_iter(inspect_folder, roots, inspect_sources,
+                                                    windowed, target)
         if isinstance(produced, dict):
             acc = produced.get('acc')
             lines.extend(produced.get('lines') or ())
@@ -15361,7 +15850,7 @@ def _f3_inventory_lines_iter(root_text, inspect_records, local_cache, inspect_so
             lines.extend(produced)
     lines.append('')
 
-    lines.extend(_f3_location_lines())
+    lines.extend(_f3_location_lines(target))
 
     # [FORK] Digital-Union (R14-B S4 / F4): the compact summary goes ON TOP, after everything
     # below it has been produced -- it reports what was measured, so it cannot be written first.
@@ -15369,20 +15858,21 @@ def _f3_inventory_lines_iter(root_text, inspect_records, local_cache, inspect_so
     # have to read it to find the result, and should not lose it either.
     if acc is not None:
         media_files, media_bytes = (media_totals if media_totals else (None, None))
-        summary = _f3_summary_lines(acc, text or '(none named)', local_cache,
-                                    media_files, media_bytes)
+        summary = _f3_summary_lines(acc, text or '(none named)', inspect_folder,
+                                    media_files, media_bytes, scope)
         return summary + ['  ' + F3_SUMMARY_DETAIL_FOLLOWS, ''] + lines
     return lines
 
 
-def _f3_record_lines(local_cache, verified_roots, inspect_sources=False, windowed=False):
+def _f3_record_lines(local_cache, verified_roots, inspect_sources=False, windowed=False,
+                     target=None):
     """The record half, for a caller that wants only the finished lines. A thin drain."""
     return _f3_drain(_f3_record_lines_iter(local_cache, verified_roots, inspect_sources,
-                                           windowed))
+                                           windowed, target))
 
 
 def _f3_inventory_lines(root_text, inspect_records, local_cache, inspect_sources=False,
-                        windowed=True):
+                        windowed=True, cache_scope=F3_SCOPE_LOCAL):
     """The whole read-out, for a caller that wants only the finished lines. A thin drain.
 
     [FORK] Digital-Union (R14-B S4 / F4). `windowed` defaults to True here because the windowed
@@ -15391,13 +15881,21 @@ def _f3_inventory_lines(root_text, inspect_records, local_cache, inspect_sources
     enough for one window.
     """
     return _f3_drain(_f3_inventory_lines_iter(root_text, inspect_records, local_cache,
-                                              inspect_sources, windowed))
+                                              inspect_sources, windowed, cache_scope))
 
 
 def _on_library_inventory_click(root_text='', inspect_records=False, inspect_sources=False,
+                                cache_scope=F3_SCOPE_LOCAL,
                                 request: "gr.Request" = None):
-    """Build the local-only inventory. Every parameter default is the refusing one, so a value
-    that never arrives cannot name a folder, enable a record pass or enable a source pass.
+    """Build the inventory. Every parameter default is the refusing one, so a value that never
+    arrives cannot name a folder, enable a record pass, enable a source pass, or move the
+    inspection off this installation's own cache.
+
+    [FORK] Digital-Union (R14 shared-cache inspection V1): `cache_scope` is appended **after** the
+    three existing widget parameters and **before** the injected request, so every pre-existing
+    index in `inputs` is unchanged -- Gradio passes widget values positionally and a reorder here
+    would silently feed the folder name into a checkbox. It defaults to `F3_SCOPE_LOCAL` and is
+    normalised fail-closed, so only an explicit shared choice reaches the shared folder.
 
     This handler writes exactly one widget, its own read-out box. It is not a render: it takes no
     render mutex, holds no lifecycle, joins no concurrency lane, touches no processing directory
@@ -15436,7 +15934,7 @@ def _on_library_inventory_click(root_text='', inspect_records=False, inspect_sou
     # No `yield F3_PROGRESS_START` here: `_f3_inventory_stream` opens with it, and both yielding
     # it printed the working message twice into the same box on every press.
     for text in _f3_inventory_stream(root_text, inspect_records, local_cache,
-                                     inspect_sources, still_mine):
+                                     inspect_sources, still_mine, cache_scope):
         if not still_mine():
             # Superseded. Stop writing entirely rather than publishing a stale answer -- and do
             # not write an explanation over the newer inspection's output either.
@@ -21255,6 +21753,25 @@ def create_ui() -> gr.Blocks:
                                 label=LABEL_LIBRARY_INVENTORY_SOURCES,
                                 elem_id='library-inventory-sources',
                             )
+                            # [FORK] Digital-Union (R14 shared-cache inspection V1): WHICH cache
+                            # the record half reads. A Radio and not a Checkbox, because the two
+                            # scopes are mutually exclusive alternatives rather than a thing that
+                            # is on or off -- and because an unticked checkbox would have to mean
+                            # "local", which reads as a disabled feature rather than a choice.
+                            #
+                            # It sits BELOW both opt-ins and ABOVE the button so the reading order
+                            # matches what it controls: the boxes decide whether any work happens,
+                            # this decides where, and the button starts it. It is NOT a third
+                            # gate: with both boxes unticked, selecting Shared resolves a path and
+                            # reads a configuration snapshot, and lists nothing.
+                            library_inventory_scope = gr.Radio(
+                                choices=[(F3_SCOPE_LABEL_LOCAL, F3_SCOPE_LOCAL),
+                                         (F3_SCOPE_LABEL_SHARED, F3_SCOPE_SHARED)],
+                                value=F3_SCOPE_LOCAL,
+                                label=F3_SCOPE_CHOICE_LABEL,
+                                info=F3_SCOPE_CHOICE_INFO,
+                                elem_id='library-inventory-scope',
+                            )
                             library_inventory_btn = gr.Button(
                                 LABEL_LIBRARY_INVENTORY_BUILD,
                                 variant='secondary',
@@ -23191,8 +23708,13 @@ def create_ui() -> gr.Blocks:
             # [FORK] Digital-Union (R14-B S1): APPENDED last, so every pre-existing parameter
             # keeps its index. Gradio passes these positionally, so the order here and
             # `_on_library_inventory_click`'s parameter order are one contract.
+            # [FORK] Digital-Union (R14 shared-cache inspection V1): the scope is APPENDED last,
+            # after the three S1-era parameters, for the same reason S1's own tick was: Gradio
+            # passes these positionally, so inserting anywhere else would feed a checkbox value
+            # into the folder name. The injected `gr.Request` is deliberately absent from this
+            # list -- it is filled by annotation, and naming it here would pass a widget into it.
             inputs=[library_inventory_folder, library_inventory_records,
-                    library_inventory_sources],
+                    library_inventory_sources, library_inventory_scope],
             outputs=[library_inventory_box],
             show_progress='hidden',
             concurrency_limit=None,
