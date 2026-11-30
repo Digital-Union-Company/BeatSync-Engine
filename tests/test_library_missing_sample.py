@@ -32,6 +32,7 @@ import pytest
 from test_library_inventory_panel import (  # noqa: E402  (harness reuse is the point)
     F3_FUNCTIONS,
     HANDLER,
+    RECORD_FN,
     SAMPLE_FN,
     SOURCES_FN,
     _code,
@@ -370,7 +371,7 @@ def _drop_the_sample(name, node):
     ``else`` branch inside a ``try``, so a loose walk removes the wrong statement and the control
     then proves something other than what it claims.
     """
-    if name != "_f3_record_lines":
+    if name != RECORD_FN:
         return node
     clone = ast.parse(ast.unparse(node)).body[0]
     markers = (SAMPLE_FN, "F3_SAMPLE_HEADING", "F3_SAMPLE_FAILED", "sample_lines")

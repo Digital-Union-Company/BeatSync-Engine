@@ -13756,9 +13756,14 @@ F3_CANDIDATE_HEADING = 'Maintenance candidates - a measured preview, nothing is 
 F3_CANDIDATE_OFF = (
     'not inspected - tick BOTH "read the records" and "check whether the sources still exist" to '
     'measure candidates.')
+#: R14-B S4 / F3: the S3 text said "byte-for-byte", which claims a content comparison this
+#: surface never performs. What is compared is the (size, inode, device) tuple A3 carried out of
+#: its size gate against one fresh lstat -- STAT IDENTITY, not a hash. The distinction matters:
+#: stat identity catches a replacement (os.replace moves the inode 40/40) but an in-place rewrite
+#: of identical length is invisible to it, and saying "byte-for-byte" would promise otherwise.
 F3_CANDIDATE_NONE = (
-    'no candidate: no record read in this pass has a source A1 confirmed missing AND is still '
-    'byte-for-byte the record that was measured.')
+    'no candidate: no record read in this pass has a source A1 confirmed missing AND still '
+    'carries the same stat identity it was measured with.')
 F3_CANDIDATE_INTRO = (
     'candidate records: {count}{exactness}; measured logical record bytes: {bytes}; showing '
     '{shown}.')
@@ -13772,7 +13777,9 @@ F3_CANDIDATE_BYTES_NOTE = (
     'panel measures no allocation, no cluster slack and no metadata, and removes nothing.')
 F3_CANDIDATE_IDENTITY_NOTE = (
     'Each candidate was re-checked with a single directory stat - never a second read of the '
-    'record - and a record that changed since it was measured is excluded rather than listed.')
+    'record - and one whose stat identity moved since it was measured is excluded rather than '
+    'listed. That identity is size, inode and device: it is NOT a content hash, so it detects a '
+    'replaced record but not an in-place rewrite of the same length.')
 F3_CANDIDATE_REWRITTEN_MARK = '   <- rewritten for display'
 #: Marks a candidate written by ANOTHER cache generation. Found during the S3 GUI acceptance: a
 #: record from an older contract whose source is also confirmed missing is a candidate -- the
@@ -13785,6 +13792,63 @@ F3_CANDIDATE_NOT_AN_ACTION = (
 F3_CANDIDATE_FAILED = (
     'NOT SHOWN - the candidate preview could not be rendered. The figures below are unaffected, '
     'because they are not derived from this display: ')
+
+# --- R14-B S4: why a windowed inspection stopped, and what that does to its totals ------------
+F3_WINDOW_STOP_TIME = (
+    'stopped on the {0:.0f}-second inspection ceiling'.format(180.0))
+F3_WINDOW_STOP_WINDOWS = 'stopped after the {limit}-window ceiling'
+F3_WINDOW_STOP_BOUND = 'the last window stopped on its own ceiling ({bound})'
+F3_WINDOW_STOP_FOLDER = 'the cache folder changed identity while the inspection was running'
+F3_WINDOW_DRIFT = (
+    'the cache folder listing changed while the inspection ran ({first} entries at the start, '
+    '{last} at the end), so no join of windows is a whole-folder total')
+F3_WINDOW_FOLDER_CHANGED = (
+    'the cache folder was not the same folder throughout, so the continuation cursor lost its '
+    'meaning and every joined figure is a floor')
+F3_WINDOW_DISTINCT_BOUNDED = (
+    'distinct source paths were tracked up to {limit}; past that the distinct count is a floor')
+
+# --- R14-B S4 / F4: the compact summary, above the detailed report ----------------------------
+#
+# Deliberately SHORT. A first draft declared a label here for every line of the summary -- a
+# heading, a scope template, a records template, a candidates template, a bytes template, two
+# exactness suffixes and an elapsed template -- and A5's `summary_lines` rendered its own literals
+# for all of them, so eleven of them were never read by anything. They are gone rather than
+# wired: A5 owns every FIGURE in this subsystem and therefore owns the line that prints one, and
+# a second set of templates for the same lines is a second authority waiting to disagree. What
+# stays here is what the panel genuinely says itself -- the two status VALUES, the media sentence
+# it assembles from A1's totals, and the pointer to the detailed block below.
+#
+# One of the deleted eleven was worse than unused. `F3_SUMMARY_POPULATION` would have published
+# the sum of each window's `records_recognised`, and that sum is not a count of records: a window
+# that stops on its record ceiling RECOGNISES the entry it could not consume, the cursor correctly
+# stays before it (S4/F1), and the next window recognises it again. Measured on the 15 000-record
+# fixture: 15 074 recognised across 75 windows, an impossible figure for a 15 000-record folder.
+# `records_assessed` is the honest population -- every record is assessed exactly once -- and it
+# is what the summary states.
+#
+# A5's `summary_lines` writes the `status:` label itself, so these two are the VALUE only. Both
+# carrying it printed "status: status: INCOMPLETE ..." -- caught by `test_d5`.
+F3_SUMMARY_STATUS_COMPLETE = 'COMPLETE for this inspection'
+F3_SUMMARY_STATUS_PARTIAL = 'INCOMPLETE - {why}'
+F3_SUMMARY_MEDIA = '{files} files; logical size: {bytes}'
+F3_SUMMARY_MEDIA_UNKNOWN = 'not established for this folder'
+F3_SUMMARY_DETAIL_FOLLOWS = (
+    'The full technical report follows below; the numbers above are the whole result.')
+
+# --- R14-B S4 / F4: progress while a long inspection runs -------------------------------------
+F3_PROGRESS_START = 'Inspecting... reading the library folder.'
+F3_PROGRESS_WINDOW = (
+    'Inspecting... window {windows}: {assessed} records assessed, {candidates} candidate(s) so '
+    'far, {seconds:.0f}s elapsed.')
+#: Shown only when a denominator was established for the SAME population being counted. Without
+#: one no percentage is printed at all -- a percentage of an unknown total is a fabrication.
+F3_PROGRESS_PERCENT = (
+    'Inspecting... window {windows}: {assessed} of {listed} entries ({percent:.0f}%), '
+    '{candidates} candidate(s), {seconds:.0f}s elapsed.')
+# There is deliberately NO "superseded" message. A superseded inspection must not write to the
+# panel at all -- saying so there would be the very overwrite the latch exists to prevent -- so
+# it publishes nothing and the newer inspection's own progress is what the operator sees.
 
 # --- the three location facts, deliberately not one -------------------------------------------
 
@@ -13849,6 +13913,40 @@ F3_CACHE_MAX_TOTAL_BYTES = 32_000_000
 #: stating: at 100, S1's own `F3_SOURCE_MAX_RECORDS = 2 000` has never been reachable from this
 #: panel, because the detail list it is fed is capped here first.
 F3_CACHE_MAX_REPORTED_NAMES = 100
+
+# --- R14-B S4 / F2: the bounded WORKING WINDOW, which is not the display sample ---------------
+#
+# The S3 gap, stated plainly: a pass read up to `F3_CACHE_MAX_RECORDS` (2 000) records but kept
+# details for only `F3_CACHE_MAX_REPORTED_NAMES` (100). The other 1 900 were read, classified,
+# counted -- and then discarded before anything could assess their source state. Resuming after
+# `last_examined` could not recover them without reading them again, which is the one cost this
+# design refuses to pay.
+#
+# The resolution is to stop conflating two different bounds. A WINDOW is how much work one pass
+# does; the SAMPLE is how much of it the operator is shown. Make the window equal to the detail
+# list and every record a pass reads is retained long enough to be assessed, then released before
+# the next window starts. Memory stays bounded by the window, not by the folder.
+#
+#: Records per window. Equal to the detail list by construction -- that equality IS the fix, and
+#: `test_s4_window_equals_detail_list` pins it. 200 is A3's own `MAX_REPORTED_RECORD_NAMES`
+#: default, so the panel still runs no looser than the library it calls.
+F3_WINDOW_RECORDS = 200
+#: Entries a window may examine. Larger than the record ceiling because a folder legitimately
+#: holds non-record entries, and a window that spent its whole entry budget on them would make
+#: no record progress.
+F3_WINDOW_ENTRIES = 1_000
+#: Bytes one window may charge. Per WINDOW, not per inspection: the whole-inspection cost is
+#: this times the window ceiling, and both are stated rather than implied.
+F3_WINDOW_TOTAL_BYTES = 8_000_000
+#: How many windows one inspection may run. 200 x 120 = 24 000 records, which covers the owner's
+#: reported >10 000 with room, and is a real ceiling rather than an unbounded loop.
+F3_MAX_WINDOWS = 120
+#: Wall-clock ceiling for one inspection, so a pathological folder cannot hold the panel open
+#: indefinitely. Reaching it is reported as an incomplete result, never as a total.
+F3_INSPECTION_MAX_SECONDS = 180.0
+#: Distinct source paths tracked for the "records vs paths" distinction. Bounded like everything
+#: else; past it the distinct-path count becomes a lower bound and says so.
+F3_MAX_DISTINCT_PATHS = 50_000
 
 
 def _f3_observed_at():
@@ -13975,9 +14073,32 @@ def _f3_media_inventory(root_text):
             diagnostics=False,
         )
     except Exception as exc:
-        return ([F3_MEDIA_FAILED + str(exc)], ())
+        return ([F3_MEDIA_FAILED + str(exc)], (), None)
     roots = tuple(item.root for item in inventory.roots)
-    return (list(fork_inventory.inventory_lines(inventory)), roots)
+    # [FORK] Digital-Union (R14-B S4 / F4): a third element, so the compact summary can state the
+    # media figures WITHOUT re-scanning and without parsing them back out of the rendered lines.
+    # `None` wherever the scan did not establish them -- the summary then says "not established"
+    # rather than printing a zero it did not measure.
+    # Read off A1's own `MediaCounts`, which came from the single authoritative scan -- nothing
+    # is recounted here. `None` unless EVERY root inspected reported INVENTORY_COMPLETE: a
+    # partial scan has no total, and the summary must say "not established" rather than print a
+    # figure that silently omits a refused subtree.
+    # [R14-B S4 / F4] Read straight off A1's own `MediaCounts` for the ONE named root, and do
+    # not add anything up. Totalling across roots would be this panel authoring a figure, which
+    # `test_g4` forbids outright and `test_g1` forbids in prose -- A2 and A5 own every number
+    # here. With more than one inspected root the summary says where to read them instead.
+    totals = None
+    try:
+        inspected = [item for item in inventory.roots
+                     if item.completeness != fork_inventory.NOT_INSPECTED]
+        if (len(inspected) == 1
+                and inspected[0].completeness == fork_inventory.INVENTORY_COMPLETE
+                and inspected[0].counts is not None):
+            totals = (int(inspected[0].counts.discovered),
+                      int(inspected[0].counts.ready_bytes))
+    except Exception:
+        totals = None
+    return (list(fork_inventory.inventory_lines(inventory)), roots, totals)
 
 
 def _f3_source_verdicts(records, roots):
@@ -14221,6 +14342,405 @@ def _f3_candidate_lines(buckets):
     return lines
 
 
+#: [FORK] Digital-Union (R14-B S4 / F4): the newest inspection wins, and an older one that is
+#: still running must not publish over it. One integer behind one lock -- the same shape as
+#: `_active_render_slot`, deliberately NOT a second coordinator: it holds no object, cancels
+#: nothing, and the only question it answers is "am I still the newest?".
+_f3_inspection_lock = threading.Lock()
+_f3_inspection_seq = 0
+_f3_latest_inspection = 0
+
+
+def _f3_begin_inspection():
+    """Claim the next inspection id. The caller is the newest inspection from this moment."""
+    global _f3_inspection_seq, _f3_latest_inspection
+    with _f3_inspection_lock:
+        _f3_inspection_seq += 1
+        _f3_latest_inspection = _f3_inspection_seq
+        return _f3_inspection_seq
+
+
+def _f3_is_current(token) -> bool:
+    """Is this still the newest inspection? Read under the lock, never cached by the caller."""
+    with _f3_inspection_lock:
+        return token == _f3_latest_inspection
+
+
+def _f3_summary_lines(acc, library, cache, media_files, media_bytes):
+    """[FORK] Digital-Union (R14-B S4 / F4): the whole result, before the technical report.
+
+    This function supplies **labels, states and scope strings**. It computes no figure: the two
+    numbers an operator could mistake for a cleanup total are joined and rendered by
+    `library_cache_report`, which owns every number in this subsystem -- the invariant `test_g1`
+    and `test_g4` enforce, and the reason the per-window figures were kept rather than added up
+    here.
+    """
+    from beatsync_fork import cache_admin as fork_cache_admin
+    from beatsync_fork import library_cache_report as fork_cache_report
+
+    exhausted = not bool(acc.get('stopped'))
+    joined_count = fork_cache_report.join_window_figures(
+        acc.get('count_figures') or (), subject=cache,
+        listing_stable=bool(acc.get('listing_stable')),
+        folder_stable=bool(acc.get('folder_identity_stable')),
+        exhausted=exhausted, extra_limitations=tuple(acc.get('limitations') or ()))
+    joined_bytes = fork_cache_report.join_window_figures(
+        acc.get('bytes_figures') or (), subject=cache,
+        listing_stable=bool(acc.get('listing_stable')),
+        folder_stable=bool(acc.get('folder_identity_stable')),
+        exhausted=exhausted, extra_limitations=tuple(acc.get('limitations') or ()))
+
+    if exhausted and joined_count.exactness == fork_cache_report.EXACT:
+        status = F3_SUMMARY_STATUS_COMPLETE
+    else:
+        why = acc.get('stopped') or (acc.get('limitations')
+                                     or ['not every observation was established'])[0]
+        status = F3_SUMMARY_STATUS_PARTIAL.format(why=why)
+
+    if media_files is None:
+        media = F3_SUMMARY_MEDIA_UNKNOWN
+    else:
+        media = F3_SUMMARY_MEDIA.format(files=f'{media_files:,}',
+                                        bytes=fork_cache_admin.format_bytes(media_bytes))
+    paths = len(acc.get('distinct_sources') or ())
+    return fork_cache_report.summary_lines(
+        scope=library, cache=cache, status=status, media=media,
+        windows=acc.get('windows', 0), assessed=acc.get('records_assessed', 0),
+        distinct_paths=f'{paths:,}' + ('+' if acc.get('distinct_bounded') else ''),
+        elapsed=f"{acc.get('seconds', 0.0):.1f}s",
+        candidates=joined_count, candidate_bytes=joined_bytes,
+        limitations=tuple(acc.get('limitations') or ()))
+
+
+def _f3_drain(pending):
+    """Run a progress generator to completion and hand back its return value.
+
+    The progress lines are discarded: a caller that wanted them would be iterating itself. This
+    exists so the list-returning functions can be thin wrappers over the generators rather than
+    second copies of their bodies -- two implementations of one read-out is exactly the
+    two-authority split this panel keeps running into.
+    """
+    while True:
+        try:
+            next(pending)
+        except StopIteration as stop:
+            return stop.value
+
+
+def _f3_progress_line(acc):
+    """[FORK] Digital-Union (R14-B S4 / F4): one progress line from an in-flight accumulation.
+
+    **The percentage is conditional, and that is the whole point of this function.** It is
+    entries-examined over entries-listed: one population, folder entries, both measured by the
+    same reader. It is printed only while the listing size the FIRST window saw still matches the
+    latest one -- the moment the folder changes size under the inspection the denominator stops
+    describing the population being counted, and the count is then shown on its own rather than as
+    a fraction of a number that is no longer true. A percentage of an unknown or stale total is a
+    fabricated figure, so there is no fallback denominator and no estimate.
+    """
+    elapsed = time.monotonic() - acc.get('started', time.monotonic())
+    listed = acc.get('entries_listed_first')
+    examined = int(acc.get('entries_examined', 0) or 0)
+    common = dict(windows=acc.get('windows', 0), assessed=acc.get('records_assessed', 0),
+                  candidates=acc.get('candidate_count', 0), seconds=elapsed)
+    if listed and acc.get('entries_listed_last') == listed and 0 < examined <= listed:
+        return F3_PROGRESS_PERCENT.format(listed=listed, percent=100.0 * examined / listed,
+                                          **common)
+    return F3_PROGRESS_WINDOW.format(**common)
+
+
+def _f3_folder_identity(path):
+    """``(size, inode, device)`` of the CACHE FOLDER itself, or the unobserved tuple.
+
+    [FORK] Digital-Union (R14-B S4 / F3). A continuation cursor is a name inside one folder, so
+    it is only meaningful while that is still the same folder. Reusing A3's own identity rule
+    rather than restating one: a folder swapped for another between windows -- a junction
+    repointed, a drive letter remapped -- fails this comparison and the joined result is demoted.
+    """
+    from beatsync_fork import library_cache_records as fork_cache_records
+    return fork_cache_records.observe_identity(path)
+
+
+def _f3_windowed_inspection_iter(local_cache, verified_roots, contract):
+    """[FORK] Digital-Union (R14-B S4 / F2): join bounded windows into one inspection.
+
+    Returns an accumulation dict. **No new engine**: every window is the existing A3 reader, the
+    existing S1 source-verdict producer, the existing S3 identity re-observation and the existing
+    A5 report, called once each. This function only decides *how many times* and *what joins*.
+
+    The S3 gap it closes: a pass read 2 000 records and kept 100 details, so 1 900 records were
+    read and then discarded before their source state could be assessed, and resuming could not
+    recover them without reading them again. Here the window IS the detail list
+    (:data:`F3_WINDOW_RECORDS` == the ``max_reported_names`` passed below), so every record a
+    window reads is retained exactly long enough to be assessed and is then released. Memory is
+    bounded by the window; coverage is bounded by the window ceiling; neither is bounded by the
+    detail list any more.
+
+    **Nothing is read twice.** Each window resumes at :attr:`RecordInventory.last_examined`, which
+    S4/F1 made a commit-on-completion cursor, so a window starts at the first entry no earlier
+    window consumed -- not after an entry some earlier window merely looked at.
+
+    **The join is a conjunction of established facts, never an invented aggregate.** The totals
+    below are sums of per-window observations; the EXACTNESS of those totals is granted only when
+    every window was itself exact, the last window exhausted its listing with no bound, the cache
+    folder identity never changed, and the listing never drifted. Any of those failing yields a
+    floor -- which is the same rule A5 applies within one window, applied once more across them.
+    """
+    from beatsync_fork import library_cache_records as fork_cache_records
+    from beatsync_fork import library_cache_report as fork_cache_report
+
+    started = time.monotonic()
+    identity_at_start = _f3_folder_identity(local_cache)
+    acc = {
+        'windows': 0, 'records_recognised': 0, 'records_parsed': 0, 'records_assessed': 0,
+        'entries_examined': 0, 'entries_listed_first': None, 'entries_listed_last': None,
+        'candidates': [], 'count_figures': [], 'bytes_figures': [],
+        'candidate_count': 0, 'candidate_bytes': 0,
+        'distinct_sources': set(), 'distinct_bounded': False,
+        'skipped': [], 'skipped_count': 0,
+        'exact': True, 'limitations': [], 'stopped': '', 'seconds': 0.0,
+        'folder_identity_stable': True, 'listing_stable': True, 'started': started,
+        'last_inventory': None, 'source_notes': [],
+        # The LAST window's own inputs, kept so the detailed A5 block can be rendered from the
+        # same evidence A5 already knows how to read. On a folder small enough for one window --
+        # which is every existing fixture -- the last window IS the whole folder, so the detailed
+        # report is byte-identical to S3's.
+        'last_verdicts': (), 'last_identities': {},
+    }
+    cursor = ''
+    while acc['windows'] < F3_MAX_WINDOWS:
+        if time.monotonic() - started > F3_INSPECTION_MAX_SECONDS:
+            acc['stopped'] = F3_WINDOW_STOP_TIME
+            acc['exact'] = False
+            break
+        inventory = fork_cache_records.read_records(
+            local_cache,
+            is_record_name=fork_analysis_cache.is_record_name,
+            contract=contract, is_complete=None, require_ai=None,
+            looks_reusable=None, read_text=None,
+            inspection_roots=verified_roots,
+            clock=_f3_observed_at,
+            resume_after=cursor,
+            max_entries=F3_WINDOW_ENTRIES,
+            max_records=F3_WINDOW_RECORDS,
+            max_record_bytes=F3_CACHE_MAX_RECORD_BYTES,
+            max_total_bytes=F3_WINDOW_TOTAL_BYTES,
+            max_reported_names=F3_WINDOW_RECORDS,
+        )
+        acc['windows'] += 1
+        # Remember the last window that actually produced records, not simply the last window.
+        # A terminating window can legitimately be empty, and letting an empty one become the
+        # detailed report's subject made that report disagree with the summary printed above it
+        # -- the exact two-authority split this design exists to avoid.
+        if inventory.records:
+            acc['last_inventory'] = inventory
+        elif acc['last_inventory'] is None:
+            acc['last_inventory'] = inventory
+        if acc['entries_listed_first'] is None:
+            acc['entries_listed_first'] = inventory.entries_listed
+        acc['entries_listed_last'] = inventory.entries_listed
+        acc['records_recognised'] += int(inventory.records_recognised or 0)
+        acc['records_parsed'] += int(getattr(inventory, 'records_parsed', 0) or 0)
+        acc['entries_examined'] += int(inventory.entries_examined or 0)
+
+        # The detail list is the whole window by construction, so this assesses everything the
+        # window read -- the property the S3 panel could not have.
+        window_records = inventory.records
+        if window_records:
+            try:
+                verdicts, notes = _f3_source_verdicts(window_records, verified_roots)
+            except Exception as exc:
+                verdicts, notes = (), [F3_SOURCES_FAILED + str(exc)]
+                acc['exact'] = False
+            for note in notes:
+                if note not in acc['source_notes']:
+                    acc['source_notes'].append(note)
+            identities = {}
+            if verdicts:
+                try:
+                    identities = _f3_record_identities(local_cache, window_records)
+                except Exception:
+                    identities = {}
+            buckets = fork_cache_report.estimate_reclaimable(
+                fork_cache_report.bind_observation(
+                    inventory=inventory, source_verdicts=verdicts,
+                    library_roots=verified_roots if verdicts else (),
+                    record_identity_now=identities))
+            acc['records_assessed'] += len(window_records)
+            acc['last_verdicts'] = verdicts
+            acc['last_identities'] = identities
+            # The per-window FIGURES are kept; A5 joins them at the end. The two running
+            # integers below are progress-display state only and never reach the read-out --
+            # every published number comes back out of `join_window_figures`.
+            acc['count_figures'].append(buckets.candidate_count)
+            acc['bytes_figures'].append(buckets.candidate_bytes)
+            if buckets.candidate_count.available:
+                acc['candidate_count'] += int(buckets.candidate_count.value or 0)
+                if buckets.candidate_count.exactness != fork_cache_report.EXACT:
+                    acc['exact'] = False
+            elif verdicts:
+                acc['exact'] = False
+            if buckets.candidate_bytes.available:
+                acc['candidate_bytes'] += int(buckets.candidate_bytes.value or 0)
+            for cand in buckets.candidates:
+                if len(acc['candidates']) < F3_CANDIDATE_MAX_SHOWN:
+                    acc['candidates'].append(cand)
+                key = os.path.normcase(str(cand.source_path or ''))
+                if len(acc['distinct_sources']) < F3_MAX_DISTINCT_PATHS:
+                    acc['distinct_sources'].add(key)
+                else:
+                    acc['distinct_bounded'] = True
+            acc['skipped_count'] += len(buckets.candidates_skipped)
+            for item in buckets.candidates_skipped:
+                if len(acc['skipped']) < F3_CANDIDATE_MAX_SHOWN:
+                    acc['skipped'].append(item)
+
+        # One progress line per window boundary, straight up the stack to the handler's `yield`.
+        # A callback was tried first and is strictly worse here: a callback cannot suspend, so the
+        # value had to cross a thread to become visible, and `test_i4` bans threads from this
+        # call graph for a good reason.
+        yield _f3_progress_line(acc)
+
+        # ---- can this inspection continue, and may its total still be read as a total? -------
+        if not inventory.bound:
+            # The window ran to the end of the listing, so the folder is covered and there is
+            # nothing left to resume into. Stopping HERE rather than after one more empty window
+            # is what keeps a single-window folder a single window -- and therefore keeps this
+            # panel's output identical to S3's on every folder small enough for one.
+            break
+        # A bound means this window stopped early. The NEXT window gets fresh ceilings, so the
+        # inspection continues -- but a bound also means the folder was not enumerated in one
+        # consistent look, so the join can no longer be read as a whole-folder total.
+        acc['exact'] = False
+        nxt = str(inventory.last_examined or '')
+        if not nxt or nxt == cursor:
+            # The cursor did not move: either the listing is exhausted (the normal end) or no
+            # entry could be consumed. Both terminate -- F1's forward-progress guarantee is what
+            # makes "did not move" mean "finished" rather than "stuck".
+            if inventory.bound:
+                acc['stopped'] = F3_WINDOW_STOP_BOUND.format(bound=inventory.bound)
+            break
+        cursor = nxt
+
+        now_identity = _f3_folder_identity(local_cache)
+        if now_identity != identity_at_start:
+            acc['folder_identity_stable'] = False
+            acc['exact'] = False
+            acc['stopped'] = F3_WINDOW_STOP_FOLDER
+            break
+    else:
+        acc['stopped'] = F3_WINDOW_STOP_WINDOWS.format(limit=F3_MAX_WINDOWS)
+        acc['exact'] = False
+
+    # A name cursor is not a snapshot (F3). If the listing changed size under the inspection,
+    # entries may have been inserted behind the cursor or removed ahead of it, and no join of
+    # windows can be a whole-folder total.
+    if (acc['entries_listed_first'] is not None
+            and acc['entries_listed_first'] != acc['entries_listed_last']):
+        acc['listing_stable'] = False
+        acc['exact'] = False
+        acc['limitations'].append(F3_WINDOW_DRIFT.format(
+            first=acc['entries_listed_first'], last=acc['entries_listed_last']))
+    if not acc['folder_identity_stable']:
+        acc['limitations'].append(F3_WINDOW_FOLDER_CHANGED)
+    if acc['distinct_bounded']:
+        acc['limitations'].append(F3_WINDOW_DISTINCT_BOUNDED.format(limit=F3_MAX_DISTINCT_PATHS))
+    acc['seconds'] = time.monotonic() - started
+    return acc
+
+
+def _f3_windowed_inspection(local_cache, verified_roots, contract):
+    """The joined inspection, for a caller that wants only the finished accumulation.
+
+    A thin drain over :func:`_f3_windowed_inspection_iter` -- it holds no logic of its own, so
+    there is nothing here that can disagree with the generator.
+    """
+    return _f3_drain(_f3_windowed_inspection_iter(local_cache, verified_roots, contract))
+
+
+def _f3_candidate_lines_joined(acc):
+    """[FORK] Digital-Union (R14-B S4 / F2): the candidate preview over JOINED windows.
+
+    The S3 renderer's rules, unchanged, applied to a total that spans windows: the count comes
+    from the accumulation and never from the bounded list; an inexact total is labelled a FLOOR
+    on the same line as its number; and records and distinct source paths are counted and named
+    separately, because two records can name one missing file.
+    """
+    from beatsync_fork import ffmpeg_diagnostics as fork_diagnostics
+    from beatsync_fork import library_cache_records as fork_cache_records
+
+    count = int(acc.get('candidate_count', 0) or 0)
+    if not count:
+        return ['  ' + F3_CANDIDATE_NONE]
+    shown = list(acc.get('candidates') or ())
+    exactness = F3_CANDIDATE_EXACT if acc.get('exact') else F3_CANDIDATE_LOWER_BOUND
+    lines = ['  ' + F3_CANDIDATE_INTRO.format(
+                count=count, exactness=exactness,
+                bytes=f"{int(acc.get('candidate_bytes', 0) or 0):,}", shown=len(shown)),
+             '  ' + F3_CANDIDATE_IDENTITY_NOTE,
+             '  ' + F3_CANDIDATE_BYTES_NOTE]
+    for candidate in shown:
+        text = str(candidate.source_path or '')
+        safe = fork_diagnostics.bound(text, F3_CANDIDATE_PATH_MAX_CHARS)
+        mark = '' if safe == text else F3_CANDIDATE_REWRITTEN_MARK
+        other = ('' if candidate.contract != fork_cache_records.CONTRACT_OTHER
+                 else F3_CANDIDATE_OTHER_CONTRACT)
+        lines.append(f'    {candidate.name}  [{candidate.size:,} bytes]  source confirmed '
+                     f'missing: {safe}{mark}{other}')
+    if count > len(shown):
+        lines.append('  ' + F3_CANDIDATE_BOUND.format(hidden=count - len(shown),
+                                                      limit=F3_CANDIDATE_MAX_SHOWN))
+    for name, reason in (acc.get('skipped') or ())[:F3_CANDIDATE_MAX_SHOWN]:
+        lines.append(f'    set aside: {name} - {reason}')
+    lines.append('  ' + F3_CANDIDATE_NOT_AN_ACTION)
+    return lines
+
+
+def _f3_inventory_stream(root_text, inspect_records, local_cache, inspect_sources, still_mine):
+    """[FORK] Digital-Union (R14-B S4 / F4): yield a working message, then the whole read-out.
+
+    The windowed inspection deliberately does NOT run here. It runs inside `_f3_record_lines`,
+    which already holds the three things it must not be separated from: the local-cache identity
+    refusal, the verified roots the media half established, and the single `bind_observation`
+    that turns them into figures. An earlier arrangement ran the windows here and had to probe
+    its own roots -- which read a refused cache folder, observed the root a second time, and made
+    the detailed report disagree with the summary above it. Three regressions from one piece of
+    misplaced control flow; the suite caught all three.
+
+    So the inspection stays where it belongs and its progress is carried OUT of it, through
+    generator frames. A first version yielded a start message and then the finished report --
+    measured on the 15 000-record fixture that is **12.55 s of a motionless panel across 75
+    windows**, which is exactly the experience F4 exists to fix.
+
+    **No thread, deliberately.** A worker thread and a queue would have worked too, and `test_i4`
+    refused it: `threading` and `Thread` are banned anywhere in this call graph, because that
+    guard's whole claim is that this read-out is not a render. The ban was right. Generator frames
+    give the same live progress with no concurrency at all -- one stack, one thread, no shared
+    mutable state, and nothing that could touch a Gradio component off the handler's own thread.
+    The `_f3_*_iter` functions are the generators; the list-returning functions beside them are
+    thin drains, so every caller that only wants the finished answer is unchanged.
+
+    A superseded inspection stops publishing immediately but is still drained to completion: this
+    read-out holds no cancellation token (it is not a render), so its remaining windows run and
+    its answer is discarded rather than written over a newer one.
+    """
+    yield F3_PROGRESS_START
+    text = root_text if isinstance(root_text, str) else ''
+    pending = _f3_inventory_lines_iter(text, inspect_records, local_cache, inspect_sources)
+    lines: tuple = ()
+    while True:
+        try:
+            line = next(pending)
+        except StopIteration as stop:
+            lines = stop.value or ()
+            break
+        if still_mine():
+            yield line
+    if not still_mine():
+        return
+    yield '\n'.join(lines)
+
+
 def _f3_record_truth_line(inventory):
     """A3's truthfulness questions, as words: its four separate ones, plus the conservative
     publication verdict they feed.
@@ -14242,7 +14762,7 @@ def _f3_record_truth_line(inventory):
             + '; may be published as folder totals: ' + says(inventory.authoritative))
 
 
-def _f3_record_lines(local_cache, verified_roots, inspect_sources=False):
+def _f3_record_lines_iter(local_cache, verified_roots, inspect_sources=False, windowed=False):
     """The record half: ONE bounded pass over the proven-local cache folder, rendered by A5.
 
     Four of A3's optional observations are deliberately NOT requested, and each absence is stated
@@ -14261,7 +14781,8 @@ def _f3_record_lines(local_cache, verified_roots, inspect_sources=False):
     lines: list = []
     resolved, refusal = _f3_local_cache_identity(local_cache)
     if refusal:
-        return [F3_RECORDS_REFUSED_PREFIX + refusal]
+        refused = [F3_RECORDS_REFUSED_PREFIX + refusal]
+        return {'lines': refused, 'acc': None} if windowed else refused
 
     contract = None
     contract_problem = ''
@@ -14271,29 +14792,48 @@ def _f3_record_lines(local_cache, verified_roots, inspect_sources=False):
     except Exception as exc:
         contract_problem = str(exc)
 
+    acc = None
+    if windowed:
+        # [R14-B S4 / F2] Here, and only here: the refusal above has already passed, and
+        # `verified_roots` is what the media half actually proved -- so the windows run against
+        # the same jurisdiction the report is about and no root is observed a second time.
+        try:
+            acc = yield from _f3_windowed_inspection_iter(local_cache, verified_roots, contract)
+        except Exception as exc:
+            return {'lines': [F3_RECORDS_FAILED + str(exc)], 'acc': None}
     try:
-        inventory = fork_cache_records.read_records(
-            local_cache,
-            is_record_name=fork_analysis_cache.is_record_name,
-            contract=contract,
-            is_complete=None,
-            require_ai=None,
-            looks_reusable=None,
-            read_text=None,
-            inspection_roots=verified_roots,
-            clock=_f3_observed_at,
-            max_entries=F3_CACHE_MAX_ENTRIES,
-            max_records=F3_CACHE_MAX_RECORDS,
-            max_record_bytes=F3_CACHE_MAX_RECORD_BYTES,
-            max_total_bytes=F3_CACHE_MAX_TOTAL_BYTES,
-            max_reported_names=F3_CACHE_MAX_REPORTED_NAMES,
-        )
+        if acc is not None:
+            # [R14-B S4 / F2] The windowed inspection already ran, so no folder is read again
+            # here. The detailed block below describes the LAST window; on any folder small
+            # enough for a single window that is the whole folder, which is why every existing
+            # fixture produces exactly the read-out it produced in S3.
+            inventory = acc.get('last_inventory')
+            if inventory is None:
+                return [F3_RECORDS_FAILED + 'the windowed inspection produced no observation']
+        else:
+            inventory = fork_cache_records.read_records(
+                local_cache,
+                is_record_name=fork_analysis_cache.is_record_name,
+                contract=contract,
+                is_complete=None,
+                require_ai=None,
+                looks_reusable=None,
+                read_text=None,
+                inspection_roots=verified_roots,
+                clock=_f3_observed_at,
+                max_entries=F3_CACHE_MAX_ENTRIES,
+                max_records=F3_CACHE_MAX_RECORDS,
+                max_record_bytes=F3_CACHE_MAX_RECORD_BYTES,
+                max_total_bytes=F3_CACHE_MAX_TOTAL_BYTES,
+                max_reported_names=F3_CACHE_MAX_REPORTED_NAMES,
+            )
     except Exception as exc:
         # Same reasoning as the media half's catch: this is a read-out, so no cancellation can
         # arrive here, and a failure withholds every record figure rather than publishing a
         # partial one. A3 validates its five ceilings BEFORE any filesystem call, so a bad bound
         # surfaces as this sentence rather than half way through a folder.
-        return [F3_RECORDS_FAILED + str(exc)]
+        failed = [F3_RECORDS_FAILED + str(exc)]
+        return {'lines': failed, 'acc': None} if windowed else failed
 
     lines.append('  folder: ' + local_cache)
     if os.path.normcase(resolved) != os.path.normcase(os.path.abspath(local_cache)):
@@ -14321,8 +14861,14 @@ def _f3_record_lines(local_cache, verified_roots, inspect_sources=False):
         lines.append('  ' + F3_SOURCES_OFF)
     else:
         try:
-            source_verdicts, source_notes = _f3_source_verdicts(
-                inventory.records, verified_roots)
+            if acc is not None:
+                # Already established by the windowed inspection -- probing again would be a
+                # second filesystem pass over sources this panel has just finished looking at.
+                source_verdicts = acc.get('last_verdicts') or ()
+                source_notes = list(acc.get('source_notes') or ())
+            else:
+                source_verdicts, source_notes = _f3_source_verdicts(
+                    inventory.records, verified_roots)
         except Exception as exc:
             source_verdicts, source_notes = (), [F3_SOURCES_FAILED + str(exc)]
         lines.append('  ' + F3_SOURCES_NOTE)
@@ -14362,7 +14908,8 @@ def _f3_record_lines(local_cache, verified_roots, inspect_sources=False):
     identity_now = {}
     if source_verdicts:
         try:
-            identity_now = _f3_record_identities(local_cache, inventory.records)
+            identity_now = (dict(acc.get('last_identities') or {}) if acc is not None
+                            else _f3_record_identities(local_cache, inventory.records))
         except Exception:
             # Fail closed and SILENTLY empty: with no re-observation A5 admits no candidate, which
             # is the safe direction. A message here would imply the figures below were affected,
@@ -14384,12 +14931,17 @@ def _f3_record_lines(local_cache, verified_roots, inspect_sources=False):
         lines.append('  ' + F3_CANDIDATE_OFF)
     else:
         try:
-            lines.extend(_f3_candidate_lines(buckets))
+            lines.extend(_f3_candidate_lines(buckets) if acc is None
+                         else _f3_candidate_lines_joined(acc))
         except Exception as exc:
             lines.append('  ' + F3_CANDIDATE_FAILED + str(exc))
     lines.append('')
 
     lines.extend(fork_cache_report.report_lines(buckets))
+    if windowed:
+        # A dict rather than a tuple so the non-windowed contract -- a plain list of lines, which
+        # every existing caller and test relies on -- is untouched.
+        return {'lines': lines, 'acc': acc}
     return lines
 
 
@@ -14417,7 +14969,8 @@ def _f3_location_lines():
     return lines
 
 
-def _f3_inventory_lines(root_text, inspect_records, local_cache, inspect_sources=False):
+def _f3_inventory_lines_iter(root_text, inspect_records, local_cache, inspect_sources=False,
+                             windowed=True):
     """The whole read-out, as lines.
 
     ``inspect_records is not True`` rather than a truthy test, and the direction is fail-closed
@@ -14439,12 +14992,16 @@ def _f3_inventory_lines(root_text, inspect_records, local_cache, inspect_sources
     lines.append(F3_MEDIA_HEADING)
     text = root_text if isinstance(root_text, str) else ''
     roots: tuple = ()
+    # Unbound on the refusal path otherwise, and the summary must say "not established" there
+    # rather than raise -- a refused folder has no media figures, which is itself the answer.
+    media_totals = None
+    acc = None
     if not _a6_configured_path_is_unambiguous(text):
         lines.append('  ' + F3_ROOT_REFUSED)
     else:
         lines.append('  ' + F3_MEDIA_TIER_NOTE)
         lines.append('  ' + F3_MEDIA_NAMED_FOLDER_NOTE)
-        media_lines, roots = _f3_media_inventory(text)
+        media_lines, roots, media_totals = _f3_media_inventory(text)
         lines.extend('  ' + line for line in media_lines)
     lines.append('')
 
@@ -14460,11 +15017,46 @@ def _f3_inventory_lines(root_text, inspect_records, local_cache, inspect_sources
         lines.append('  ' + (F3_SOURCES_NEEDS_RECORDS if inspect_sources is True
                              else F3_SOURCES_OFF))
     else:
-        lines.extend(_f3_record_lines(local_cache, roots, inspect_sources))
+        produced = yield from _f3_record_lines_iter(local_cache, roots, inspect_sources,
+                                                   windowed)
+        if isinstance(produced, dict):
+            acc = produced.get('acc')
+            lines.extend(produced.get('lines') or ())
+        else:
+            lines.extend(produced)
     lines.append('')
 
     lines.extend(_f3_location_lines())
+
+    # [FORK] Digital-Union (R14-B S4 / F4): the compact summary goes ON TOP, after everything
+    # below it has been produced -- it reports what was measured, so it cannot be written first.
+    # The detailed report is untouched and stays exactly where it was: the operator should not
+    # have to read it to find the result, and should not lose it either.
+    if acc is not None:
+        media_files, media_bytes = (media_totals if media_totals else (None, None))
+        summary = _f3_summary_lines(acc, text or '(none named)', local_cache,
+                                    media_files, media_bytes)
+        return summary + ['  ' + F3_SUMMARY_DETAIL_FOLLOWS, ''] + lines
     return lines
+
+
+def _f3_record_lines(local_cache, verified_roots, inspect_sources=False, windowed=False):
+    """The record half, for a caller that wants only the finished lines. A thin drain."""
+    return _f3_drain(_f3_record_lines_iter(local_cache, verified_roots, inspect_sources,
+                                           windowed))
+
+
+def _f3_inventory_lines(root_text, inspect_records, local_cache, inspect_sources=False,
+                        windowed=True):
+    """The whole read-out, for a caller that wants only the finished lines. A thin drain.
+
+    [FORK] Digital-Union (R14-B S4 / F4). `windowed` defaults to True here because the windowed
+    inspection IS the shipped behaviour now; the parameter stays so the single-pass path remains
+    reachable and testable, which is how S3's output is shown to be unchanged on any folder small
+    enough for one window.
+    """
+    return _f3_drain(_f3_inventory_lines_iter(root_text, inspect_records, local_cache,
+                                              inspect_sources, windowed))
 
 
 def _on_library_inventory_click(root_text='', inspect_records=False, inspect_sources=False):
@@ -14475,10 +15067,32 @@ def _on_library_inventory_click(root_text='', inspect_records=False, inspect_sou
     render mutex, holds no lifecycle, joins no concurrency lane, touches no processing directory
     and carries no session state. It starts no subprocess and installs no JavaScript. It writes
     nothing, anywhere -- including no temporary file.
+
+    [FORK] Digital-Union (R14-B S4 / F4): a GENERATOR, so a long inspection can show progress
+    through the mechanism this file already uses for the Audio Cutter batch -- successive yields
+    into the same box -- rather than a second progress system.
+
+    It is also the fence against a stale publication. `_f3_begin_inspection` claims a monotonic
+    id and every yield is gated on still holding the newest one, so an older inspection that is
+    still running stops writing the moment a newer press starts instead of landing its older
+    answer on top seconds later. The check is made at the point of publication, under the
+    latch's own lock -- where the mutation actually happens.
     """
+    token = _f3_begin_inspection()
     local_cache = os.path.join(get_input_dir(), A6_LOCAL_CACHE_DIRNAME)
-    return '\n'.join(_f3_inventory_lines(root_text, inspect_records, local_cache,
-                                         inspect_sources))
+
+    def still_mine():
+        return _f3_is_current(token)
+
+    # No `yield F3_PROGRESS_START` here: `_f3_inventory_stream` opens with it, and both yielding
+    # it printed the working message twice into the same box on every press.
+    for text in _f3_inventory_stream(root_text, inspect_records, local_cache,
+                                     inspect_sources, still_mine):
+        if not still_mine():
+            # Superseded. Stop writing entirely rather than publishing a stale answer -- and do
+            # not write an explanation over the newer inspection's output either.
+            return
+        yield text
 
 
 def _on_reset_folder_prefs():
@@ -16871,7 +17485,7 @@ def _audio_preview_turn(payload, step, page_size, view, request):
     review decisions stable while changing pages": the record is keyed by file identity, so what
     the operator marked on page 1 is still marked when they come back to it.
 
-    No folder is walked here. Re-enumerating on every page turn would renumber the pages under the
+    No folder is examined here. Re-enumerating on every page turn would renumber the pages under the
     operator whenever a file appeared or vanished, and it would charge a disk walk for a keystroke.
     """
     current = _audio_merge_payload(dict(view or {}), payload)
@@ -17019,7 +17633,7 @@ def _on_audio_open_in_library(handoff, request: gr.Request = None):
 
     It only fills the folder box and selects the section. **It deliberately does not scan**,
     because Phase 2 requires that nothing scans a folder as a side effect -- the operator presses
-    Scan when they are ready, and until then no disk is walked and no session is minted.
+    Scan when they are ready, and until then no disk is examined and no session is minted.
 
     [FORK] R8 UX Refresh (Commit A): Audio Review is now a SECTION of Media Library rather than a
     top-level tab, so reaching it takes **two** selections, not one -- the outer tab and the inner
@@ -17191,7 +17805,7 @@ def _on_cut_open_in_library(handoff, request: gr.Request = None):
 
     The symmetric partner of :func:`_on_audio_open_in_library`, and it shares that function's two
     properties: it selects both the outer tab and the inner section, and **it scans nothing**. The
-    operator presses Scan when they are ready; until then no disk is walked.
+    operator presses Scan when they are ready; until then no disk is examined.
 
     [FORK] Digital-Union (Raw Cutter R11): what arrives is `cut_handoff_state` -- the record the
     completed job published -- not the `cut_output` widget it used to read. That is the whole

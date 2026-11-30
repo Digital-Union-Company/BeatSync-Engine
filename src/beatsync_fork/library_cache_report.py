@@ -1587,6 +1587,108 @@ def _candidate_preview(obs: Observation, inv, confirmed, subject, window, source
 
 
 # ---------------------------------------------------------------------------------------------
+# joining windows (R14-B S4) -- A5 still owns every number
+# ---------------------------------------------------------------------------------------------
+
+#: The heading the joined summary is printed under. Non-indented, so a reader -- and the panel
+#: suite's own "who authored this number?" scan -- can tell A5's block from the panel's labels.
+JOINED_SUMMARY_HEADING = "Inspection summary"
+
+
+def join_window_figures(figures, *, subject: str, window: tuple = ("", ""),
+                        listing_stable: bool = True, folder_stable: bool = True,
+                        exhausted: bool = True, extra_limitations=()) -> Figure:
+    """Join per-window figures of ONE unit and axis into one figure for the whole inspection.
+
+    [FORK] Digital-Union (R14-B S4 / F2). A windowed inspection produces one figure per window,
+    and something has to add them up. That something is **here**, not in the panel: the panel
+    authors no number in this subsystem, and a total it computed itself would be exactly the
+    fabrication `test_g1` and `test_g4` exist to forbid.
+
+    The arithmetic is trivial. The exactness is the point, and it is a **conjunction of
+    established facts**, never a property inherited from the last window:
+
+    * every contributing window must itself be :data:`EXACT`;
+    * the final window must have **exhausted the listing** rather than stopped on a ceiling;
+    * the folder listing must not have changed size under the inspection, and the folder must
+      have kept its identity -- a name-based continuation cursor is not a snapshot, so a folder
+      that grew, shrank or was swapped has no whole-folder total for any join to report.
+
+    Any of those failing yields :data:`LOWER_BOUND` -- the same rule each window already applies
+    to itself, applied once more across them. A withheld contributor withholds the join.
+    """
+    parts = [f for f in figures if f is not None]
+    if not parts:
+        return withheld("no window produced a figure to join", unit=RECORDS, axis=AXIS_SOURCE,
+                        subject=subject, window=window)
+    units = {f.unit for f in parts}
+    if len(units) != 1:
+        return withheld("windows reported different units, which cannot be joined: "
+                        + ", ".join(sorted(units)), unit=RECORDS, axis=AXIS_SOURCE,
+                        subject=subject, window=window)
+    unavailable = [f for f in parts if not f.available]
+    unit = parts[0].unit
+    axis = parts[0].axis
+    if unavailable:
+        return withheld("a window withheld its figure, so the join has no value either: "
+                        + (unavailable[0].withheld_reason or "no reason recorded"),
+                        unit=unit, axis=axis, subject=subject, window=window)
+
+    total = sum(int(f.value or 0) for f in parts)
+    limits: list = []
+    for f in parts:
+        for item in f.limitations:
+            if item not in limits:
+                limits.append(item)
+    for item in extra_limitations:
+        if item and item not in limits:
+            limits.append(item)
+
+    every_window_exact = all(f.exactness == EXACT for f in parts)
+    whole = every_window_exact and listing_stable and folder_stable and exhausted
+    if not every_window_exact:
+        limits.append("at least one window's own figure was not exact")
+    if not exhausted:
+        limits.append("the inspection stopped before the listing was exhausted")
+    population = (f"joined across {len(parts)} window(s) of one continuation over {subject}")
+    return Figure(
+        value=total, unit=unit, exactness=EXACT if whole else LOWER_BOUND, axis=axis,
+        subject=subject, population=population,
+        basis="per-window figures summed by library_cache_report.join_window_figures",
+        window=window, limitations=tuple(limits),
+        notes=() if whole else (
+            "a floor: a joined total is only a total when every window was exact, the listing "
+            "was exhausted, and neither the folder nor its listing changed under the "
+            "inspection",))
+
+
+def summary_lines(*, scope: str, cache: str, status: str, media: str, windows: int,
+                  assessed: int, distinct_paths: str, elapsed: str,
+                  candidates: Figure, candidate_bytes: Figure, limitations=()) -> list:
+    """Render the joined summary. Every FIGURE here is an A5 figure, rendered by A5.
+
+    [FORK] Digital-Union (R14-B S4 / F4). The panel supplies labels, states and its own
+    scope strings; the two numbers that could be mistaken for a cleanup total come through
+    :class:`Figure` and are printed by the same `_figure_line` the detailed report uses, so they
+    carry their unit and their exactness in the same shape and cannot be read as a promise.
+    """
+    out = [JOINED_SUMMARY_HEADING,
+           f"  library: {scope}",
+           f"  cache (LOCAL only; the active shared cache is NOT assessed here): {cache}",
+           f"  status: {status}",
+           f"  media: {media}",
+           f"  windows: {windows}; cache records assessed: {assessed:,}",
+           f"  distinct source paths among the candidates: {distinct_paths}",
+           f"  elapsed: {elapsed}"]
+    out.extend(_figure_line("  confirmed-missing candidate", candidates))
+    out.extend(_figure_line("  candidate record bytes", candidate_bytes))
+    out.append("  " + CANDIDATE_SENTENCE)
+    for item in limitations:
+        out.append(f"  limitation: {item}")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------
 # axis E -- separately labelled holds
 # ---------------------------------------------------------------------------------------------
 
@@ -2287,7 +2389,8 @@ __all__ = [
     "SOURCE_PRESENT", "SOURCE_UNRESOLVED",
     "EXPENSIVE_SENTENCE", "MISSING_SOURCE_SENTENCE", "OUT_OF_SCOPE_SENTENCE",
     "SELECTION_SENTENCE", "SHARED_SENTENCE",
-    "CANDIDATE_SENTENCE", "CANDIDATE_SKIPPED_SHOWN",
+    "CANDIDATE_SENTENCE", "CANDIDATE_SKIPPED_SHOWN", "JOINED_SUMMARY_HEADING",
+    "join_window_figures", "summary_lines",
     "CANDIDATE_IDENTITY_CHANGED", "CANDIDATE_IDENTITY_UNOBSERVED", "CANDIDATE_NOT_IN_SCOPE",
     "CANDIDATE_NOT_PARSED", "CANDIDATE_NO_PROVENANCE",
     "Buckets", "Candidate", "CategoryObservation", "Figure", "FolderIdentity", "Observation",

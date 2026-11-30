@@ -20,6 +20,115 @@ behaviour is preserved as the default.
 
 ## Unreleased
 
+### R14-B S4 — a library too large for one pass, inspected and summarised — 2026-11-30 (**source only, not released**)
+
+S3 shipped a continuation primitive and said plainly that the panel did not drive it: past the
+100-record detail cap the preview was an explicitly labelled floor. S4 drives it. Driving it also
+required fixing it, because the primitive **lost records**.
+
+**The continuation cursor committed on sight.** `RecordInventory.last_examined` was assigned when
+an entry was seen, *before* the `max_records` and `max_total_bytes` breaks, so a window that
+stopped on either advanced its cursor past an entry it had never consumed — and the next window
+began after it, so that record appeared in **no window at all**. Measured on the pristine S3 tree
+before any edit, by joining windows and comparing their union against the folder: six records at
+`max_records=2` lost records 3 and 6; a byte budget admitting two records lost the third. The
+entry-count ceiling and cancellation were already correct, and are measured here so the fix can be
+shown not to have changed them.
+
+The cursor now **commits on completion**. The name is parked in `pending` and promoted either by
+the next iteration or by the `for…else`; `break` — how every ceiling leaves the loop — skips
+`else`, so an uncommitted entry can never become the cursor. `test_l6` pins that shape as well as
+the behaviour, because a behavioural test only catches this defect when a ceiling happens to land
+on the right entry.
+
+**Forward progress is the other half of the same fix.** An entry larger than the entire byte
+budget can be consumed by no window, so it is classified `PARSE_TOO_LARGE` and *passed* rather
+than retried forever. It stays **counted**: the entry was enumerated and classified, only its
+contents are unknown, so the record count remains exact — identical to how the per-record ceiling
+has always behaved.
+
+**The window IS the detail list.** S3's pass read up to 2 000 records and kept 100 details, so
+1 900 records were read and then discarded before their source state could be assessed, and
+resuming could not recover them without reading them again. `F3_WINDOW_RECORDS` is now passed as
+**both** `max_records` and `max_reported_names`, so every record a window reads is retained
+exactly long enough to be assessed and then released. Memory is bounded by the window, coverage by
+the window ceiling, and neither by the display cap — **which was again not raised**;
+`F3_CACHE_MAX_REPORTED_NAMES` is still 100.
+
+Measured on a synthetic **15 000-record** cache, with candidates planted on the last record of a
+window and the first record of the next:
+
+| | |
+|---|---|
+| windows | **75** |
+| records assessed | **15 000** — every record, exactly once |
+| candidates found | **303 of 303 planted**, including every boundary one |
+| payload opens | **15 000 — 1.000 per record, none opened twice** |
+| duration | **12.6 s**, inside the 180 s ceiling |
+| displayed candidates | 25, against a population of 303 |
+
+**Progress reaches the operator window by window** — 75 frames with elapsed time — because 12.6 s
+of motionless panel is the experience this increment exists to fix. It travels out through
+**generator frames**: `_f3_*_iter` are generators, the list-returning functions beside them are
+thin drains, and a window boundary is a `yield`. A worker thread and a queue were tried first and
+`test_i4` refused them, since `threading` is banned anywhere in this call graph precisely because
+that guard's claim is that this read-out is not a render. The ban was right; generator frames give
+the same result with no concurrency at all.
+
+**A percentage is printed only while its denominator describes the population being counted** —
+entries examined over entries listed, both from the same reader — and disappears the moment the
+listing changes size or more entries are examined than were listed. No fallback denominator, no
+estimate.
+
+**A name cursor is not a filesystem snapshot.** The listing size the first window saw is compared
+with the last window's; the cache folder's **own** `(size, inode, device)` is re-observed between
+windows, so a repointed junction or remapped drive letter stops the inspection instead of resuming
+a name into a different directory; and `join_window_figures` grants `EXACT` only when every window
+was exact **and** the last window exhausted its listing **and** the listing was stable **and** the
+folder identity held. Any one failing yields a floor with its reason named.
+
+**Correcting S3's own wording.** S3 said a candidate must still be *"byte-for-byte the record that
+was measured"*. It never was. The comparison is `(size, inode, device)` against one fresh `lstat` —
+**stat identity, not a content hash**: it detects a replaced record, because `os.replace` moves the
+inode, but an in-place rewrite of identical length is invisible to it. The panel text claiming
+otherwise is corrected; the S3 entry below is left exactly as written, because it records what S3
+claimed.
+
+**One conservatism measured and deliberately kept.** All 15 000 records are assessed exactly once,
+so the candidate count is in fact complete — and the published figure is still a labelled
+**floor**, because a window stopping on its record ceiling *recognises* the entry it could not
+consume, and A5 demotes any figure whose population contains a recognised-but-unparsed record. Per
+window that is correct. Across the join it is pessimistic, since the next window parses that very
+entry. Undoing it would mean inferring *which* record was reconciled between two windows from
+counts alone, so it stays: a floor with its reason printed, never a total derived from a guess.
+For the same reason the summed `records_recognised` is **never published** — on that fixture it
+reads 15 074, an impossible count for a 15 000-record folder — and `records_assessed` is the
+population the summary states.
+
+**The compact summary sits above the detailed report**, and A5 renders it, because A5 owns every
+number in this subsystem. The panel supplies labels, status values and scope strings and computes
+nothing (`test_g1` forbids it authoring a figure, `test_g4` forbids `sum(` in its bodies). A first
+draft declared a panel template for every summary line while A5 rendered its own literals; the
+eleven resulting dead constants are deleted rather than wired, because two templates for one line
+are two authorities waiting to disagree.
+
+**An overlapping inspection publishes nothing.** Admission is the existing newest-wins token read
+under its own lock — the same mechanism `render_invocation_state` uses, not a second coordinator.
+A superseded inspection is drained to completion and its answer discarded, since this read-out
+holds no cancellation token; it is not a render. There is deliberately no "superseded" message,
+because writing one would be the overwrite the latch exists to prevent.
+
+**Still display-only.** No delete, clean, quarantine, rename or migration control exists, and none
+was added. No cache was deleted, moved or expanded, no user media was touched, and the owner's
+real cache was never enumerated: every measurement above is from a synthetic fixture in a
+temporary directory with the shared cache explicitly disabled.
+
+**35 new tests** in `tests/test_library_large_library.py` (groups L/M/N/O: cursor, window-vs-sample
+and the large fixture, drift and identity, summary and progress). Five existing suites were
+corrected rather than loosened — the `read_records` call the handler drives moved into the windowed
+reader, so three mutation controls aimed at the old call site would have stopped proving anything,
+and two structural guards were re-pointed at the generator bodies that now hold the logic.
+
 ### R14-B S3 — the maintenance preview measures, and says what it measured — 2026-11-30 (**source only, not released**)
 
 S1 handed A5 finalised source verdicts. S2 printed a bounded sample of confirmed-missing source

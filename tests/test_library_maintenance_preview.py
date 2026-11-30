@@ -15,8 +15,9 @@ The four properties that keep it honest, and which this suite exists to pin:
 1. **the admission test is axis D's own.** `_source_state_figure` hands out the very records it
    counted, at its single `_finalised_confirmed` site, so the preview cannot admit a record D did
    not. A second "which sources are missing?" rule is exactly what would drift;
-2. **identity is re-observed, with a stat and never a second read.** A candidate must still be
-   byte-for-byte the record that was measured. A3 now carries the `(size, inode, device)` tuple
+2. **identity is re-observed, with a stat and never a second read.** A candidate must still
+   carry the stat identity it was measured with -- which is *not* a content comparison, a
+   distinction S4/F3 corrected in the panel's own wording. A3 carries the `(size, inode, device)`
    it already computed at the size gate, and the panel re-observes it with one `lstat` — rung 4
    answers the same question but re-opens every file, which a read-out must not pay for;
 3. **a bounded display never becomes a count.** The list is capped; the figure is not; and an

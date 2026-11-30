@@ -1166,10 +1166,28 @@ def test_k_the_byte_budget_charges_failed_and_refused_reads_too(tmp_path):
     assert inv.parse_counts.get(lcr.PARSE_MALFORMED) == 1
     assert inv.bytes_charged == sum(sizes.values()), "the malformed file's bytes were still read"
 
-    budget = _read(cache, contract=CONTRACT, max_total_bytes=sizes[os.path.basename(good)])
+    # [R14-B S4 / F1] The budget now distinguishes TWO situations that S3 collapsed into one
+    # break, because the continuation cursor depends on the difference.
+    #
+    # (a) the next entry WOULD fit in a fresh pass -- the budget was spent by earlier work, so
+    #     the pass stops and a continuation re-reaches that entry with a full budget. This is
+    #     the original case 25 assertion, and it needs a budget that admits the first record and
+    #     leaves too little for the second: here `good` is 195 bytes and `bad` is 207, so a
+    #     budget of 300 charges `good` and stops before `bad`, which 207 bytes would fit alone.
+    budget = _read(cache, contract=CONTRACT, max_total_bytes=300)
     assert budget.complete is False
     assert budget.bound == lcr.BOUND_TOTAL_BYTES
     assert budget.records_attempted == 1
+
+    # (b) the next entry cannot fit even ALONE, so no pass will ever read it. Stopping would
+    #     stall a continuation on it forever, so it is classified like any other oversize entry
+    #     and the pass runs on. `max_total_bytes=195` is exactly this: `bad` is 207.
+    unreadable_alone = _read(cache, contract=CONTRACT,
+                             max_total_bytes=sizes[os.path.basename(good)])
+    assert unreadable_alone.complete is True, "a per-entry impossibility is not a pass bound"
+    assert unreadable_alone.bound == lcr.BOUND_NONE
+    assert unreadable_alone.parse_counts.get(lcr.PARSE_TOO_LARGE) == 1
+    assert os.path.basename(bad) in unreadable_alone.oversize
 
     # A read that FAILS is charged too: it is charged before the attempt, so a folder of
     # unreadable files cannot consume unlimited I/O while reporting a zero spend.

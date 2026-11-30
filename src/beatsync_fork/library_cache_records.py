@@ -966,6 +966,10 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
 
     entries_examined = 0
     last_examined = ""
+    #: [R14-B S4 / F1] The entry currently in flight. It becomes `last_examined` only once the
+    #: body has demonstrably been left without breaking -- see the commit-on-completion note in
+    #: the loop. Never read by a caller; it exists so a break cannot publish a cursor.
+    pending = ""
     records_recognised = 0
     records_attempted = 0
     other_files = other_bytes = 0
@@ -1024,6 +1028,26 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
         # listed` is the whole listing either way, and it is the CALLER that knows the passes
         # join up. A pass that silently claimed completeness for a window would be the one bug
         # this mechanism must not have.
+        #
+        # [FORK] Digital-Union (R14-B S4 / F1) -- COMMIT-ON-COMPLETION, and why it is structured
+        # this way rather than by assigning the cursor somewhere else.
+        #
+        # S3 wrote `last_examined = name` as soon as the entry was examined, which is before the
+        # `max_records` and `max_total_bytes` breaks further down. A pass stopping on either of
+        # those advanced its cursor PAST an entry it never consumed, and the continuation then
+        # started after it: measured on the S3 tree, a six-record folder read with
+        # `max_records=2` yielded four records across three windows -- two were in no window at
+        # all. Silent loss, which is the one outcome a windowed read must never have.
+        #
+        # The entry in flight is held in `pending` and only becomes the cursor at the TOP of the
+        # next iteration -- i.e. once control has demonstrably left the body without breaking --
+        # or in the `else` clause when the listing is exhausted naturally. `continue` therefore
+        # commits (the entry WAS classified, even as an alias, an escape or an oversize record)
+        # and `break` cannot, because `break` skips the `else`. One mechanism covers every exit
+        # instead of an assignment beside each of the nine, which is what makes it checkable.
+        if pending:
+            last_examined = pending
+            pending = ""
         if resume_after and name <= resume_after:
             continue
         if should_stop is not None and should_stop():
@@ -1037,14 +1061,8 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
         entries_examined += 1
 
         full = os.path.join(target, name)
-        # [R14-B S3] The resume position: the last name this pass actually examined. Written on
-        # every examined entry, so it is correct whether the pass ran out, was stopped, or
-        # finished -- and a caller handing it back as `resume_after` continues from exactly here.
-        #
-        # Placed AFTER `full` deliberately: a mutation test in `test_library_cache_records`
-        # anchors on the exact `entries_examined += 1` / `full = ...` pair to prove the charging
-        # rule, and splitting that pair would void the mutant rather than change any behaviour.
-        last_examined = name
+        # The entry is now claimed, not committed. See the commit-on-completion note above.
+        pending = name
 
         # Containment, before anything is opened. Two independent halves, and both are necessary:
         # link-level evidence that the entry is an ordinary file (A2's F-3 gate -- containment alone
@@ -1152,6 +1170,36 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
                 records_truncated = True
             continue
         if bytes_charged + size > max_total_bytes:
+            # [R14-B S4 / F1] Two different situations, and only one of them is a bound.
+            #
+            # If this entry would fit in a FRESH pass, the budget was spent by earlier work and
+            # stopping here is correct: the cursor stays put (see commit-on-completion) and a
+            # continuation re-reaches this very entry with a full budget.
+            #
+            # If it would NOT fit even alone, no pass will ever consume it, and leaving the
+            # cursor put would stall the continuation on it forever -- a loop that re-lists the
+            # folder and makes no progress. That is not a bound, it is a property of the entry,
+            # so it is classified like any other unreadable one and the cursor moves past it.
+            # Measured on the S3 tree: this case terminated only because the cursor advanced on
+            # the buggy path, so fixing the cursor without this branch would have converted
+            # silent loss into a livelock.
+            # Classified exactly as the `max_record_bytes` ceiling above classifies its own
+            # oversize entries -- same counter, same problem-name list, same per-record detail,
+            # and like that branch it does not touch the pass-level `detail` (which is per-record
+            # and is reset further down) or `assessments_complete` (the entry WAS classified;
+            # "too large to read" is an answer, not an absent one).
+            if size > max_total_bytes:
+                records_attempted += 1
+                _bump(parse_counts, PARSE_TOO_LARGE)
+                note(oversize, name)
+                if len(details) < max_reported_names:
+                    details.append(CacheRecord(
+                        name=name, size=size, parse=PARSE_TOO_LARGE,
+                        detail=f"exceeds the {max_total_bytes}-byte whole-pass budget alone",
+                        identity=gate_identity))
+                else:
+                    records_truncated = True
+                continue
             bound = bound or BOUND_TOTAL_BYTES
             enumerated_every_entry = False
             break
@@ -1320,6 +1368,13 @@ def read_records(cache_dir, *, is_record_name, contract=None, is_complete=None, 
                 identity=gate_identity))
         else:
             records_truncated = True
+    else:
+        # [R14-B S4 / F1] The listing was exhausted without a break, so the entry in flight did
+        # complete and the cursor may finally include it. `break` skips this clause, which is
+        # exactly what stops an unconsumed entry from ever becoming the cursor.
+        if pending:
+            last_examined = pending
+            pending = ""
 
     # Truncating the reported names means the pass can no longer show its work in full, so the
     # result is not a complete observation even if every entry was classified. A2's mutant C6
